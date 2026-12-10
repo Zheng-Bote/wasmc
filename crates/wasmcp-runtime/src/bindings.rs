@@ -2,7 +2,7 @@
 
 wasmtime::component::bindgen!({
     path: "../../wit/wasmcp-tool.wit",
-    world: "wasmcp-tool",
+    world: "wasmcp-sqlite-tool",
     imports: { default: async },
     exports: { default: async },
 });

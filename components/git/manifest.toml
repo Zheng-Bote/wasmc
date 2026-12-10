@@ -1,0 +1,26 @@
+id = "git"
+version = "0.1.0"
+component = "wasmcp_git.wasm"
+
+[permissions.filesystem]
+read = ["$WORKSPACE"]
+write = []
+
+[permissions.network]
+outbound = []
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 15000
+max_memory_mb = 64
+max_fuel = 30_000_000
+max_output_bytes = 65536
+
+[config]
+required_keys = []
+optional_keys = ["default_branch"]
+
+[tool_overrides.git_diff]
+max_output_bytes = 131072

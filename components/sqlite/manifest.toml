@@ -1,0 +1,29 @@
+id = "sqlite"
+version = "0.1.0"
+component = "wasmcp_sqlite.wasm"
+
+# Zero filesystem WASI preopens: all DB access is mediated by host wasmcp:sqlite.
+[permissions.filesystem]
+read = []
+write = []
+
+[permissions.sqlite]
+databases = [
+  { alias = "main", path = "$WORKSPACE/data.db", mode = "read_write" }
+]
+
+[permissions.network]
+outbound = []
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 15000
+max_memory_mb = 64
+max_fuel = 10_000_000
+max_output_bytes = 65536
+
+[config]
+required_keys = []
+optional_keys = []

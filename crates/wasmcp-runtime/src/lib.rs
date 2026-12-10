@@ -4,6 +4,7 @@ pub mod error;
 pub mod host;
 pub mod manifest;
 pub mod registry;
+pub mod sqlite;
 pub mod wasi;
 
 pub use engine::{

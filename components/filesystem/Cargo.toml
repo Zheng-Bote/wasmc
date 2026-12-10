@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "wasmcp-filesystem"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+schemars = "1.2.3"
+serde = { version = "1.0.230", features = ["derive"] }
+wasmcp-sdk = { path = "../../crates/wasmcp-sdk" }
+wit-bindgen = "0.61.1"
