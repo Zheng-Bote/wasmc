@@ -1,6 +1,6 @@
 ---
 status: active
-release: v0.1.0
+release: v0.2.0
 ---
 <!--
 Gliederung: arc42-Template 9.1, © Dr. Peter Hruschka, Dr. Gernot Starke und Mitwirkende, https://arc42.org
@@ -9,34 +9,34 @@ Lizenz: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
 
 # Architecture Documentation — wasmcp (`wasmc`)
 
-Structured according to the [arc42](https://arc42.org) 9.1 template (© Dr. Peter Hruschka, Dr. Gernot Starke and contributors, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)). `release: v0.1.0` marks the implemented MVP baseline.
+Structured according to the [arc42](https://arc42.org) 9.1 template (© Dr. Peter Hruschka, Dr. Gernot Starke and contributors, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)). `release: v0.2.0` marks the current implemented baseline (v0.1.0 MVP + v0.2.0 operational guardrails, Streamable HTTP, remote/legacy bridges, persistent memory, pooling, and polyglot WIT verification).
 
 # 1. Introduction and Goals {#section-introduction-and-goals}
 
 ## Requirements Overview {#_requirements_overview}
 
-`wasmcp` is a local-first, cross-platform Model Context Protocol (MCP) runtime that executes tools as isolated WebAssembly Components (WASI Preview 2) inside a shared Rust/Wasmtime host instead of spawning full-privilege OS subprocesses. System-wide invariants live in [`constitution.md`](../constitution.md), full vision and roadmap in [`docs/requirements.md`](requirements.md), and archived v0.1.0 feature specifications under `docs/archive/`.
+`wasmcp` is a local-first, cross-platform Model Context Protocol (MCP) runtime that executes tools as isolated WebAssembly Components (WASI Preview 2) inside a shared Rust/Wasmtime host—and optionally proxies remote Streamable HTTP MCP servers or wraps legacy STDIO MCP servers behind identical runtime guardrails. System-wide invariants live in [`constitution.md`](../constitution.md), full vision and roadmap in [`docs/requirements.md`](requirements.md), and archived feature specifications (`v0.1.0` and `v0.2.0`) under `docs/archive/`.
 
 ## Quality Goals {#_quality_goals}
 
-1. **Capability-Based Security & Isolation:** Deny-by-default WASI Preview 2 permissions, SHA-256 binary integrity pinning, fresh linear memory per call, host-enforced SQLite read-only mode, and tamper-resistant HITL approvals.
-2. **Deterministic Containment & Resilience:** Strict JSON Schema input validation (zero zombie parameters), Wasmtime fuel/memory/Epoch-Interrupted timeouts, cooperative cancellation (`notifications/cancelled`), `max_output_bytes` truncation, and non-fatal MCP error reporting.
-3. **Glass-Box Observability & STDIO Purity:** Compact JSON-RPC 2.0 frames exclusively on `stdout`; SemVer-versioned, trace-correlated, secret-redacted JSON telemetry exclusively on `stderr`.
-4. **Portability & Ergonomics:** Single-artifact `wasm32-wasip2` components authored with `#[wasmcp_tool]` + `schemars` running identically on macOS (Apple Silicon) and Linux (`x86_64`, `aarch64`).
+1. **Capability-Based Security & Isolation:** Deny-by-default WASI Preview 2 permissions, SHA-256 binary integrity pinning, fresh linear memory per call (both on-demand and pooled), host-enforced SQLite read-only mode, host-only legacy bridge opt-in, DNS-rebinding `Origin` protection, and tamper-resistant HITL approvals.
+2. **Deterministic Containment & Operational Resilience:** Strict JSON Schema input validation (zero zombie parameters), per-tool Circuit Breakers (`CircuitOpenError`), per-tool Token-Bucket Rate Limiters (`ResourceLimitError`), global read-only Kill Switch, Tool Shadowing (`--shadow`), Wasmtime fuel/memory/Epoch-Interrupted timeouts, cooperative cancellation (`notifications/cancelled`), discovery timeout resilience, `max_output_bytes` truncation, and non-fatal MCP error reporting.
+3. **Glass-Box Observability & STDIO Purity:** Compact JSON-RPC 2.0 frames exclusively on `stdout`; SemVer-versioned, trace-correlated, secret-redacted JSON telemetry exclusively on `stderr` (including drained legacy subprocess `stderr`).
+4. **Cross-Language Portability & Ergonomics:** Single-artifact WASI Preview 2 components authored in Rust (`#[wasmcp_tool]`) or TypeScript (`@bytecodealliance/componentize-js`) implementing unmodified `wit/wasmcp-tool.wit`, running identically on macOS (Apple Silicon) and Linux (`x86_64`, `aarch64`).
 
 ## Stakeholders {#_stakeholders}
 
 | Role | Expectation |
 |---|---|
-| MCP Clients / Agent Hosts | Standards-compliant STDIO JSON-RPC 2.0 (`tools/list` with `ToolAnnotations`, `tools/call`, `notifications/cancelled`) without host crashes |
-| AI Developers & Operators | Simple CLI (`install`, `validate`, `doctor`, `call --dry-run`, `serve`), reproducible profiles, and auditable `stderr` logs |
-| Tool Component Authors | Minimal boilerplate via `wasmcp-sdk` (`#[wasmcp_tool]`) with component `get-tools()` as Single Source of Truth |
-| Security Reviewers | Hard runtime role boundaries (`analyzer` vs. `fixer`), zero secret leakage into LLM prompts/logs, and auditable `unsafe` boundaries |
+| MCP Clients / Agent Hosts | Standards-compliant STDIO and Streamable HTTP (`2025-11-25`) JSON-RPC 2.0 (`tools/list`, `tools/call`, `notifications/cancelled`, `notifications/progress`, `notifications/tools/list_changed`) without host crashes |
+| AI Developers & Operators | Simple CLI (`install`, `validate`, `doctor`, `call --dry-run/--shadow`, `serve --transport http --pooling --read-only-mode`), reproducible profiles, and auditable `stderr` logs |
+| Polyglot Tool Authors | Language-agnostic `wit/wasmcp-tool.wit` contract with Rust SDK (`wasmcp-sdk`) and TypeScript reference component (`components/ref-ts`) |
+| Security Reviewers | Hard runtime role boundaries (`analyzer` vs. `fixer`), zero secret leakage into LLM prompts/logs, host-only legacy opt-in, and auditable `unsafe` boundaries |
 
 # 2. Architecture Constraints {#section-architecture-constraints}
 
-- **Language & Runtime:** Rust (`stable`, Edition 2024, MSRV 1.97), Wasmtime 51 (Component Model + WASI Preview 2), WIT (`wasmcp:tool@0.3.0`), bundled `rusqlite` for host SQLite.
-- **Target Platforms (v0.1.0):** macOS Apple Silicon (`aarch64-apple-darwin`, macOS 15+) and Linux (`x86_64`, `aarch64`).
+- **Language & Runtime:** Rust (`stable`, Edition 2024, MSRV 1.97), Wasmtime 51 (Component Model + WASI Preview 2 + optional `PoolingAllocationConfig`), WIT (`wasmcp:tool@0.3.0`), bundled `rusqlite` for host SQLite, `axum` 0.8 + `reqwest` 0.13 (`rustls`) for Streamable HTTP, Node/TypeScript + `@bytecodealliance/componentize-js` for `components/ref-ts`.
+- **Target Platforms (`v0.2.0`):** macOS Apple Silicon (`aarch64-apple-darwin`, macOS 15+) and Linux (`x86_64`, `aarch64`).
 - **Constitutional Rules:** Unidirectional layering, `unsafe_code = "forbid"` across all crates except one audited AOT `.cwasm` deserialization helper in `wasmcp-runtime`, zero Clippy warnings (`-D warnings`), and SDD traceability (`sdd lint`, `sdd gate pre-merge`, `sdd gate pre-release`).
 
 # 3. Context and Scope {#section-context-and-scope}
@@ -45,24 +45,28 @@ Structured according to the [arc42](https://arc42.org) 9.1 template (© Dr. Pete
 
 ```mermaid
 flowchart LR
-    Host["MCP Client / Agent Host"] -->|"JSON-RPC 2.0 (STDIO stdin/stdout)"| WASMCP["wasmcp Runtime"]
-    Operator["Developer / Operator"] -->|"CLI (install, call, doctor, validate)"| WASMCP
+    Host["MCP Client / Agent Host"] -->|"STDIO or Streamable HTTP 2025-11-25"| WASMCP["wasmcp Runtime"]
+    Operator["Developer / Operator"] -->|"CLI (install, call, serve, doctor, validate)"| WASMCP
     WASMCP -->|"Redacted JSON telemetry (stderr)"| Logs["Operator / Log Collector"]
-    WASMCP -->|"Scoped $WORKSPACE & SQLite"| Workspace["Local Workspace & DBs"]
+    WASMCP -->|"Scoped $WORKSPACE, /state, SQLite"| Workspace["Local Workspace, State & DBs"]
     WASMCP -->|"SHA-256 verified .wasm / .cwasm"| Registry["~/.wasmcp/ Registry"]
+    WASMCP -->|"Streamable HTTP proxy"| Remote["Remote MCP Servers"]
+    WASMCP -->|"Host-authorized STDIO bridge"| Legacy["Legacy Python/Node MCP Servers"]
 ```
 
 ## Technical Context {#_technical_context}
 
-- **MCP Transport:** Newline-delimited compact JSON-RPC 2.0 over STDIO (`stdin`/`stdout`), supporting protocol versions `2025-11-25`, `2025-06-18`, `2025-03-26`, and `2024-11-05`.
+- **MCP Transports:**
+  - **STDIO:** Newline-delimited compact JSON-RPC 2.0 (`stdin`/`stdout`) including `notifications/progress` and `notifications/tools/list_changed`.
+  - **Streamable HTTP (`2025-11-25`):** Single `/mcp` endpoint (`POST` JSON-RPC / inline SSE, `GET` SSE notification stream, `DELETE` session termination), `Mcp-Session-Id` header lifecycle, `Origin` DNS-rebinding guard, and `GET /healthz`.
 - **Component ABI:** WIT package `wasmcp:tool@0.3.0` (`wit/wasmcp-tool.wit`) with worlds `wasmcp-tool` (`config`, `logging`, export `tool`) and `wasmcp-sqlite-tool` (`config`, `logging`, `sqlite`, export `tool`).
-- **Local Persistence:** `~/.wasmcp/` (`registry.lock`, `manifests/`, `tools/`, `profiles/`, `cache/*.cwasm`, `state/`, `config.toml`) merged via least-privilege intersection with optional `<workspace>/.wasmcp.toml`.
+- **Local Persistence:** `~/.wasmcp/` (`registry.lock`, `manifests/`, `tools/`, `profiles/`, `cache/*.cwasm`, `state/<component_id>/`, `config.toml` including `[remote_mcp.*]` and `[legacy_stdio.*]`) merged via least-privilege intersection with optional `<workspace>/.wasmcp.toml`.
 
 # 4. Solution Strategy {#section-solution-strategy}
 
-- **Shared Engine + Fresh Store:** Pre-compile verified `.wasm` components to `.cwasm` AOT artifacts and cache `Component` instances in memory while instantiating a fresh `Store` + `Instance` per invocation—achieving low latency with strict linear-memory isolation.
+- **Shared Engine + Fresh Store (+ Optional Pooling):** Pre-compile verified `.wasm` components to `.cwasm` AOT artifacts and cache `Component` instances in memory while instantiating a fresh `Store` + `Instance` per invocation—optionally backed by Wasmtime `PoolingAllocationConfig` (`--pooling`) for low-overhead concurrent virtual-memory allocation without sacrificing zero-state isolation.
 - **Component as Single Source of Truth:** Extract `get-tools()` metadata inside a zero-capability sandbox at `wasmcp install`, validate every Draft 2020-12 JSON Schema, pin SHA-256 + tool metadata in `registry.lock`, and allow manifests only to tighten safety hints.
-- **Defense-in-Depth Pipeline:** Enforce Agent Profiles, JSON Schema zombie-parameter rejection, cryptographic HITL tokens, WASI P2 capability preopens, dedicated-thread Epoch Interruption, `TrackingLimiter` memory caps, host-side SQLite authorizers, and `max_output_bytes` truncation.
+- **Unified Defense-in-Depth Pipeline across All Backends:** Local WASM components, Remote Streamable HTTP MCP servers, and Legacy STDIO MCP bridges all traverse the same ordered guardrail pipeline: Kill Switch → Agent Profile → Rate Limiter → Circuit Breaker → JSON Schema Validation → Tool Shadowing → HITL Approval → Sandboxed/Proxied Execution → `max_output_bytes` Truncation.
 
 # 5. Building Block View {#section-building-block-view}
 
@@ -70,55 +74,58 @@ flowchart LR
 
 ```mermaid
 flowchart TB
-    CLI["crates/wasmcp-cli"] --> MCP["crates/wasmcp-mcp"]
+    CLI["crates/wasmcp-cli"] --> MCP["crates/wasmcp-mcp (STDIO + Streamable HTTP)"]
     CLI --> Dispatcher["crates/wasmcp-dispatcher"]
     MCP --> Dispatcher
     Dispatcher --> Policy["crates/wasmcp-policy"]
     Dispatcher --> Runtime["crates/wasmcp-runtime"]
+    Dispatcher --> Remote["remote_mcp (Streamable HTTP Proxy)"]
+    Dispatcher --> Legacy["legacy_stdio (STDIO Wrapper Bridge)"]
     Policy --> Runtime
     Runtime --> Telemetry["crates/wasmcp-telemetry"]
     Dispatcher --> Telemetry
-    Runtime -->|"wit/wasmcp-tool.wit"| Components["components/{filesystem,git,sqlite} (wasm32-wasip2)"]
-    Components --> SDK["crates/wasmcp-sdk (+ macros)"]
+    Runtime -->|"wit/wasmcp-tool.wit"| Components["components/{filesystem,git,sqlite,memory,ref-ts}"]
+    Components --> SDK["crates/wasmcp-sdk (+ macros) / componentize-js"]
 ```
 
 ## Level 2 {#_level_2}
 
-- **`crates/wasmcp-cli`:** `clap`-based entrypoint (`serve`, `call`, `install`, `remove`, `list`, `info`, `validate`, `doctor`).
-- **`crates/wasmcp-mcp`:** Async JSON-RPC 2.0 STDIO server spawning `tools/call` tasks concurrently so `notifications/cancelled` aborts in-flight work immediately.
-- **`crates/wasmcp-dispatcher`:** Flat tool catalog with cross-component namespace collision checks, host `config.toml` + `.wasmcp.toml` config merging, policy enforcement, and `in_flight` cancellation tracking.
-- **`crates/wasmcp-policy`:** `profile`, `workspace`, `validation` (`additionalProperties: false`), `output` (UTF-8 truncation), and `hitl` (`ApprovalStore` with CSPRNG nonces and canonical JSON hashing).
-- **`crates/wasmcp-runtime`:** `manifest`, `registry` (`registry.lock` + `.cwasm`), `wasi` (`FsPerms::ReadOnly`/`ReadWrite` `$WORKSPACE` preopens), `sqlite` (`rusqlite` + authorizer + `progress_handler`), `host`, and `engine` (Wasmtime 51 + dedicated 10ms epoch ticker thread).
+- **`crates/wasmcp-cli`:** `clap`-based entrypoint (`serve --transport stdio|http --pooling --read-only-mode --shadow`, `call`, `install`, `remove`, `list`, `info`, `validate`, `doctor`).
+- **`crates/wasmcp-mcp`:** Async JSON-RPC 2.0 STDIO server (`lib.rs`) and MCP `2025-11-25` Streamable HTTP server (`http.rs`) with `Mcp-Session-Id` management, `Origin` validation, `notifications/progress`, and `notifications/tools/list_changed`.
+- **`crates/wasmcp-dispatcher`:** Unified multi-source tool catalog (`LocalWasm`, `RemoteMcp`, `LegacyStdio`), discovery timeout resilience, kill switch + shadow mode + rate limiter + circuit breaker orchestration, `tools_changed` broadcast channel, and cancellation tracking.
+- **`crates/wasmcp-policy`:** `profile`, `workspace`, `validation` (`additionalProperties: false`), `output` (UTF-8 truncation), `hitl` (`ApprovalStore`), `circuit_breaker` (`Closed -> Open -> HalfOpen`), `rate_limit` (token bucket), and `shadow` (`ShadowRecorder`).
+- **`crates/wasmcp-runtime`:** `manifest`, `registry` (`registry.lock` + `.cwasm`), `wasi` (`$WORKSPACE` & `/state` preopens), `sqlite` (`rusqlite` + authorizer + `progress_handler`), `host`, and `engine` (Wasmtime 51 on-demand or `PoolingAllocationConfig` + 10ms epoch ticker thread).
 - **`crates/wasmcp-telemetry`:** `TelemetryEvent`, `EventType`, `Redactor`, `StderrSink`, `WriterSink`, `BufferSink`.
 - **`crates/wasmcp-sdk` & `crates/wasmcp-sdk/macros`:** Guest-only `#[wasmcp_tool]`, `ToolRegistry`, and `schemars` Draft 2020-12 schema helpers.
 
 ## Level 3 {#_level_3}
 
-- **`components/filesystem`:** `read_file`, `list_directory`, `write_file` (with `dry_run` preview) strictly normalized inside `/workspace`.
-- **`components/git`:** `git_status`, `git_log`, `git_diff` built on pure-Rust `gix-object`, `gix-hash`, and `flate2` (single-threaded, `no-mmap`, WASI P2 read-only).
-- **`components/sqlite`:** `tables`, `query`, `execute` (with `dry_run` & `requires_approval`) targeting `wasmcp-sqlite-tool` with zero WASI filesystem preopens.
+- **`components/filesystem`:** `read_file`, `list_directory`, `write_file` (`dry_run` preview), scoped to `$WORKSPACE`.
+- **`components/git`:** `git_status`, `git_log`, `git_diff` built on pure-Rust `gix-object`, `gix-hash`, and `flate2` (`no-mmap`, read-only).
+- **`components/sqlite`:** `tables`, `query`, `execute` (`dry_run`, `requires_approval`) targeting `wasmcp-sqlite-tool`.
+- **`components/memory`:** `get_session_id`, `list_sessions`, `load_session`, `save_memory`, `retrieve_memory`, `delete_session` (`destructive`, HITL-gated, guest `ACTIVE_SESSION_GUARD`), scoped exclusively to `/state`.
+- **`components/ref-ts`:** TypeScript reference component (`ts_inspect_text`, `ts_format_note`) compiled via `@bytecodealliance/componentize-js` against `wit/wasmcp-tool.wit`.
 
 # 6. Runtime View {#section-runtime-view}
 
 ```mermaid
 sequenceDiagram
-    actor Client as MCP Client
+    actor Client as MCP Client (STDIO / HTTP)
     participant MCP as wasmcp-mcp
     participant Disp as wasmcp-dispatcher
     participant Pol as wasmcp-policy
-    participant Run as wasmcp-runtime
-    participant Guest as *.wasm (Fresh Store)
+    participant Backend as Runtime / Remote / Legacy
 
-    Client->>MCP: tools/call (JSON-RPC 2.0)
+    Client->>MCP: tools/call (+ optional _meta.progressToken)
+    MCP-->>Client: notifications/progress (0/100)
     MCP->>Disp: invoke(DispatchRequest)
-    Disp->>Pol: profile check + JSON Schema + HITL verify
+    Disp->>Pol: Kill Switch -> Profile -> Rate Limit -> Circuit Breaker -> Schema -> Shadow/HITL
     Pol-->>Disp: permitted
-    Disp->>Run: call_tool (verify SHA-256, scoped WASI/config/sqlite)
-    Run->>Guest: instantiate fresh Store + call-tool
-    Guest-->>Run: Result<output_json, tool-error>
-    Run-->>Disp: ExecutionResult (fuel, duration) + drop Store
+    Disp->>Backend: Fresh-Store WASM / Remote HTTP / Legacy STDIO
+    Backend-->>Disp: Result<output_json, error> (feeds Circuit Breaker)
     Disp->>Pol: truncate_output(max_output_bytes)
     Disp-->>MCP: DispatchOutput
+    MCP-->>Client: notifications/progress (100/100)
     MCP-->>Client: JSON-RPC result (content, structuredContent?, isError)
 ```
 
@@ -128,23 +135,25 @@ sequenceDiagram
 
 ```mermaid
 flowchart LR
-    subgraph LocalHost["Developer Workstation (macOS ARM64 / Linux x86_64 & ARM64)"]
-        MCPHost["MCP Client (Claude / Cursor / CLI)"] -->|STDIO pipe| Bin["wasmcp binary"]
-        Bin --> Reg[("~/.wasmcp/ registry & .cwasm cache")]
+    subgraph LocalHost["Host (macOS ARM64 / Linux x86_64 & ARM64)"]
+        MCPHost["MCP Clients / Orchestrators"] -->|"STDIO or HTTP :8080/mcp"| Bin["wasmcp binary"]
+        Bin --> Reg[("~/.wasmcp/ registry, .cwasm cache & state/")]
         Bin --> WS[("Scoped $WORKSPACE directory")]
+        Bin -.->|"Optional [legacy_stdio.*]"| Sub["Legacy STDIO MCP Subprocesses"]
     end
+    Bin -.->|"Optional [remote_mcp.*]"| Net["Remote Streamable HTTP MCP Servers"]
 ```
 
 ## Infrastructure Level 2 {#_infrastructure_level_2}
 
-- Zero background daemon dependencies in v0.1.0; launched on demand over STDIO by the MCP host.
-- Pre-compiled `.cwasm` artifacts are keyed by component SHA-256 prefix and Wasmtime `engine_fingerprint`, automatically recompiling from verified `.wasm` if the host binary or Wasmtime version changes.
+- Runs either on-demand over STDIO (`wasmcp serve`) or as a local/networked Streamable HTTP daemon (`wasmcp serve --transport http --host 127.0.0.1 --port 8080`) with `GET /healthz`.
+- Optional `--pooling` enables Wasmtime's pre-allocated virtual-memory pool for concurrent invocations while keeping `.cwasm` artifacts keyed by SHA-256 and `engine_fingerprint`.
 
 # 8. Cross-Cutting Concepts {#section-concepts}
 
-- **Security & Secret Redaction:** Every value injected via `wasmcp:config` is registered in the per-invocation `Redactor` alongside built-in Bearer/API-key/password regex patterns before any telemetry or `wasmcp:logging` event is serialized to `stderr`.
-- **Non-Fatal Error Model:** Protocol errors return JSON-RPC error objects (`-32700`, `-32600`, `-32601`, `-32602`); all tool/policy/HITL/timeout/resource/trap failures return MCP `isError: true` structured JSON so LLM agents can inspect and self-correct without losing the session.
-- **Cooperative Cancellation:** A dedicated 10ms OS epoch ticker thread ensures Wasmtime `epoch_deadline_callback` fires promptly even when a guest CPU loop saturates a Tokio worker thread.
+- **Security & Secret Redaction:** Every value injected via `wasmcp:config`, remote `bearer_token`, or `[legacy_stdio.<name>.secrets]` is registered in `Redactor` alongside built-in Bearer/API-key/password regex patterns before any telemetry, `wasmcp:logging`, legacy `stderr`, or error payload is serialized.
+- **Non-Fatal Error Model:** Protocol errors return JSON-RPC error objects (`-32700`, `-32600`, `-32601`, `-32602`, `-32002` `SessionError`); all tool, policy, HITL, rate-limit, circuit-breaker, timeout, resource, and trap failures return MCP `isError: true` structured JSON with `retryable` metadata.
+- **Cooperative Cancellation:** A dedicated 10ms OS epoch ticker thread ensures Wasmtime `epoch_deadline_callback` fires promptly for WASM guests, while `tokio::select!` propagates `notifications/cancelled` to remote HTTP and legacy STDIO backends.
 
 # 9. Architecture Decisions {#section-design-decisions}
 
@@ -155,31 +164,32 @@ flowchart LR
 
 ## Quality Requirements Overview {#_quality_requirements_overview}
 
-Verified automatically on every PR via `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (35 automated tests including live `wasm32-wasip2` components), `sdd lint`, and `sdd gate pre-merge`.
+Verified automatically on every PR via `npm --prefix components/ref-ts ci && npm --prefix components/ref-ts run build`, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (65 automated tests covering Rust & TypeScript WASM components, Streamable HTTP, Remote MCP proxy, Legacy Python STDIO bridge, and Wasmtime pooling), `sdd lint`, and `sdd gate pre-merge`.
 
 ## Quality Scenarios {#_quality_scenarios}
 
 | Goal | Scenario | Expected Behavior |
 |---|---|---|
 | Binary Integrity | Installed `.wasm` binary has 1 byte modified on disk | `RuntimeEngine::call_tool` rejects execution before load with `IntegrityError` |
-| State Isolation | Guest component increments static mutable counter across calls | Every invocation observes a fresh `Store` and returns `count == 1` |
-| DoS Containment | Guest enters infinite CPU loop or allocates 24 MB under 8 MB cap | Terminates deterministically with `TimeoutError` / `ResourceLimitError` / `CancelledError`; host stays healthy |
-| SQLite Safety | Guest executes `INSERT`, `ATTACH`, or `PRAGMA query_only = OFF` via `query` | Host `SQLITE_OPEN_READ_ONLY` + SQLite authorizer blocks execution cleanly |
-| HITL Integrity | LLM replays or alters SQL arguments on a confirmed `approval_id` | `ApprovalStore::verify_and_consume` rejects TOCTOU tampering and replay |
+| State Isolation | Rust or TypeScript component increments module counter across pooled concurrent calls | Every fresh `Store` returns `count == 1` |
+| Cascading Failure Containment | Tool repeatedly traps or legacy subprocess crashes mid-call | Per-tool Circuit Breaker trips `Open` and short-circuits with `CircuitOpenError` (`retryable: true`) |
+| Discovery Resilience | Configured remote HTTP or legacy STDIO server is unreachable or hangs | Emits structured `WARN` telemetry and skips broken source; local WASM tools remain operational |
+| Active-Session Safety | Approved `delete_session` targets currently active session ID | `memory.wasm` rejects deletion with permanent `ACTIVE_SESSION_GUARD` error |
+| DNS Rebinding Defense | Browser sends `POST /mcp` with untrusted `Origin: https://evil.example.com` | Streamable HTTP server rejects request with `403 Forbidden` |
 
 # 11. Risks and Technical Debt {#section-technical-risks}
 
-1. **Git Packfile Support in `components/git` (Low/Medium):** The v0.1.0 `git.wasm` component reads loose Git objects and `packed-refs` purely in WASI Preview 2 without `mmap`; repositories heavily compacted via `git gc` into `.pack` files will require adding pure-Rust packfile decoding in v0.2.
-2. **Per-Call Instantiation Overhead for Heavy Guests (Low):** Fresh-store isolation is fast (<1ms for MVP components) via `.cwasm` caching; optional Wasmtime instance pooling is planned for v0.2 if heavy stateful components emerge.
-3. **Interactive Out-of-Band HITL Transport (Planned v0.2/v0.3):** `ApprovalStore` enforces full cryptographic challenge/confirmation/consumption in v0.1.0; interactive terminal/Admin-API approval transports expand in v0.2/v0.3.
+1. **Git Packfile Support in `components/git` (Low/Medium):** `git.wasm` reads loose Git objects and `packed-refs` purely in WASI Preview 2 without `mmap`; repositories heavily compacted into `.pack` files require pure-Rust packfile decoding in a future release.
+2. **Legacy STDIO Subprocess Trust Boundary (Documented Design):** Legacy Python/Node subprocesses run as OS processes rather than WASM sandboxes; mitigated by host-only `config.toml` opt-in, `env_clear()`, `kill_on_drop(true)`, redacted `stderr` drain, and full `wasmcp` policy/schema/HITL/circuit-breaker guardrails.
+3. **Multi-Agent A2A & Auth Plane (Planned v0.3/v1.0):** Native A2A Gateway, `AgentTool`/`A2ATool`, isolated Admin API with Bearer/session auth, and OTLP distributed tracing are scoped for `v0.3` and `v1.0`.
 
 # 12. Glossary {#section-glossary}
 
 | Term | Definition |
 |---|---|
-| **MCP** | Model Context Protocol — JSON-RPC 2.0 protocol for exposing structured tools to LLM hosts |
+| **MCP** | Model Context Protocol — JSON-RPC 2.0 protocol (`STDIO` / `Streamable HTTP 2025-11-25`) for structured tools |
 | **WIT** | WebAssembly Interface Types — ABI specification language for the WebAssembly Component Model |
 | **WASI Preview 2** | Capability-based WebAssembly System Interface standardized on the Component Model (`wasm32-wasip2`) |
-| **Fresh Store** | Per-invocation Wasmtime `Store` + `Instance` created from a cached `Component` and destroyed immediately after execution |
-| **Zombie Parameter** | Unrecognized argument hallucinated by an LLM and rejected pre-execution via `additionalProperties: false` |
+| **Fresh Store** | Per-invocation Wasmtime `Store` + `Instance` created from a cached `Component` (on-demand or pooled) and destroyed after execution |
+| **Tool Shadowing** | Dev/staging guardrail (`--shadow`) turning mutating/destructive invocations into recorded no-op responses |
 | **HITL** | Human-in-the-Loop — out-of-band human confirmation bound via cryptographic `approval_id` |

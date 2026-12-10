@@ -4,6 +4,33 @@ All notable changes to `wasmcp` (`wasmc`) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-10
+
+Operational resilience guardrails, Streamable HTTP MCP (`2025-11-25`), Remote MCP proxying, Legacy STDIO MCP Wrapper Bridge, persistent `memory.wasm`, Wasmtime Instance Pooling, and a non-Rust TypeScript reference component validating cross-language WIT portability.
+
+### Added
+
+- **Operational Guardrails (`crates/wasmcp-policy`, `crates/wasmcp-dispatcher`):**
+  - Per-tool **Circuit Breakers** (`Closed -> Open -> HalfOpen`) with sliding-window failure ratio, single-probe half-open gating, probe release on pre-runtime rejections, and structured `CircuitOpenError` (`retryable: true`).
+  - Per-tool **Token-Bucket Rate Limiters** enforcing burst capacity and monotonic refill, returning `ResourceLimitError` (`retryable: true`).
+  - **Runtime Read-Only Kill Switch** (`set_read_only_mode`, CLI `--read-only-mode`) dynamically hiding and blocking `mutating`/`destructive` tools while keeping `read_only` tools online.
+  - **Tool Shadowing** (`ShadowRecorder`, CLI `--shadow`) intercepting `mutating`/`destructive` calls as recorded no-op structured responses (`shadowed: true`) without invoking the underlying WASM guest or external backend.
+- **Persistent Session Memory Component (`components/memory`):**
+  - Built-in `wasm32-wasip2` component declaring state-only capability (`[permissions.state] enabled = true`, zero filesystem/network/process permissions) and exporting `get_session_id`, `list_sessions`, `load_session`, `save_memory`, `retrieve_memory`, and `delete_session` (`destructive`, HITL-gated, with guest-side `ACTIVE_SESSION_GUARD` forbidding active-session deletion).
+  - Session ID generation and propagation across `McpServer` (with `_meta.session_id` override) and CLI `--session-id`.
+- **Streamable HTTP MCP Transport (`2025-11-25`) & Lifecycle Notifications (`crates/wasmcp-mcp`):**
+  - Single `/mcp` endpoint (`POST` JSON-RPC / inline SSE, `GET` session SSE stream, `DELETE` session termination → `204 No Content`, unknown/terminated sessions → `404` + JSON-RPC `-32002` `SessionError`), DNS-rebinding `Origin` protection (`403 Forbidden`), and `GET /healthz` readiness probe.
+  - CLI `wasmcp serve --transport <stdio|http> --host 127.0.0.1 --port 8080`.
+  - Lifecycle notifications: `notifications/progress` (for `_meta.progressToken`) and `notifications/tools/list_changed` (`capabilities.tools.listChanged = true`) across STDIO and Streamable HTTP SSE.
+- **Remote MCP Server Proxy (`crates/wasmcp-dispatcher`):**
+  - Declarative `[remote_mcp.<name>]` configuration in `~/.wasmcp/config.toml` with Streamable HTTP discovery under strict `discovery_timeout_ms` resilience (`remote_discovery_skipped` `WARN` telemetry on unreachable/slow remotes) and full unified guardrail enforcement + `bearer_token` redaction.
+- **Legacy STDIO MCP Wrapper Bridge (`crates/wasmcp-dispatcher`):**
+  - Host-only opt-in `[legacy_stdio.<name>]` in `~/.wasmcp/config.toml` (never allowed in project-local `.wasmcp.toml`) wrapping existing Python/Node STDIO MCP servers behind `wasmcp`'s Agent Profiles, JSON Schema checks, Circuit Breakers, Shadow Mode, HITL gates, `max_output_bytes` truncation, `kill_on_drop(true)`, and redacted `stderr` telemetry.
+- **Optional Wasmtime Instance Pooling (`crates/wasmcp-runtime`, `crates/wasmcp-cli`):**
+  - Validated `EngineConfig` / `PoolingConfig` + `RuntimeEngine::with_config(...)` (`InstanceAllocationStrategy::Pooling`) preserving strict fresh-`Store` isolation per call, exposed via CLI `--pooling` and `--pool-size <n>`.
+- **Multi-Language TypeScript Reference Component (`components/ref-ts`):**
+  - Non-Rust WASI Preview 2 component authored in TypeScript and compiled via `@bytecodealliance/componentize-js` directly against unmodified `wit/wasmcp-tool.wit` (`ts_inspect_text`, `ts_format_note`), verified end-to-end on both on-demand and pooled engines and in GitHub Actions CI (`ubuntu-latest` + `macos-15`).
+
 ## [0.1.0] - 2026-12-10
 
 Initial MVP release of `wasmcp` — a local-first, capability-sandboxed MCP runtime for WebAssembly Components (WASI Preview 2 + Wasmtime).

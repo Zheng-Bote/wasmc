@@ -1,6 +1,6 @@
 ---
 feature: v02-streamable-http-and-remote-mcp
-status: draft
+status: archived
 archive-after:
 touches:
   - Cargo.toml
@@ -9,6 +9,7 @@ touches:
   - crates/wasmcp-runtime/**
   - crates/wasmcp-mcp/**
   - crates/wasmcp-cli/**
+release: v0.2.0
 ---
 
 # Tech Spec — Streamable HTTP Transport, Remote MCP Proxy & Lifecycle Notifications (`v02-streamable-http-and-remote-mcp`)

@@ -1,7 +1,8 @@
 ---
 feature: v02-streamable-http-and-remote-mcp
-status: draft
+status: archived
 archive-after:
+release: v0.2.0
 ---
 
 # Plan — Streamable HTTP Transport, Remote MCP Proxy & Lifecycle Notifications (`v02-streamable-http-and-remote-mcp`)
