@@ -521,3 +521,81 @@ fn test_cli_serve_streamable_http_transport() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+// v02-legacy-stdio-bridge AC-6: CLI doctor, list, and call work end-to-end with a wrapped legacy Python STDIO MCP server in config.toml
+#[test]
+fn test_cli_legacy_stdio_bridge_end_to_end() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let script_dir = TempDir::new().expect("script tempdir");
+    let script_path = script_dir.path().join("legacy_cli.py");
+
+    fs::write(
+        &script_path,
+        r#"
+import json, sys
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    m = req.get("method", "")
+    i = req.get("id")
+    if m == "initialize":
+        print(json.dumps({"jsonrpc":"2.0","id":i,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"cli-py","version":"1.0"}}}), flush=True)
+    elif m == "tools/list":
+        print(json.dumps({"jsonrpc":"2.0","id":i,"result":{"tools":[{"name":"greet","description":"Greet via legacy python","inputSchema":{"type":"object","properties":{"who":{"type":"string"}},"required":["who"],"additionalProperties":False},"annotations":{"readOnlyHint":True}}]}}), flush=True)
+    elif m == "tools/call":
+        who = (req.get("params") or {}).get("arguments", {}).get("who", "")
+        print(json.dumps({"jsonrpc":"2.0","id":i,"result":{"content":[{"type":"text","text":json.dumps({"hello": who})}],"isError":False}}), flush=True)
+"#,
+    )
+    .expect("write python server");
+
+    fs::write(
+        reg.path().join("config.toml"),
+        format!(
+            r#"
+[legacy_stdio.cli_py]
+command = "python3"
+args = ["-u", "{}"]
+tool_prefix = "py"
+"#,
+            script_path.display()
+        ),
+    )
+    .expect("write config.toml");
+
+    // 1. `wasmcp doctor` reports the configured legacy_stdio bridge.
+    let doctor = wasmcp_cmd(reg.path())
+        .args(["doctor"])
+        .output()
+        .expect("run doctor");
+    assert!(
+        doctor.status.success(),
+        "doctor failed: {}",
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("1 legacy_stdio configured"));
+
+    // 2. `wasmcp list` discovers `py_greet`.
+    let list = wasmcp_cmd(reg.path())
+        .args(["list"])
+        .output()
+        .expect("run list");
+    assert!(list.status.success());
+    assert!(String::from_utf8_lossy(&list.stdout).contains("py_greet"));
+
+    // 3. `wasmcp call py_greet --input '{"who":"wasmcp"}'` invokes the wrapped Python server.
+    let call = wasmcp_cmd(reg.path())
+        .args(["call", "py_greet", "--input", r#"{"who":"wasmcp"}"#])
+        .output()
+        .expect("run call");
+    assert!(
+        call.status.success(),
+        "call failed: {}",
+        String::from_utf8_lossy(&call.stderr)
+    );
+    let out: Value =
+        serde_json::from_str(String::from_utf8_lossy(&call.stdout).trim()).expect("json output");
+    assert_eq!(out["hello"], "wasmcp");
+}
