@@ -27,7 +27,7 @@ use crate::wasi::{build_scoped_wasi_ctx, build_zero_capability_wasi_ctx};
 const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
 const INSTALL_INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
 const INSTALL_INSPECT_MEMORY_BYTES: usize = 32 * 1024 * 1024;
-const INSTALL_INSPECT_FUEL: u64 = 5_000_000;
+const INSTALL_INSPECT_FUEL: u64 = 50_000_000;
 
 /// Cooperative cancellation handle wired to Wasmtime Epoch Interruption and async select.
 #[derive(Debug, Clone, Default)]

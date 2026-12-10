@@ -1,0 +1,26 @@
+id = "memory"
+version = "0.1.0"
+component = "wasmcp_memory.wasm"
+
+[permissions.filesystem]
+read = []
+write = []
+
+[permissions.network]
+outbound = []
+
+[permissions.state]
+enabled = true
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 5000
+max_memory_mb = 64
+max_fuel = 15_000_000
+max_output_bytes = 65536
+
+[config]
+required_keys = []
+optional_keys = []

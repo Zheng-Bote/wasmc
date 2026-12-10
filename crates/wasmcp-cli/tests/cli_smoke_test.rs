@@ -245,3 +245,169 @@ enabled_tools = ["bump_counter", "read_workspace_file"]
         .expect("run remove");
     assert!(remove_out.status.success());
 }
+
+fn memory_wasm() -> &'static Path {
+    static WASM: OnceLock<PathBuf> = OnceLock::new();
+    WASM.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root")
+            .to_path_buf();
+        let manifest_path = root.join("components/memory/Cargo.toml");
+        let target_dir = root.join("target/wasm-components");
+        let output = Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                manifest_path.to_str().expect("utf8 path"),
+                "--target",
+                "wasm32-wasip2",
+                "--target-dir",
+                target_dir.to_str().expect("utf8 path"),
+            ])
+            .output()
+            .expect("build memory component");
+        assert!(
+            output.status.success(),
+            "memory build failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        target_dir.join("wasm32-wasip2/debug/wasmcp_memory.wasm")
+    })
+    .as_path()
+}
+
+// v02-guardrails-and-memory AC-9: CLI serve and call support --read-only-mode, --shadow, and --session-id end-to-end
+#[test]
+fn test_cli_guardrail_flags_and_session_id() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf();
+    let manifest_path = root.join("components/memory/manifest.toml");
+
+    // Install built-in memory.wasm via CLI.
+    let install_out = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("install memory");
+    assert!(
+        install_out.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&install_out.stderr)
+    );
+
+    // 1. `call --shadow` intercepts mutating save_memory without writing to state.
+    let shadow_out = wasmcp_cmd(reg.path())
+        .args([
+            "call",
+            "save_memory",
+            "--input",
+            r#"{"key":"k1","value":"v1"}"#,
+            "--session-id",
+            "cli-sess-1",
+            "--shadow",
+        ])
+        .output()
+        .expect("call --shadow");
+    assert!(
+        shadow_out.status.success(),
+        "call --shadow failed: {}",
+        String::from_utf8_lossy(&shadow_out.stderr)
+    );
+    let shadow_json: Value =
+        serde_json::from_str(String::from_utf8_lossy(&shadow_out.stdout).trim())
+            .expect("shadow output json");
+    assert_eq!(shadow_json["shadowed"], true);
+    assert_eq!(shadow_json["executed"], false);
+
+    // Confirm nothing was persisted.
+    let retrieve_after_shadow = wasmcp_cmd(reg.path())
+        .args([
+            "call",
+            "retrieve_memory",
+            "--input",
+            r#"{"key":"k1"}"#,
+            "--session-id",
+            "cli-sess-1",
+        ])
+        .output()
+        .expect("retrieve after shadow");
+    assert!(retrieve_after_shadow.status.success());
+    let ret_json: Value =
+        serde_json::from_str(String::from_utf8_lossy(&retrieve_after_shadow.stdout).trim())
+            .expect("retrieve json");
+    assert_eq!(ret_json["found"], false);
+
+    // 2. `call --read-only-mode` blocks mutating save_memory with PermissionError.
+    let ro_out = wasmcp_cmd(reg.path())
+        .args([
+            "call",
+            "save_memory",
+            "--input",
+            r#"{"key":"k1","value":"v1"}"#,
+            "--session-id",
+            "cli-sess-1",
+            "--read-only-mode",
+        ])
+        .output()
+        .expect("call --read-only-mode");
+    assert!(!ro_out.status.success());
+    assert!(String::from_utf8_lossy(&ro_out.stderr).contains("PermissionError"));
+
+    // 3. `serve --read-only-mode --session-id cli-serve-42` hides mutating tools and propagates session_id.
+    let mut child = wasmcp_cmd(reg.path())
+        .args(["serve", "--read-only-mode", "--session-id", "cli-serve-42"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list"}}"#).expect("write list");
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"get_session_id","arguments":{{}}}}}}"#
+        )
+        .expect("write get_session_id");
+    }
+
+    let serve_out = child.wait_with_output().expect("wait serve");
+    assert!(serve_out.status.success());
+    let lines: Vec<Value> = String::from_utf8_lossy(&serve_out.stdout)
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("valid json-rpc"))
+        .collect();
+    assert_eq!(lines.len(), 2);
+
+    let listed = lines.iter().find(|r| r["id"] == 1).expect("list resp")["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    // Only the 4 read_only memory tools are visible under --read-only-mode.
+    assert_eq!(listed.len(), 4);
+    assert!(
+        listed
+            .iter()
+            .all(|t| t["annotations"]["readOnlyHint"] == true)
+    );
+
+    let sess_resp = lines
+        .iter()
+        .find(|r| r["id"] == 2)
+        .expect("get_session_id resp");
+    assert_eq!(sess_resp["result"]["isError"], false);
+    assert_eq!(
+        sess_resp["result"]["structuredContent"]["session_id"],
+        "cli-serve-42"
+    );
+}

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use wasmcp_dispatcher::{Dispatcher, DispatcherConfig, HostConfigFile};
+use wasmcp_dispatcher::{Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile};
 use wasmcp_mcp::McpServer;
 use wasmcp_policy::{ApprovalStore, ProfileBundle};
 use wasmcp_runtime::{Registry, RuntimeEngine};
@@ -94,6 +94,7 @@ max_output_bytes = 65536
             workspace_config: None,
             host_config: HostConfigFile::default(),
             approval_store: Arc::new(ApprovalStore::new()),
+            guardrails: GuardrailConfig::default(),
             telemetry: sink,
         })
         .expect("create dispatcher"),

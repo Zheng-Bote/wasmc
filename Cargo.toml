@@ -15,6 +15,7 @@ exclude = [
     "components/filesystem",
     "components/git",
     "components/sqlite",
+    "components/memory",
 ]
 
 [workspace.package]
