@@ -12,7 +12,7 @@ use wasmcp_dispatcher::{
 };
 use wasmcp_mcp::{McpServer, StreamableHttpServer};
 use wasmcp_policy::{AgentProfile, ApprovalStore, ProfileBundle, WorkspaceConfig};
-use wasmcp_runtime::{ComponentManifest, Registry, RuntimeEngine};
+use wasmcp_runtime::{ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine};
 use wasmcp_telemetry::{StderrSink, TelemetrySink};
 
 #[derive(Debug, Parser)]
@@ -62,6 +62,12 @@ enum Commands {
         /// Enable tool shadowing mode (intercepts mutating/destructive tools as recorded no-ops).
         #[arg(long)]
         shadow: bool,
+        /// Enable Wasmtime Instance Pooling allocator (preserves fresh-Store isolation).
+        #[arg(long)]
+        pooling: bool,
+        /// Maximum concurrent pooled component instances (implies `--pooling`).
+        #[arg(long)]
+        pool_size: Option<u32>,
         /// Explicit MCP session identifier propagated to tool invocations (STDIO transport).
         #[arg(long)]
         session_id: Option<String>,
@@ -88,6 +94,12 @@ enum Commands {
         /// Enable tool shadowing mode (intercepts mutating/destructive tools as recorded no-ops).
         #[arg(long)]
         shadow: bool,
+        /// Enable Wasmtime Instance Pooling allocator (preserves fresh-Store isolation).
+        #[arg(long)]
+        pooling: bool,
+        /// Maximum concurrent pooled component instances (implies `--pooling`).
+        #[arg(long)]
+        pool_size: Option<u32>,
         /// Explicit session identifier propagated into InvocationContext.
         #[arg(long)]
         session_id: Option<String>,
@@ -129,6 +141,12 @@ enum Commands {
         /// Optional workspace directory to include `.wasmcp.toml` checks.
         #[arg(long)]
         workspace: Option<PathBuf>,
+        /// Verify Wasmtime Instance Pooling allocator initialization.
+        #[arg(long)]
+        pooling: bool,
+        /// Maximum concurrent pooled component instances (implies `--pooling`).
+        #[arg(long)]
+        pool_size: Option<u32>,
     },
 }
 
@@ -142,15 +160,31 @@ fn default_registry_path(override_path: Option<PathBuf>) -> PathBuf {
     PathBuf::from(".wasmcp")
 }
 
+fn build_engine_config(pooling: bool, pool_size: Option<u32>) -> EngineConfig {
+    if pooling || pool_size.is_some() {
+        let mut cfg = PoolingConfig::default();
+        if let Some(slots) = pool_size {
+            cfg.max_concurrent_instances = slots;
+        }
+        EngineConfig { pooling: Some(cfg) }
+    } else {
+        EngineConfig::default()
+    }
+}
+
 async fn build_dispatcher(
     registry_root: &Path,
     profile_arg: Option<&str>,
     workspace_dir: Option<&Path>,
     guardrails: GuardrailConfig,
+    engine_cfg: EngineConfig,
     telemetry: Arc<dyn TelemetrySink>,
 ) -> Result<Dispatcher, String> {
     let registry = Registry::open(registry_root).map_err(|e| e.to_string())?;
-    let engine = Arc::new(RuntimeEngine::new(Arc::clone(&telemetry)).map_err(|e| e.to_string())?);
+    let engine = Arc::new(
+        RuntimeEngine::with_config(engine_cfg, Arc::clone(&telemetry))
+            .map_err(|e| e.to_string())?,
+    );
 
     let workspace_config = match workspace_dir {
         Some(dir) => WorkspaceConfig::discover(dir).map_err(|e| e.to_string())?,
@@ -206,6 +240,8 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             port,
             read_only_mode,
             shadow,
+            pooling,
+            pool_size,
             session_id,
         } => {
             let guardrails = GuardrailConfig {
@@ -213,12 +249,14 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 shadow_mode: shadow,
                 ..GuardrailConfig::default()
             };
+            let engine_cfg = build_engine_config(pooling, pool_size);
             let dispatcher = Arc::new(
                 build_dispatcher(
                     &registry_root,
                     profile.as_deref(),
                     workspace.as_deref(),
                     guardrails,
+                    engine_cfg,
                     telemetry,
                 )
                 .await?,
@@ -261,6 +299,8 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             dry_run,
             read_only_mode,
             shadow,
+            pooling,
+            pool_size,
             session_id,
         } => {
             let arguments: Value =
@@ -270,11 +310,13 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 shadow_mode: shadow,
                 ..GuardrailConfig::default()
             };
+            let engine_cfg = build_engine_config(pooling, pool_size);
             let dispatcher = build_dispatcher(
                 &registry_root,
                 profile.as_deref(),
                 workspace.as_deref(),
                 guardrails,
+                engine_cfg,
                 telemetry,
             )
             .await?;
@@ -332,6 +374,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 profile.as_deref(),
                 workspace.as_deref(),
                 GuardrailConfig::default(),
+                EngineConfig::default(),
                 telemetry,
             )
             .await?;
@@ -417,11 +460,22 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             }
             Ok(())
         }
-        Commands::Doctor { workspace } => {
+        Commands::Doctor {
+            workspace,
+            pooling,
+            pool_size,
+        } => {
             // 1. Engine check.
-            let engine = RuntimeEngine::new(telemetry).map_err(|e| e.to_string())?;
+            let engine_cfg = build_engine_config(pooling, pool_size);
+            let engine =
+                RuntimeEngine::with_config(engine_cfg, telemetry).map_err(|e| e.to_string())?;
+            let allocator = if engine.is_pooling_enabled() {
+                "pooling"
+            } else {
+                "on-demand"
+            };
             println!(
-                "engine: ok (fingerprint={})",
+                "engine: ok (allocator={allocator}, fingerprint={})",
                 &engine.engine_fingerprint()[..16]
             );
 

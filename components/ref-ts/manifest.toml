@@ -1,0 +1,26 @@
+id = "ref-ts"
+version = "0.1.0"
+component = "wasmcp_ref_ts.wasm"
+
+[permissions.filesystem]
+read = []
+write = []
+
+[permissions.network]
+outbound = []
+
+[permissions.state]
+enabled = false
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 10000
+max_memory_mb = 64
+max_fuel = 100_000_000
+max_output_bytes = 65536
+
+[config]
+required_keys = []
+optional_keys = ["greeting_prefix"]

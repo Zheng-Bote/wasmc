@@ -599,3 +599,62 @@ tool_prefix = "py"
         serde_json::from_str(String::from_utf8_lossy(&call.stdout).trim()).expect("json output");
     assert_eq!(out["hello"], "wasmcp");
 }
+
+// v02-pooling-and-multilang-ref AC-3: CLI doctor and call support --pooling and --pool-size end-to-end
+#[test]
+fn test_cli_pooling_flags_doctor_and_call() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf();
+    let manifest_path = root.join("components/memory/manifest.toml");
+
+    let install_out = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("install memory");
+    assert!(install_out.status.success());
+
+    // `doctor --pooling --pool-size 4` reports pooling allocator cleanly.
+    let doctor = wasmcp_cmd(reg.path())
+        .args(["doctor", "--pooling", "--pool-size", "4"])
+        .output()
+        .expect("run doctor --pooling");
+    assert!(
+        doctor.status.success(),
+        "doctor --pooling failed: {}",
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    assert!(String::from_utf8_lossy(&doctor.stdout).contains("allocator=pooling"));
+
+    // `call --pooling --pool-size 4` executes tool cleanly under pooled engine.
+    let call = wasmcp_cmd(reg.path())
+        .args([
+            "call",
+            "get_session_id",
+            "--input",
+            "{}",
+            "--session-id",
+            "pool-sess-7",
+            "--pooling",
+            "--pool-size",
+            "4",
+        ])
+        .output()
+        .expect("run call --pooling");
+    assert!(
+        call.status.success(),
+        "call --pooling failed: {}",
+        String::from_utf8_lossy(&call.stderr)
+    );
+    let body: Value =
+        serde_json::from_str(String::from_utf8_lossy(&call.stdout).trim()).expect("json");
+    assert_eq!(body["session_id"], "pool-sess-7");
+}

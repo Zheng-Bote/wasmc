@@ -13,7 +13,10 @@ use sha2::{Digest, Sha256};
 use tokio::sync::Notify;
 use wasmcp_telemetry::{EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink};
 use wasmtime::component::{Component, Linker};
-use wasmtime::{Config, Engine, Store, Trap, UpdateDeadline};
+use wasmtime::{
+    Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Store, Trap,
+    UpdateDeadline,
+};
 
 use crate::bindings::WasmcpSqliteTool;
 use crate::bindings::wasmcp::tool::types as wit_types;
@@ -25,9 +28,78 @@ use crate::sqlite::resolve_sqlite_databases;
 use crate::wasi::{build_scoped_wasi_ctx, build_zero_capability_wasi_ctx};
 
 const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
-const INSTALL_INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
-const INSTALL_INSPECT_MEMORY_BYTES: usize = 32 * 1024 * 1024;
-const INSTALL_INSPECT_FUEL: u64 = 50_000_000;
+const INSTALL_INSPECT_TIMEOUT: Duration = Duration::from_secs(10);
+const INSTALL_INSPECT_MEMORY_BYTES: usize = 64 * 1024 * 1024;
+const INSTALL_INSPECT_FUEL: u64 = 150_000_000;
+
+/// Wasmtime Instance Pooling allocator parameters (`docs/requirements.md` §12.1 & §22).
+///
+/// Pooling pre-allocates virtual-memory slots for fast concurrent instantiation while still
+/// creating and destroying a fresh `Store` + `Instance` per invocation (zero state leakage).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PoolingConfig {
+    /// Maximum number of concurrent component instances in the pool.
+    pub max_concurrent_instances: u32,
+    /// Maximum linear memory size (in MiB) reserved per instance slot.
+    pub max_memory_mb_per_instance: usize,
+    /// Maximum linear memories per component instance.
+    pub max_memories_per_instance: u32,
+    /// Maximum tables per component instance.
+    pub max_tables_per_instance: u32,
+    /// Maximum elements per table slot.
+    pub max_table_elements: usize,
+}
+
+impl Default for PoolingConfig {
+    fn default() -> Self {
+        Self {
+            max_concurrent_instances: 16,
+            max_memory_mb_per_instance: 64,
+            max_memories_per_instance: 4,
+            max_tables_per_instance: 8,
+            max_table_elements: 100_000,
+        }
+    }
+}
+
+impl PoolingConfig {
+    /// Validates instance pooling configuration bounds.
+    pub fn validate(&self) -> Result<(), RuntimeError> {
+        if self.max_concurrent_instances == 0 {
+            return Err(RuntimeError::Manifest(
+                "pooling `max_concurrent_instances` must be at least 1".to_owned(),
+            ));
+        }
+        if self.max_memory_mb_per_instance == 0 {
+            return Err(RuntimeError::Manifest(
+                "pooling `max_memory_mb_per_instance` must be at least 1 MiB".to_owned(),
+            ));
+        }
+        if self.max_memories_per_instance == 0 {
+            return Err(RuntimeError::Manifest(
+                "pooling `max_memories_per_instance` must be at least 1".to_owned(),
+            ));
+        }
+        if self.max_tables_per_instance == 0 {
+            return Err(RuntimeError::Manifest(
+                "pooling `max_tables_per_instance` must be at least 1".to_owned(),
+            ));
+        }
+        if self.max_table_elements < 1024 {
+            return Err(RuntimeError::Manifest(
+                "pooling `max_table_elements` must be at least 1024".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Top-level `RuntimeEngine` configuration (defaults to on-demand allocation).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EngineConfig {
+    /// Optional Wasmtime Instance Pooling configuration (`None` = on-demand allocator).
+    pub pooling: Option<PoolingConfig>,
+}
 
 /// Cooperative cancellation handle wired to Wasmtime Epoch Interruption and async select.
 #[derive(Debug, Clone, Default)]
@@ -117,6 +189,7 @@ pub struct ExecutionResult {
 pub struct RuntimeEngine {
     engine: Engine,
     linker: Linker<HostState>,
+    pooling_enabled: bool,
     component_cache: RwLock<HashMap<(String, String), Component>>,
     telemetry: Arc<dyn TelemetrySink>,
     ticker_alive: Arc<AtomicBool>,
@@ -126,6 +199,7 @@ pub struct RuntimeEngine {
 impl fmt::Debug for RuntimeEngine {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RuntimeEngine")
+            .field("pooling_enabled", &self.pooling_enabled)
             .field("engine_fingerprint", &self.engine_fingerprint())
             .finish_non_exhaustive()
     }
@@ -141,13 +215,46 @@ impl Drop for RuntimeEngine {
 }
 
 impl RuntimeEngine {
-    /// Initializes a shared Wasmtime `Engine` with Component Model, async support, fuel metering,
-    /// and a dedicated Epoch Interruption ticker thread.
+    /// Initializes a shared Wasmtime `Engine` using the default on-demand allocator,
+    /// Component Model, fuel metering, and a dedicated Epoch Interruption ticker thread.
     pub fn new(telemetry: Arc<dyn TelemetrySink>) -> Result<Self, RuntimeError> {
+        Self::with_config(EngineConfig::default(), telemetry)
+    }
+
+    /// Initializes a shared Wasmtime `Engine` with explicit `EngineConfig` (supporting
+    /// optional Wasmtime Instance Pooling while keeping fresh-`Store` isolation per call).
+    pub fn with_config(
+        engine_cfg: EngineConfig,
+        telemetry: Arc<dyn TelemetrySink>,
+    ) -> Result<Self, RuntimeError> {
         let mut config = Config::new();
         config.wasm_component_model(true);
         config.consume_fuel(true);
         config.epoch_interruption(true);
+
+        let pooling_enabled = if let Some(pool_cfg) = engine_cfg.pooling {
+            pool_cfg.validate()?;
+            let mut pool = PoolingAllocationConfig::new();
+            let slots = pool_cfg.max_concurrent_instances;
+            let mem_bytes = pool_cfg
+                .max_memory_mb_per_instance
+                .saturating_mul(1024 * 1024);
+            pool.total_component_instances(slots);
+            pool.total_core_instances(slots.saturating_mul(8));
+            pool.total_memories(slots.saturating_mul(pool_cfg.max_memories_per_instance));
+            pool.max_memories_per_component(pool_cfg.max_memories_per_instance);
+            pool.max_memories_per_module(pool_cfg.max_memories_per_instance);
+            pool.max_memory_size(mem_bytes);
+            pool.total_tables(slots.saturating_mul(pool_cfg.max_tables_per_instance));
+            pool.max_tables_per_component(pool_cfg.max_tables_per_instance);
+            pool.max_tables_per_module(pool_cfg.max_tables_per_instance);
+            pool.table_elements(pool_cfg.max_table_elements);
+            pool.total_stacks(slots);
+            config.allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
+            true
+        } else {
+            false
+        };
 
         let engine = Engine::new(&config)
             .map_err(|e| RuntimeError::Load(format!("failed to create Wasmtime engine: {e}")))?;
@@ -177,11 +284,18 @@ impl RuntimeEngine {
         Ok(Self {
             engine,
             linker,
+            pooling_enabled,
             component_cache: RwLock::new(HashMap::new()),
             telemetry,
             ticker_alive,
             ticker_thread: Some(ticker_thread),
         })
+    }
+
+    /// Returns `true` if this engine was configured with Wasmtime Instance Pooling.
+    #[must_use]
+    pub fn is_pooling_enabled(&self) -> bool {
+        self.pooling_enabled
     }
 
     /// Returns a deterministic SHA-256 hex fingerprint identifying Wasmtime AOT compatibility.

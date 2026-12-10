@@ -7,6 +7,10 @@
 **/*.cwasm
 .wasmcp/
 
+# TypeScript reference component build outputs
+components/ref-ts/node_modules/
+components/ref-ts/dist/
+
 # Local secrets & overrides
 .env
 .env.*

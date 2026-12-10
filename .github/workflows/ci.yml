@@ -27,6 +27,10 @@ jobs:
           components: rustfmt, clippy
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
+      - name: Build TypeScript reference component
+        run: |
+          npm --prefix components/ref-ts ci --no-audit --no-fund
+          npm --prefix components/ref-ts run build
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Run clippy

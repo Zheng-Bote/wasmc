@@ -1,0 +1,14 @@
+{
+  "name": "wasmcp-ref-ts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "TypeScript reference WASI Preview 2 component implementing wit/wasmcp-tool.wit",
+  "scripts": {
+    "build": "tsc && node build.mjs"
+  },
+  "devDependencies": {
+    "@bytecodealliance/componentize-js": "0.25.0",
+    "typescript": "^5.8.3"
+  }
+}
