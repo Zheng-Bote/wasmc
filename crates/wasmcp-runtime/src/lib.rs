@@ -8,7 +8,8 @@ pub mod sqlite;
 pub mod wasi;
 
 pub use engine::{
-    CancellationHandle, ExecutionRequest, ExecutionResult, InvocationContext, RuntimeEngine,
+    CancellationHandle, EngineConfig, ExecutionRequest, ExecutionResult, InvocationContext,
+    PoolingConfig, RuntimeEngine,
 };
 pub use error::RuntimeError;
 pub use manifest::{
