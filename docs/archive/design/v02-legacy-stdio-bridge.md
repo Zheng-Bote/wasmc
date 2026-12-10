@@ -1,12 +1,13 @@
 ---
 feature: v02-legacy-stdio-bridge
-status: draft
+status: archived
 archive-after:
 touches:
   - Cargo.toml
   - Cargo.lock
   - crates/wasmcp-dispatcher/**
   - crates/wasmcp-cli/**
+release: v0.2.0
 ---
 
 # Tech Spec — Legacy STDIO MCP Wrapper Bridge (`v02-legacy-stdio-bridge`)

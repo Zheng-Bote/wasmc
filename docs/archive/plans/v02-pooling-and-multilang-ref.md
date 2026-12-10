@@ -1,7 +1,8 @@
 ---
 feature: v02-pooling-and-multilang-ref
-status: draft
+status: archived
 archive-after:
+release: v0.2.0
 ---
 
 # Plan — Optional Instance Pooling & Multi-Language Reference Component (`v02-pooling-and-multilang-ref`)

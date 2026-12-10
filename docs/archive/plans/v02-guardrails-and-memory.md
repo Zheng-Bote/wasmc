@@ -1,7 +1,8 @@
 ---
 feature: v02-guardrails-and-memory
-status: draft
+status: archived
 archive-after:
+release: v0.2.0
 ---
 
 # Plan — Operational Guardrails & Persistent Memory (`v02-guardrails-and-memory`)

@@ -1,7 +1,8 @@
 ---
 feature: v02-legacy-stdio-bridge
-status: draft
+status: archived
 archive-after:
+release: v0.2.0
 ---
 
 # Plan — Legacy STDIO MCP Wrapper Bridge (`v02-legacy-stdio-bridge`)

@@ -1,6 +1,6 @@
 ---
 feature: v02-pooling-and-multilang-ref
-status: draft
+status: archived
 archive-after:
 touches:
   - .gitignore
@@ -9,6 +9,7 @@ touches:
   - crates/wasmcp-mcp/**
   - crates/wasmcp-cli/**
   - components/ref-ts/**
+release: v0.2.0
 ---
 
 # PRD — Optional Instance Pooling & Multi-Language Reference Component (`v02-pooling-and-multilang-ref`)
