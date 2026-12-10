@@ -3,6 +3,8 @@ feature: mvp-policy-and-mcp-server
 status: draft
 archive-after:
 touches:
+  - Cargo.toml
+  - Cargo.lock
   - crates/wasmcp-policy/**
   - crates/wasmcp-dispatcher/**
   - crates/wasmcp-mcp/**
