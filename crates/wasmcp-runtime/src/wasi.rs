@@ -152,14 +152,22 @@ pub fn resolve_scoped_path(
     Ok((canonical_target, guest_path))
 }
 
-/// Parsed `host:port` entry from `permissions.network.outbound`.
+/// Parsed `host:port` (or loopback-only `host:*`) entry from `permissions.network.outbound`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutboundAllowEntry {
     pub host: String,
-    pub port: u16,
+    /// Exact destination port, or `None` for loopback-only wildcard ports (`127.0.0.1:*` / `localhost:*`).
+    pub port: Option<u16>,
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
 }
 
 /// Validates and parses `host:port` entries from `permissions.network.outbound`.
+///
+/// Wildcard ports (`:*`) are permitted strictly for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`)
+/// to support local agent servers running on ephemeral ports; non-loopback wildcards are rejected.
 pub fn parse_outbound_allowlist(raw: &[String]) -> Result<Vec<OutboundAllowEntry>, RuntimeError> {
     let mut entries = Vec::with_capacity(raw.len());
     for item in raw {
@@ -168,21 +176,60 @@ pub fn parse_outbound_allowlist(raw: &[String]) -> Result<Vec<OutboundAllowEntry
                 "invalid outbound network entry `{item}`: expected `host:port`"
             )));
         };
-        let port: u16 = port_str.parse().map_err(|_| {
-            RuntimeError::Manifest(format!("invalid port in outbound network entry `{item}`"))
-        })?;
-        let host = host.trim().trim_start_matches('[').trim_end_matches(']');
-        if host.is_empty() || port == 0 {
+        let host = host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase();
+        if host.is_empty() || host.contains('*') {
             return Err(RuntimeError::Manifest(format!(
                 "invalid outbound network entry `{item}`"
             )));
         }
-        entries.push(OutboundAllowEntry {
-            host: host.to_ascii_lowercase(),
-            port,
-        });
+        let port = if port_str.trim() == "*" {
+            if !is_loopback_host(&host) {
+                return Err(RuntimeError::Manifest(format!(
+                    "wildcard port in `{item}` is permitted only for loopback hosts (`localhost`, `127.0.0.1`, `[::1]`)"
+                )));
+            }
+            None
+        } else {
+            let parsed: u16 = port_str.parse().map_err(|_| {
+                RuntimeError::Manifest(format!("invalid port in outbound network entry `{item}`"))
+            })?;
+            if parsed == 0 {
+                return Err(RuntimeError::Manifest(format!(
+                    "invalid outbound network entry `{item}`"
+                )));
+            }
+            Some(parsed)
+        };
+        entries.push(OutboundAllowEntry { host, port });
     }
     Ok(entries)
+}
+
+/// Checks whether a target `(host, port)` URL destination is permitted by an outbound allowlist.
+#[must_use]
+pub fn is_host_port_allowed(allowlist: &[OutboundAllowEntry], host: &str, port: u16) -> bool {
+    let normalized = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if normalized.is_empty() || port == 0 {
+        return false;
+    }
+    allowlist.iter().any(|entry| {
+        let port_ok = match entry.port {
+            Some(p) => p == port,
+            None => is_loopback_host(&normalized),
+        };
+        if !port_ok {
+            return false;
+        }
+        entry.host == normalized || (is_loopback_host(&entry.host) && is_loopback_host(&normalized))
+    })
 }
 
 /// Checks whether a target `SocketAddr` is permitted by an outbound allowlist.
@@ -191,10 +238,20 @@ pub fn is_socket_addr_allowed(allowlist: &[OutboundAllowEntry], addr: SocketAddr
     let ip_str = addr.ip().to_string();
     let port = addr.port();
     allowlist.iter().any(|entry| {
-        entry.port == port
-            && (entry.host == ip_str
-                || std::net::ToSocketAddrs::to_socket_addrs(&(entry.host.as_str(), entry.port))
-                    .map(|mut addrs| addrs.any(|resolved| resolved == addr))
-                    .unwrap_or(false))
+        let port_ok = match entry.port {
+            Some(p) => p == port,
+            None => addr.ip().is_loopback(),
+        };
+        if !port_ok {
+            return false;
+        }
+        entry.host == ip_str
+            || (entry.port.is_none() && addr.ip().is_loopback())
+            || entry
+                .port
+                .and_then(|p| {
+                    std::net::ToSocketAddrs::to_socket_addrs(&(entry.host.as_str(), p)).ok()
+                })
+                .is_some_and(|mut addrs| addrs.any(|resolved| resolved == addr))
     })
 }

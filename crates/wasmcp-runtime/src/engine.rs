@@ -18,14 +18,17 @@ use wasmtime::{
     UpdateDeadline,
 };
 
-use crate::bindings::WasmcpSqliteTool;
+use crate::bindings::WasmcpHostTool;
 use crate::bindings::wasmcp::tool::types as wit_types;
 use crate::error::RuntimeError;
 use crate::host::{AbortReason, HostState, HostStateConfig};
+use crate::http::HostHttpClient;
 use crate::manifest::{ComponentManifest, ToolMetadata};
 use crate::registry::{LockedComponent, Registry};
 use crate::sqlite::resolve_sqlite_databases;
-use crate::wasi::{build_scoped_wasi_ctx, build_zero_capability_wasi_ctx};
+use crate::wasi::{
+    build_scoped_wasi_ctx, build_zero_capability_wasi_ctx, parse_outbound_allowlist,
+};
 
 const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
 const INSTALL_INSPECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -189,6 +192,7 @@ pub struct ExecutionResult {
 pub struct RuntimeEngine {
     engine: Engine,
     linker: Linker<HostState>,
+    http_client: Arc<HostHttpClient>,
     pooling_enabled: bool,
     component_cache: RwLock<HashMap<(String, String), Component>>,
     telemetry: Arc<dyn TelemetrySink>,
@@ -262,11 +266,13 @@ impl RuntimeEngine {
         let mut linker = Linker::<HostState>::new(&engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut linker)
             .map_err(|e| RuntimeError::Load(format!("failed to add WASI P2 to linker: {e}")))?;
-        WasmcpSqliteTool::add_to_linker::<HostState, wasmtime::component::HasSelf<HostState>>(
+        WasmcpHostTool::add_to_linker::<HostState, wasmtime::component::HasSelf<HostState>>(
             &mut linker,
             |state| state,
         )
         .map_err(|e| RuntimeError::Load(format!("failed to add wasmcp WIT to linker: {e}")))?;
+
+        let http_client = Arc::new(HostHttpClient::new()?);
 
         let ticker_alive = Arc::new(AtomicBool::new(true));
         let ticker_flag = Arc::clone(&ticker_alive);
@@ -284,6 +290,7 @@ impl RuntimeEngine {
         Ok(Self {
             engine,
             linker,
+            http_client,
             pooling_enabled,
             component_cache: RwLock::new(HashMap::new()),
             telemetry,
@@ -331,6 +338,8 @@ impl RuntimeEngine {
                 max_memory_bytes: INSTALL_INSPECT_MEMORY_BYTES,
                 scoped_config: HashMap::new(),
                 sqlite_dbs: HashMap::new(),
+                http_client: Arc::clone(&self.http_client),
+                outbound_allowlist: Vec::new(),
                 redactor: Redactor::new(),
                 telemetry: Arc::clone(&self.telemetry),
                 trace_id: "install".to_owned(),
@@ -347,7 +356,7 @@ impl RuntimeEngine {
         configure_store_guardrails(&mut store, INSTALL_INSPECT_FUEL)?;
 
         let fut = async {
-            let instance = WasmcpSqliteTool::instantiate_async(&mut store, component, &self.linker)
+            let instance = WasmcpHostTool::instantiate_async(&mut store, component, &self.linker)
                 .await
                 .map_err(|e| {
                     map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
@@ -386,6 +395,7 @@ impl RuntimeEngine {
             build_scoped_config_and_redactor(&manifest, &req.host_config)?;
         let sqlite_dbs =
             resolve_sqlite_databases(&manifest.permissions.sqlite, req.workspace_dir.as_deref())?;
+        let outbound_allowlist = parse_outbound_allowlist(&manifest.permissions.network.outbound)?;
 
         let state_dir = if manifest.permissions.state.enabled {
             Some(req.registry.component_state_dir(&req.component_id))
@@ -436,6 +446,8 @@ impl RuntimeEngine {
                 max_memory_bytes: limits.max_memory_mb.saturating_mul(1024 * 1024),
                 scoped_config,
                 sqlite_dbs,
+                http_client: Arc::clone(&self.http_client),
+                outbound_allowlist,
                 redactor: redactor.clone(),
                 telemetry: Arc::clone(&self.telemetry),
                 trace_id: req.context.trace_id.clone(),
@@ -463,7 +475,7 @@ impl RuntimeEngine {
             }
             timed = tokio::time::timeout(timeout, async {
                 let instance =
-                    WasmcpSqliteTool::instantiate_async(&mut store, &component, &self.linker)
+                    WasmcpHostTool::instantiate_async(&mut store, &component, &self.linker)
                         .await
                         .map_err(|e| map_wasmtime_error(e, &abort_reason, limits.timeout_ms))?;
                 let guest_res = instance

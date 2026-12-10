@@ -16,6 +16,9 @@ exclude = [
     "components/git",
     "components/sqlite",
     "components/memory",
+    "components/agy-connect",
+    "components/opencode-connect",
+    "components/claude-connect",
 ]
 
 [workspace.package]
