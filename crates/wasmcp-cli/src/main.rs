@@ -1,90 +1,409 @@
 use std::env;
-use std::io::{self, Write};
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+use clap::{Parser, Subcommand};
+use serde_json::Value;
+use wasmcp_dispatcher::{DispatchRequest, Dispatcher, DispatcherConfig, HostConfigFile};
+use wasmcp_mcp::McpServer;
+use wasmcp_policy::{AgentProfile, ApprovalStore, ProfileBundle, WorkspaceConfig};
+use wasmcp_runtime::{ComponentManifest, Registry, RuntimeEngine};
+use wasmcp_telemetry::{StderrSink, TelemetrySink};
 
-const HELP_TEXT: &str = "\
-wasmcp — WebAssembly Component MCP Runtime (scaffold)
+#[derive(Debug, Parser)]
+#[command(
+    name = "wasmcp",
+    version,
+    about = "WebAssembly Component MCP Runtime (WASI Preview 2 + Wasmtime)"
+)]
+struct Cli {
+    /// Override the component registry directory (defaults to $WASMCP_HOME or ~/.wasmcp).
+    #[arg(long, global = true, env = "WASMCP_HOME")]
+    registry: Option<PathBuf>,
 
-Usage:
-  wasmcp [--help | --version]
+    #[command(subcommand)]
+    command: Commands,
+}
 
-Planned MVP subcommands:
-  serve       Start MCP STDIO server
-  call        Invoke a tool directly through policy and sandbox
-  install     Install and SHA-256 pin a WASM component
-  remove      Remove an installed component
-  list        List installed components and tools
-  info        Inspect a component and its capabilities
-  validate    Validate manifests and agent profiles
-  doctor      Verify runtime, registry integrity, and config
-";
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Start the MCP JSON-RPC 2.0 STDIO server.
+    Serve {
+        /// Active Agent Profile name (resolved from <registry>/profiles/*.toml).
+        #[arg(long)]
+        profile: Option<String>,
+        /// Workspace root bound to `$WORKSPACE` capabilities and `.wasmcp.toml`.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Invoke a tool directly through policy, schema validation, and sandboxed runtime.
+    Call {
+        /// Tool name to invoke.
+        tool: String,
+        /// JSON arguments payload for the tool.
+        #[arg(long, default_value = "{}")]
+        input: String,
+        /// Active Agent Profile name.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Workspace root directory.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Request dry-run preview mode for mutating tools.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Validate, SHA-256 pin, AOT-cache, and install a WASM component.
+    Install {
+        /// Path to the compiled `.wasm` component binary.
+        component: PathBuf,
+        /// Path to the component capability manifest (`*.toml`). Defaults to `<component_stem>.toml`.
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+    },
+    /// Remove an installed component from the registry.
+    Remove {
+        /// Component ID to remove.
+        component_id: String,
+    },
+    /// List installed components and tools (filtered by active profile if specified).
+    List {
+        /// Optional Agent Profile filter.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Optional workspace directory (to honor `.wasmcp.toml` default_profile).
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
+    /// Inspect an installed component's digest, capabilities, limits, and tools.
+    Info {
+        /// Component ID to inspect.
+        component_id: String,
+    },
+    /// Validate a component manifest, profile bundle, or `.wasmcp.toml` file.
+    Validate {
+        /// Path to the TOML manifest, profile bundle, or `.wasmcp.toml`.
+        path: PathBuf,
+    },
+    /// Verify Wasmtime engine, SHA-256 registry integrity, profiles, and required host config keys.
+    Doctor {
+        /// Optional workspace directory to include `.wasmcp.toml` checks.
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+    },
+}
 
-fn run<I, S>(args: I, out: &mut dyn Write, err: &mut dyn Write) -> ExitCode
-where
-    I: IntoIterator<Item = S>,
-    S: AsRef<str>,
-{
-    let mut iter = args.into_iter();
-    let _program = iter.next();
+fn default_registry_path(override_path: Option<PathBuf>) -> PathBuf {
+    if let Some(p) = override_path {
+        return p;
+    }
+    if let Ok(home) = env::var("HOME") {
+        return PathBuf::from(home).join(".wasmcp");
+    }
+    PathBuf::from(".wasmcp")
+}
 
-    match iter.next().as_ref().map(AsRef::as_ref) {
-        None | Some("-h" | "--help") => {
-            let _ = out.write_all(HELP_TEXT.as_bytes());
-            ExitCode::SUCCESS
+fn build_dispatcher(
+    registry_root: &Path,
+    profile_arg: Option<&str>,
+    workspace_dir: Option<&Path>,
+    telemetry: Arc<dyn TelemetrySink>,
+) -> Result<Dispatcher, String> {
+    let registry = Registry::open(registry_root).map_err(|e| e.to_string())?;
+    let engine = Arc::new(RuntimeEngine::new(Arc::clone(&telemetry)).map_err(|e| e.to_string())?);
+
+    let workspace_config = match workspace_dir {
+        Some(dir) => WorkspaceConfig::discover(dir).map_err(|e| e.to_string())?,
+        None => None,
+    };
+
+    let effective_profile_name = profile_arg.map(ToOwned::to_owned).or_else(|| {
+        workspace_config
+            .as_ref()
+            .and_then(|wc| wc.default_profile.clone())
+    });
+
+    let profile: Option<AgentProfile> = match effective_profile_name {
+        Some(name) => {
+            let profiles = ProfileBundle::load_from_dir(&registry_root.join("profiles"))
+                .map_err(|e| e.to_string())?;
+            let found = profiles
+                .get(&name)
+                .cloned()
+                .ok_or_else(|| format!("agent profile `{name}` not found in registry profiles"))?;
+            Some(found)
         }
-        Some("-V" | "--version") => {
-            let _ = writeln!(out, "wasmcp {VERSION}");
-            ExitCode::SUCCESS
+        None => None,
+    };
+
+    let host_config = HostConfigFile::load_optional(registry_root).map_err(|e| e.to_string())?;
+
+    Dispatcher::new(DispatcherConfig {
+        registry,
+        engine,
+        profile,
+        workspace_dir: workspace_dir.map(Path::to_path_buf),
+        workspace_config,
+        host_config,
+        approval_store: Arc::new(ApprovalStore::new()),
+        telemetry,
+    })
+    .map_err(|e| e.to_string())
+}
+
+async fn run_cli(cli: Cli) -> Result<(), String> {
+    let registry_root = default_registry_path(cli.registry);
+    let telemetry: Arc<dyn TelemetrySink> = Arc::new(StderrSink::new());
+
+    match cli.command {
+        Commands::Serve { profile, workspace } => {
+            let dispatcher = Arc::new(build_dispatcher(
+                &registry_root,
+                profile.as_deref(),
+                workspace.as_deref(),
+                telemetry,
+            )?);
+            let server = McpServer::new(dispatcher);
+            server
+                .serve_stdio()
+                .await
+                .map_err(|e| format!("MCP STDIO server error: {e}"))?;
+            Ok(())
         }
-        Some(other) => {
-            let _ = writeln!(
-                err,
-                "wasmcp: command `{other}` is not implemented yet (run `wasmcp --help`)"
+        Commands::Call {
+            tool,
+            input,
+            profile,
+            workspace,
+            dry_run,
+        } => {
+            let arguments: Value =
+                serde_json::from_str(&input).map_err(|e| format!("invalid --input JSON: {e}"))?;
+            let dispatcher = build_dispatcher(
+                &registry_root,
+                profile.as_deref(),
+                workspace.as_deref(),
+                telemetry,
+            )?;
+            let output = dispatcher
+                .invoke(DispatchRequest {
+                    request_id: Some("cli-call".to_owned()),
+                    tool_name: tool,
+                    arguments,
+                    dry_run,
+                    approval_id: None,
+                    trace_id: None,
+                    parent_span_id: None,
+                    session_id: None,
+                })
+                .await
+                .map_err(|e| e.to_structured_json().to_string())?;
+            println!("{}", output.text);
+            Ok(())
+        }
+        Commands::Install {
+            component,
+            manifest,
+        } => {
+            let manifest_path = match manifest {
+                Some(p) => p,
+                None => component.with_extension("toml"),
+            };
+            let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+            let engine = RuntimeEngine::new(telemetry).map_err(|e| e.to_string())?;
+            let locked = registry
+                .install(&engine, &component, &manifest_path)
+                .await
+                .map_err(|e| e.to_string())?;
+            println!(
+                "installed component `{}` v{} (sha256: {}, {} tools)",
+                locked.id,
+                locked.version,
+                locked.sha256,
+                locked.tools.len()
             );
-            ExitCode::from(2)
+            Ok(())
+        }
+        Commands::Remove { component_id } => {
+            let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+            let removed = registry.remove(&component_id).map_err(|e| e.to_string())?;
+            if !removed {
+                return Err(format!("component `{component_id}` is not installed"));
+            }
+            println!("removed component `{component_id}`");
+            Ok(())
+        }
+        Commands::List { profile, workspace } => {
+            let dispatcher = build_dispatcher(
+                &registry_root,
+                profile.as_deref(),
+                workspace.as_deref(),
+                telemetry,
+            )?;
+            let tools = dispatcher.list_tools();
+            if tools.is_empty() {
+                println!("no tools available");
+            } else {
+                for entry in tools {
+                    println!(
+                        "{}\t{}\t[{}]\t{}",
+                        entry.metadata.name,
+                        entry.component_id,
+                        entry.metadata.access_level.as_str(),
+                        entry.metadata.description
+                    );
+                }
+            }
+            Ok(())
+        }
+        Commands::Info { component_id } => {
+            let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+            let (locked, manifest) = registry
+                .verify_component(&component_id)
+                .map_err(|e| e.to_string())?;
+            println!("component: {}", locked.id);
+            println!("version:   {}", locked.version);
+            println!("sha256:    {}", locked.sha256);
+            println!("cwasm:     {}", locked.cwasm_file);
+            println!(
+                "limits:    timeout_ms={} max_memory_mb={} max_fuel={} max_output_bytes={}",
+                manifest.limits.timeout_ms,
+                manifest.limits.max_memory_mb,
+                manifest.limits.max_fuel,
+                manifest.limits.max_output_bytes
+            );
+            println!("tools ({}):", locked.tools.len());
+            for tool in &locked.tools {
+                println!(
+                    "  - {} [{}] (idempotent={}, open_world={}, dry_run={}, approval={})",
+                    tool.name,
+                    tool.access_level.as_str(),
+                    tool.idempotent,
+                    tool.open_world,
+                    tool.supports_dry_run,
+                    tool.requires_approval
+                );
+            }
+            Ok(())
+        }
+        Commands::Validate { path } => {
+            let raw = fs::read_to_string(&path)
+                .map_err(|e| format!("failed to read `{}`: {e}", path.display()))?;
+            let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if file_name == ".wasmcp.toml" {
+                let _ = WorkspaceConfig::parse_toml(&raw).map_err(|e| e.to_string())?;
+                println!("valid workspace config: {}", path.display());
+            } else if raw.contains("[profile.") {
+                let bundle = ProfileBundle::parse_toml(&raw).map_err(|e| e.to_string())?;
+                // Cross-validate against installed catalog if registry exists.
+                if registry_root.join("registry.lock").exists() {
+                    let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+                    let catalog: Vec<_> = registry
+                        .list()
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .flat_map(|c| c.tools)
+                        .collect();
+                    for (name, spec) in bundle.profile {
+                        let profile = AgentProfile::from_spec(name, spec);
+                        profile
+                            .validate_against_catalog(&catalog)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                println!("valid agent profile bundle: {}", path.display());
+            } else {
+                let manifest = ComponentManifest::parse_toml(&raw).map_err(|e| e.to_string())?;
+                println!(
+                    "valid component manifest: {} (id={})",
+                    path.display(),
+                    manifest.id
+                );
+            }
+            Ok(())
+        }
+        Commands::Doctor { workspace } => {
+            // 1. Engine check.
+            let engine = RuntimeEngine::new(telemetry).map_err(|e| e.to_string())?;
+            println!(
+                "engine: ok (fingerprint={})",
+                &engine.engine_fingerprint()[..16]
+            );
+
+            // 2. Registry & SHA-256 verification.
+            let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+            let installed = registry.list().map_err(|e| e.to_string())?;
+            let host_config =
+                HostConfigFile::load_optional(&registry_root).map_err(|e| e.to_string())?;
+            let workspace_config = match workspace.as_deref() {
+                Some(dir) => WorkspaceConfig::discover(dir).map_err(|e| e.to_string())?,
+                None => None,
+            };
+
+            let mut all_tools = Vec::new();
+            for item in &installed {
+                let (locked, manifest) = registry
+                    .verify_component(&item.id)
+                    .map_err(|e| format!("component `{}` check failed: {e}", item.id))?;
+                // Check required host config keys.
+                for req_key in &manifest.config.required_keys {
+                    let in_host = host_config
+                        .components
+                        .get(&item.id)
+                        .is_some_and(|m| m.contains_key(req_key));
+                    let in_ws = workspace_config
+                        .as_ref()
+                        .and_then(|wc| wc.components.get(&item.id))
+                        .is_some_and(|c| c.config.contains_key(req_key));
+                    if !in_host && !in_ws {
+                        return Err(format!(
+                            "component `{}` missing required config key `{req_key}`",
+                            item.id
+                        ));
+                    }
+                }
+                all_tools.extend(locked.tools);
+            }
+            println!(
+                "registry: ok ({} components verified, {} tools)",
+                installed.len(),
+                all_tools.len()
+            );
+
+            // 3. Profile consistency checks.
+            let profiles = ProfileBundle::load_from_dir(&registry_root.join("profiles"))
+                .map_err(|e| e.to_string())?;
+            for profile in profiles.values() {
+                profile
+                    .validate_against_catalog(&all_tools)
+                    .map_err(|e| format!("profile `{}` check failed: {e}", profile.name))?;
+            }
+            println!("profiles: ok ({} profiles verified)", profiles.len());
+            Ok(())
         }
     }
 }
 
 fn main() -> ExitCode {
-    let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
-    run(env::args(), &mut stdout, &mut stderr)
-}
+    let cli = Cli::parse();
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("wasmcp: failed to initialize async runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn prints_version_on_version_flag() {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let code = run(["wasmcp", "--version"], &mut out, &mut err);
-        assert_eq!(code, ExitCode::SUCCESS);
-        assert_eq!(String::from_utf8_lossy(&out), format!("wasmcp {VERSION}\n"));
-        assert!(err.is_empty());
-    }
-
-    #[test]
-    fn prints_help_with_no_args() {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let code = run(["wasmcp"], &mut out, &mut err);
-        assert_eq!(code, ExitCode::SUCCESS);
-        assert!(String::from_utf8_lossy(&out).contains("Usage:"));
-        assert!(err.is_empty());
-    }
-
-    #[test]
-    fn rejects_unimplemented_command_on_stderr() {
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let code = run(["wasmcp", "serve"], &mut out, &mut err);
-        assert_eq!(code, ExitCode::from(2));
-        assert!(out.is_empty());
-        assert!(String::from_utf8_lossy(&err).contains("not implemented yet"));
+    match rt.block_on(run_cli(cli)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(msg) => {
+            eprintln!("wasmcp error: {msg}");
+            ExitCode::FAILURE
+        }
     }
 }

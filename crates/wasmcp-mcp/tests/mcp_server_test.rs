@@ -1,0 +1,312 @@
+use std::fs;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use wasmcp_dispatcher::{Dispatcher, DispatcherConfig, HostConfigFile};
+use wasmcp_mcp::McpServer;
+use wasmcp_policy::{ApprovalStore, ProfileBundle};
+use wasmcp_runtime::{Registry, RuntimeEngine};
+use wasmcp_telemetry::BufferSink;
+
+fn block_on<F: Future>(fut: F) -> F::Output {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build tokio runtime")
+        .block_on(fut)
+}
+
+fn fixture_wasm() -> &'static Path {
+    static WASM: OnceLock<PathBuf> = OnceLock::new();
+    WASM.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("workspace root")
+            .to_path_buf();
+        let manifest_path = root.join("crates/wasmcp-runtime/tests/fixtures/test-tool/Cargo.toml");
+        let target_dir = root.join("target/wasm-fixtures");
+        let output = Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                manifest_path.to_str().expect("utf8 path"),
+                "--target",
+                "wasm32-wasip2",
+                "--target-dir",
+                target_dir.to_str().expect("utf8 path"),
+            ])
+            .output()
+            .expect("build fixture");
+        assert!(output.status.success());
+        target_dir.join("wasm32-wasip2/debug/wasmcp_test_tool.wasm")
+    })
+    .as_path()
+}
+
+fn setup_dispatcher(profile_toml: Option<(&str, &str)>) -> (TempDir, Arc<Dispatcher>) {
+    let reg_dir = TempDir::new().expect("tempdir");
+    let registry = Registry::open(reg_dir.path()).expect("open registry");
+    let sink = Arc::new(BufferSink::new());
+    let engine = Arc::new(
+        RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
+            .expect("engine"),
+    );
+
+    let tmp_m = TempDir::new().expect("manifest dir");
+    let manifest_path = tmp_m.path().join("manifest.toml");
+    fs::write(
+        &manifest_path,
+        r#"
+id = "test-tool"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+
+[limits]
+timeout_ms = 5000
+max_memory_mb = 64
+max_fuel = 100000000000
+max_output_bytes = 65536
+"#,
+    )
+    .expect("write manifest");
+    block_on(registry.install(&engine, fixture_wasm(), &manifest_path)).expect("install");
+
+    let profile = profile_toml.map(|(toml_str, name)| {
+        ProfileBundle::parse_toml(toml_str)
+            .expect("parse profile")
+            .get(name)
+            .expect("profile exists")
+    });
+
+    let dispatcher = Arc::new(
+        Dispatcher::new(DispatcherConfig {
+            registry,
+            engine,
+            profile,
+            workspace_dir: None,
+            workspace_config: None,
+            host_config: HostConfigFile::default(),
+            approval_store: Arc::new(ApprovalStore::new()),
+            telemetry: sink,
+        })
+        .expect("create dispatcher"),
+    );
+    (reg_dir, dispatcher)
+}
+
+async fn exchange_lines(server: Arc<McpServer>, requests: &[&str]) -> Vec<Value> {
+    let input = format!("{}\n", requests.join("\n"));
+    let reader = BufReader::new(std::io::Cursor::new(input.into_bytes()));
+    let (client_out, server_out) = tokio::io::duplex(64 * 1024);
+
+    let srv = tokio::spawn(async move {
+        server.serve(reader, server_out).await.expect("serve ok");
+    });
+
+    let mut out_lines = BufReader::new(client_out).lines();
+    let mut responses = Vec::new();
+    while let Some(line) = out_lines.next_line().await.expect("read line") {
+        assert!(!line.contains('\n'));
+        responses.push(serde_json::from_str(&line).expect("valid json-rpc response"));
+    }
+    srv.await.expect("server task joined");
+    responses
+}
+
+// mvp-policy-and-mcp-server AC-7: MCP lifecycle (initialize, notifications/initialized, ping) and standard JSON-RPC errors
+#[test]
+fn test_mcp_lifecycle_and_jsonrpc_errors() {
+    let (_dir, dispatcher) = setup_dispatcher(None);
+    let server = Arc::new(McpServer::new(dispatcher));
+
+    let responses = block_on(exchange_lines(
+        Arc::clone(&server),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"unknown/method"}"#,
+            r#"{not valid json"#,
+            r#"{"jsonrpc":"1.0","id":4,"method":"ping"}"#,
+        ],
+    ));
+
+    assert!(server.is_initialized());
+    // notifications/initialized produces NO response, so 5 responses total.
+    assert_eq!(responses.len(), 5);
+
+    assert_eq!(responses[0]["id"], 1);
+    assert_eq!(responses[0]["result"]["protocolVersion"], "2025-11-25");
+    assert_eq!(responses[0]["result"]["serverInfo"]["name"], "wasmcp");
+
+    assert_eq!(responses[1]["id"], 2);
+    assert_eq!(responses[1]["result"], json!({}));
+
+    assert_eq!(responses[2]["id"], 3);
+    assert_eq!(responses[2]["error"]["code"], -32601);
+
+    assert_eq!(responses[3]["error"]["code"], -32700);
+
+    assert_eq!(responses[4]["id"], 4);
+    assert_eq!(responses[4]["error"]["code"], -32600);
+}
+
+// mvp-policy-and-mcp-server AC-8: tools/list returns profile-filtered catalog with 1:1 ToolAnnotations and outputSchema
+#[test]
+fn test_mcp_tools_list_annotations_and_profile_filter() {
+    let (_dir, dispatcher) = setup_dispatcher(Some((
+        r#"
+[profile.analyzer]
+description = "Read-only analyzer"
+max_access_level = "read_only"
+enabled_tools = ["bump_counter", "read_config"]
+"#,
+        "analyzer",
+    )));
+    let server = Arc::new(McpServer::new(dispatcher));
+
+    let responses = block_on(exchange_lines(
+        server,
+        &[r#"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#],
+    ));
+    assert_eq!(responses.len(), 1);
+
+    let tools = responses[0]["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    assert_eq!(tools.len(), 2);
+
+    let bump = tools
+        .iter()
+        .find(|t| t["name"] == "bump_counter")
+        .expect("bump_counter listed");
+    assert_eq!(bump["annotations"]["readOnlyHint"], true);
+    assert_eq!(bump["annotations"]["destructiveHint"], false);
+    assert_eq!(bump["annotations"]["idempotentHint"], false);
+    assert_eq!(bump["annotations"]["openWorldHint"], false);
+    assert!(bump["inputSchema"].is_object());
+    assert!(bump["outputSchema"].is_object());
+}
+
+// mvp-policy-and-mcp-server AC-9: tools/call supports structuredContent, non-fatal isError diagnostics, and notifications/cancelled
+#[test]
+fn test_mcp_tools_call_non_fatal_errors_and_cancellation() {
+    let (_dir, dispatcher) = setup_dispatcher(None);
+    let server = Arc::new(McpServer::new(Arc::clone(&dispatcher)));
+
+    // 1. Success with structuredContent, unknown tool (-32602), zombie param (isError: true),
+    //    HITL ApprovalRequiredError (isError: true), and guest trap (isError: true) — session survives all!
+    let responses = block_on(exchange_lines(
+        Arc::clone(&server),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"bump_counter","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"does_not_exist","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"bump_counter","arguments":{"zombie":1}}}"#,
+            r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"fail_domain","arguments":{"retryable":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"trigger_panic","arguments":{}}}"#,
+        ],
+    ));
+    assert_eq!(responses.len(), 5);
+
+    let by_id = |id: i64| -> &Value {
+        responses
+            .iter()
+            .find(|r| r["id"] == id)
+            .expect("response id found")
+    };
+
+    // id 1: success + structuredContent
+    let r1 = by_id(1);
+    assert_eq!(r1["result"]["isError"], false);
+    assert_eq!(r1["result"]["structuredContent"]["count"], 1);
+
+    // id 2: unknown tool -> JSON-RPC -32602
+    let r2 = by_id(2);
+    assert_eq!(r2["error"]["code"], -32602);
+
+    // id 3: zombie param -> non-fatal isError: true with ValidationError
+    let r3 = by_id(3);
+    assert_eq!(r3["result"]["isError"], true);
+    let r3_body: Value =
+        serde_json::from_str(r3["result"]["content"][0]["text"].as_str().expect("text"))
+            .expect("error json");
+    assert_eq!(r3_body["error_category"], "ValidationError");
+
+    // id 4: destructive tool -> non-fatal isError: true with ApprovalRequiredError + approval_id
+    let r4 = by_id(4);
+    assert_eq!(r4["result"]["isError"], true);
+    let r4_body: Value =
+        serde_json::from_str(r4["result"]["content"][0]["text"].as_str().expect("text"))
+            .expect("error json");
+    assert_eq!(r4_body["error_category"], "ApprovalRequiredError");
+    assert!(r4_body["approval"]["approval_id"].as_str().is_some());
+
+    // id 5: guest panic -> non-fatal isError: true with RuntimeError
+    let r5 = by_id(5);
+    assert_eq!(r5["result"]["isError"], true);
+    let r5_body: Value =
+        serde_json::from_str(r5["result"]["content"][0]["text"].as_str().expect("text"))
+            .expect("error json");
+    assert_eq!(r5_body["error_category"], "RuntimeError");
+
+    // 2. Live concurrent cancellation via notifications/cancelled on an infinite loop.
+    let cancel_resp = block_on(async {
+        let (mut client_in, server_in) = tokio::io::duplex(16 * 1024);
+        let (client_out, server_out) = tokio::io::duplex(16 * 1024);
+        let srv_ref = Arc::clone(&server);
+
+        let srv_handle = tokio::spawn(async move {
+            srv_ref
+                .serve(BufReader::new(server_in), server_out)
+                .await
+                .expect("serve ok");
+        });
+
+        client_in
+            .write_all(
+                br#"{"jsonrpc":"2.0","id":"cancel-me","method":"tools/call","params":{"name":"spin_forever","arguments":{}}}
+"#,
+            )
+            .await
+            .expect("write call");
+        client_in.flush().await.expect("flush");
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        client_in
+            .write_all(
+                br#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":"cancel-me"}}
+"#,
+            )
+            .await
+            .expect("write cancel");
+        client_in.flush().await.expect("flush");
+        drop(client_in);
+
+        let mut reader = BufReader::new(client_out).lines();
+        let line = reader
+            .next_line()
+            .await
+            .expect("read cancel response")
+            .expect("response present");
+        srv_handle.await.expect("server joined");
+        serde_json::from_str::<Value>(&line).expect("valid json")
+    });
+
+    assert_eq!(cancel_resp["id"], "cancel-me");
+    assert_eq!(cancel_resp["result"]["isError"], true);
+    let cancel_body: Value = serde_json::from_str(
+        cancel_resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("json");
+    assert_eq!(cancel_body["error_category"], "CancelledError");
+}
