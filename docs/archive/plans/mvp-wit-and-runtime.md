@@ -1,7 +1,8 @@
 ---
 feature: mvp-wit-and-runtime
-status: draft
+status: archived
 archive-after:
+release: v0.1.0
 ---
 
 # Plan — MVP WIT Contract, Telemetry, Registry & Wasmtime Sandbox Runtime (`mvp-wit-and-runtime`)

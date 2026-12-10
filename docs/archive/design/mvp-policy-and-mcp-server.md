@@ -1,6 +1,6 @@
 ---
 feature: mvp-policy-and-mcp-server
-status: draft
+status: archived
 archive-after:
 touches:
   - Cargo.toml
@@ -9,6 +9,7 @@ touches:
   - crates/wasmcp-dispatcher/**
   - crates/wasmcp-mcp/**
   - crates/wasmcp-cli/**
+release: v0.1.0
 ---
 
 # Tech Spec — MVP Policy, Guardrails, Dispatcher, MCP STDIO Server & CLI (`mvp-policy-and-mcp-server`)
