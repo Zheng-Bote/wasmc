@@ -1,0 +1,608 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+use tokio::sync::Notify;
+use wasmcp_telemetry::{EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink};
+use wasmtime::component::{Component, Linker};
+use wasmtime::{Config, Engine, Store, Trap, UpdateDeadline};
+
+use crate::bindings::WasmcpTool;
+use crate::bindings::wasmcp::tool::types as wit_types;
+use crate::error::RuntimeError;
+use crate::host::{AbortReason, HostState, HostStateConfig};
+use crate::manifest::{ComponentManifest, ToolMetadata};
+use crate::registry::{LockedComponent, Registry};
+use crate::wasi::{build_scoped_wasi_ctx, build_zero_capability_wasi_ctx};
+
+const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
+const INSTALL_INSPECT_TIMEOUT: Duration = Duration::from_secs(5);
+const INSTALL_INSPECT_MEMORY_BYTES: usize = 32 * 1024 * 1024;
+const INSTALL_INSPECT_FUEL: u64 = 5_000_000;
+
+/// Cooperative cancellation handle wired to Wasmtime Epoch Interruption and async select.
+#[derive(Debug, Clone, Default)]
+pub struct CancellationHandle {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<Notify>,
+}
+
+impl CancellationHandle {
+    /// Creates an active, uncancelled handle.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Signals cancellation immediately.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+
+    /// Returns true if cancellation was requested.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.cancelled)
+    }
+
+    pub(crate) async fn cancelled(&self) {
+        if self.is_cancelled() {
+            return;
+        }
+        self.notify.notified().await;
+    }
+}
+
+/// Invocation trace and profile metadata passed into guest `call-tool`.
+#[derive(Debug, Clone)]
+pub struct InvocationContext {
+    pub trace_id: String,
+    pub span_id: String,
+    pub parent_span_id: Option<String>,
+    pub correlation_id: Option<String>,
+    pub session_id: Option<String>,
+    pub agent_profile: Option<String>,
+    pub dry_run: bool,
+}
+
+impl From<&InvocationContext> for wit_types::InvocationContext {
+    fn from(ctx: &InvocationContext) -> Self {
+        Self {
+            trace_id: ctx.trace_id.clone(),
+            span_id: ctx.span_id.clone(),
+            session_id: ctx.session_id.clone(),
+            agent_profile: ctx.agent_profile.clone(),
+            dry_run: ctx.dry_run,
+        }
+    }
+}
+
+/// Full input to `RuntimeEngine::call_tool`.
+#[derive(Debug)]
+pub struct ExecutionRequest<'a> {
+    pub registry: &'a Registry,
+    pub component_id: String,
+    pub tool_name: String,
+    pub input_json: String,
+    pub context: InvocationContext,
+    pub workspace_dir: Option<PathBuf>,
+    pub host_config: HashMap<String, String>,
+    pub cancel: CancellationHandle,
+}
+
+/// Successful tool execution result with runtime resource metrics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecutionResult {
+    pub output_json: String,
+    pub duration_ms: u64,
+    pub fuel_consumed: u64,
+}
+
+/// Shared Wasmtime execution engine with AOT component caching and fresh-store per-call isolation.
+pub struct RuntimeEngine {
+    engine: Engine,
+    linker: Linker<HostState>,
+    component_cache: RwLock<HashMap<(String, String), Component>>,
+    telemetry: Arc<dyn TelemetrySink>,
+    ticker_alive: Arc<AtomicBool>,
+    ticker_thread: Option<JoinHandle<()>>,
+}
+
+impl fmt::Debug for RuntimeEngine {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RuntimeEngine")
+            .field("engine_fingerprint", &self.engine_fingerprint())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for RuntimeEngine {
+    fn drop(&mut self) {
+        self.ticker_alive.store(false, Ordering::SeqCst);
+        if let Some(handle) = self.ticker_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl RuntimeEngine {
+    /// Initializes a shared Wasmtime `Engine` with Component Model, async support, fuel metering,
+    /// and a dedicated Epoch Interruption ticker thread.
+    pub fn new(telemetry: Arc<dyn TelemetrySink>) -> Result<Self, RuntimeError> {
+        let mut config = Config::new();
+        config.wasm_component_model(true);
+        config.consume_fuel(true);
+        config.epoch_interruption(true);
+
+        let engine = Engine::new(&config)
+            .map_err(|e| RuntimeError::Load(format!("failed to create Wasmtime engine: {e}")))?;
+
+        let mut linker = Linker::<HostState>::new(&engine);
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker)
+            .map_err(|e| RuntimeError::Load(format!("failed to add WASI P2 to linker: {e}")))?;
+        WasmcpTool::add_to_linker::<HostState, wasmtime::component::HasSelf<HostState>>(
+            &mut linker,
+            |state| state,
+        )
+        .map_err(|e| RuntimeError::Load(format!("failed to add wasmcp WIT to linker: {e}")))?;
+
+        let ticker_alive = Arc::new(AtomicBool::new(true));
+        let ticker_flag = Arc::clone(&ticker_alive);
+        let ticker_engine = engine.clone();
+        let ticker_thread = thread::Builder::new()
+            .name("wasmcp-epoch-ticker".to_owned())
+            .spawn(move || {
+                while ticker_flag.load(Ordering::Relaxed) {
+                    thread::sleep(EPOCH_TICK_INTERVAL);
+                    ticker_engine.increment_epoch();
+                }
+            })
+            .map_err(|e| RuntimeError::Load(format!("failed to spawn epoch ticker thread: {e}")))?;
+
+        Ok(Self {
+            engine,
+            linker,
+            component_cache: RwLock::new(HashMap::new()),
+            telemetry,
+            ticker_alive,
+            ticker_thread: Some(ticker_thread),
+        })
+    }
+
+    /// Returns a deterministic SHA-256 hex fingerprint identifying Wasmtime AOT compatibility.
+    #[must_use]
+    pub fn engine_fingerprint(&self) -> String {
+        let mut hasher = Sha256Hasher(Sha256::new());
+        self.engine
+            .precompile_compatibility_hash()
+            .hash(&mut hasher);
+        hex::encode(hasher.0.finalize())
+    }
+
+    /// Compiles raw `.wasm` component bytes into a Wasmtime `Component`.
+    pub fn compile_component(&self, wasm_bytes: &[u8]) -> Result<Component, RuntimeError> {
+        Component::new(&self.engine, wasm_bytes)
+            .map_err(|e| RuntimeError::Load(format!("invalid WASM component binary: {e}")))
+    }
+
+    /// Instantiates `component` in a zero-capability sandbox and calls `get-tools()`.
+    pub async fn inspect_tools_zero_cap(
+        &self,
+        component: &Component,
+        component_id: &str,
+    ) -> Result<Vec<ToolMetadata>, RuntimeError> {
+        let wasi = build_zero_capability_wasi_ctx();
+        let abort_reason = Arc::new(Mutex::new(None));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let deadline = Instant::now() + INSTALL_INSPECT_TIMEOUT;
+
+        let host_state = HostState::new(
+            wasi,
+            HostStateConfig {
+                max_memory_bytes: INSTALL_INSPECT_MEMORY_BYTES,
+                scoped_config: HashMap::new(),
+                redactor: Redactor::new(),
+                telemetry: Arc::clone(&self.telemetry),
+                trace_id: "install".to_owned(),
+                span_id: "get-tools".to_owned(),
+                component_id: component_id.to_owned(),
+                tool_name: "get-tools".to_owned(),
+                deadline,
+                cancel_flag,
+                abort_reason: Arc::clone(&abort_reason),
+            },
+        );
+
+        let mut store = Store::new(&self.engine, host_state);
+        configure_store_guardrails(&mut store, INSTALL_INSPECT_FUEL)?;
+
+        let fut = async {
+            let instance = WasmcpTool::instantiate_async(&mut store, component, &self.linker)
+                .await
+                .map_err(|e| {
+                    map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
+                })?;
+            instance
+                .wasmcp_tool_tool()
+                .call_get_tools(&mut store)
+                .await
+                .map_err(|e| {
+                    map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
+                })
+        };
+
+        let raw_tools = tokio::time::timeout(INSTALL_INSPECT_TIMEOUT, fut)
+            .await
+            .map_err(|_| RuntimeError::Timeout {
+                timeout_ms: INSTALL_INSPECT_TIMEOUT.as_millis() as u64,
+            })??;
+
+        Ok(raw_tools.into_iter().map(ToolMetadata::from).collect())
+    }
+
+    /// Executes `call-tool` in a fresh Wasmtime `Store` + `Instance` with full SHA-256
+    /// verification, scoped WASI P2 capabilities, scoped config/secret injection,
+    /// fuel/memory/Epoch-Interruption limits, cooperative cancellation, and redacted telemetry.
+    pub async fn call_tool(
+        &self,
+        req: ExecutionRequest<'_>,
+    ) -> Result<ExecutionResult, RuntimeError> {
+        let start = Instant::now();
+        let (locked, manifest) = req.registry.verify_component(&req.component_id)?;
+        let component = self.load_verified_component(req.registry, &locked)?;
+
+        let limits = manifest.effective_limits(&req.tool_name);
+        let (scoped_config, redactor) =
+            build_scoped_config_and_redactor(&manifest, &req.host_config)?;
+
+        let state_dir = if manifest.permissions.state.enabled {
+            Some(req.registry.component_state_dir(&req.component_id))
+        } else {
+            None
+        };
+        let wasi = build_scoped_wasi_ctx(
+            &manifest.permissions,
+            req.workspace_dir.as_deref(),
+            state_dir.as_deref(),
+        )?;
+
+        let tool_access = locked
+            .tools
+            .iter()
+            .find(|t| t.name == req.tool_name)
+            .map(|t| t.access_level.as_str().to_owned());
+
+        let mut invoke_event = TelemetryEvent::new(
+            LogLevel::Info,
+            EventType::ToolInvoke,
+            req.context.trace_id.clone(),
+            req.context.span_id.clone(),
+            "started",
+        );
+        invoke_event.parent_span_id = req.context.parent_span_id.clone();
+        invoke_event.correlation_id = req.context.correlation_id.clone();
+        invoke_event.session_id = req.context.session_id.clone();
+        invoke_event.agent_profile = req.context.agent_profile.clone();
+        invoke_event.component = Some(req.component_id.clone());
+        invoke_event.tool = Some(req.tool_name.clone());
+        invoke_event.access_level = tool_access.clone();
+        self.telemetry.emit_with_redactor(&invoke_event, &redactor);
+
+        if req.cancel.is_cancelled() {
+            let err = RuntimeError::Cancelled("cancelled before execution".to_owned());
+            self.emit_error_event(&req, &tool_access, start, 0, &err, &redactor);
+            return Err(err);
+        }
+
+        let timeout = Duration::from_millis(limits.timeout_ms);
+        let deadline = Instant::now() + timeout;
+        let abort_reason = Arc::new(Mutex::new(None));
+
+        let host_state = HostState::new(
+            wasi,
+            HostStateConfig {
+                max_memory_bytes: limits.max_memory_mb.saturating_mul(1024 * 1024),
+                scoped_config,
+                redactor: redactor.clone(),
+                telemetry: Arc::clone(&self.telemetry),
+                trace_id: req.context.trace_id.clone(),
+                span_id: req.context.span_id.clone(),
+                component_id: req.component_id.clone(),
+                tool_name: req.tool_name.clone(),
+                deadline,
+                cancel_flag: req.cancel.flag(),
+                abort_reason: Arc::clone(&abort_reason),
+            },
+        );
+
+        let mut store = Store::new(&self.engine, host_state);
+        configure_store_guardrails(&mut store, limits.max_fuel)?;
+
+        let wit_ctx: wit_types::InvocationContext = (&req.context).into();
+        let tool_name_for_call = req.tool_name.clone();
+        let input_json_for_call = req.input_json.clone();
+        let cancel_handle = req.cancel.clone();
+
+        let call_result = tokio::select! {
+            biased;
+            () = cancel_handle.cancelled() => {
+                Err(RuntimeError::Cancelled("cancelled via cancellation handle".to_owned()))
+            }
+            timed = tokio::time::timeout(timeout, async {
+                let instance = WasmcpTool::instantiate_async(&mut store, &component, &self.linker)
+                    .await
+                    .map_err(|e| map_wasmtime_error(e, &abort_reason, limits.timeout_ms))?;
+                let guest_res = instance
+                    .wasmcp_tool_tool()
+                    .call_call_tool(&mut store, &wit_ctx, &tool_name_for_call, &input_json_for_call)
+                    .await
+                    .map_err(|e| map_wasmtime_error(e, &abort_reason, limits.timeout_ms))?;
+                match guest_res {
+                    Ok(output_json) => Ok(output_json),
+                    Err(tool_err) => Err(RuntimeError::Invocation {
+                        code: tool_err.code,
+                        message: tool_err.message,
+                        retryable: tool_err.retryable,
+                    }),
+                }
+            }) => {
+                match timed {
+                    Ok(inner) => inner,
+                    Err(_) => Err(RuntimeError::Timeout { timeout_ms: limits.timeout_ms }),
+                }
+            }
+        };
+
+        let remaining_fuel = store.get_fuel().unwrap_or(0);
+        let fuel_consumed = limits.max_fuel.saturating_sub(remaining_fuel);
+        drop(store);
+
+        let duration_ms = start.elapsed().as_millis() as u64;
+
+        match call_result {
+            Ok(output_json) => {
+                let mut complete_event = TelemetryEvent::new(
+                    LogLevel::Info,
+                    EventType::ToolComplete,
+                    req.context.trace_id.clone(),
+                    req.context.span_id.clone(),
+                    "ok",
+                );
+                complete_event.parent_span_id = req.context.parent_span_id.clone();
+                complete_event.correlation_id = req.context.correlation_id.clone();
+                complete_event.session_id = req.context.session_id.clone();
+                complete_event.agent_profile = req.context.agent_profile.clone();
+                complete_event.component = Some(req.component_id.clone());
+                complete_event.tool = Some(req.tool_name.clone());
+                complete_event.access_level = tool_access;
+                complete_event.duration_ms = Some(duration_ms);
+                complete_event.fuel_consumed = Some(fuel_consumed);
+                self.telemetry
+                    .emit_with_redactor(&complete_event, &redactor);
+
+                Ok(ExecutionResult {
+                    output_json,
+                    duration_ms,
+                    fuel_consumed,
+                })
+            }
+            Err(err) => {
+                self.emit_error_event(&req, &tool_access, start, fuel_consumed, &err, &redactor);
+                Err(err)
+            }
+        }
+    }
+
+    fn emit_error_event(
+        &self,
+        req: &ExecutionRequest<'_>,
+        tool_access: &Option<String>,
+        start: Instant,
+        fuel_consumed: u64,
+        err: &RuntimeError,
+        redactor: &Redactor,
+    ) {
+        let mut event = TelemetryEvent::new(
+            LogLevel::Error,
+            EventType::ErrorOccurred,
+            req.context.trace_id.clone(),
+            req.context.span_id.clone(),
+            err.category(),
+        );
+        event.parent_span_id = req.context.parent_span_id.clone();
+        event.correlation_id = req.context.correlation_id.clone();
+        event.session_id = req.context.session_id.clone();
+        event.agent_profile = req.context.agent_profile.clone();
+        event.component = Some(req.component_id.clone());
+        event.tool = Some(req.tool_name.clone());
+        event.access_level = tool_access.clone();
+        event.duration_ms = Some(start.elapsed().as_millis() as u64);
+        event.fuel_consumed = Some(fuel_consumed);
+        event.message = Some(err.to_string());
+        self.telemetry.emit_with_redactor(&event, redactor);
+    }
+
+    fn load_verified_component(
+        &self,
+        registry: &Registry,
+        locked: &LockedComponent,
+    ) -> Result<Component, RuntimeError> {
+        let cache_key = (locked.id.clone(), locked.sha256.clone());
+        if let Ok(guard) = self.component_cache.read()
+            && let Some(cached) = guard.get(&cache_key)
+        {
+            return Ok(cached.clone());
+        }
+
+        let component = if locked.engine_fingerprint == self.engine_fingerprint() {
+            let cwasm_path = registry.resolve_path(&locked.cwasm_file);
+            if let Ok(cwasm_bytes) = fs::read(&cwasm_path) {
+                match self.deserialize_verified_cwasm(&cwasm_bytes) {
+                    Ok(c) => c,
+                    Err(_) => self.recompile_verified_wasm(registry, locked)?,
+                }
+            } else {
+                self.recompile_verified_wasm(registry, locked)?
+            }
+        } else {
+            self.recompile_verified_wasm(registry, locked)?
+        };
+
+        if let Ok(mut guard) = self.component_cache.write() {
+            guard.insert(cache_key, component.clone());
+        }
+        Ok(component)
+    }
+
+    fn recompile_verified_wasm(
+        &self,
+        registry: &Registry,
+        locked: &LockedComponent,
+    ) -> Result<Component, RuntimeError> {
+        let wasm_path = registry.resolve_path(&locked.wasm_file);
+        let wasm_bytes = fs::read(&wasm_path)?;
+        let component = self.compile_component(&wasm_bytes)?;
+        if let Ok(serialized) = component.serialize() {
+            let _ = fs::write(registry.resolve_path(&locked.cwasm_file), serialized);
+        }
+        Ok(component)
+    }
+
+    /// Deserializes a host-compiled `.cwasm` artifact previously produced by `Component::serialize()`.
+    #[allow(unsafe_code)]
+    fn deserialize_verified_cwasm(&self, cwasm_bytes: &[u8]) -> Result<Component, RuntimeError> {
+        // SAFETY: `cwasm_bytes` is loaded strictly from the local registry's own cache directory
+        // after verifying the corresponding `.wasm` binary's SHA-256 digest in `registry.lock`
+        // and confirming `engine_fingerprint` matches this Wasmtime `Engine` build.
+        unsafe { Component::deserialize(&self.engine, cwasm_bytes) }
+            .map_err(|e| RuntimeError::Load(format!("failed to deserialize AOT artifact: {e}")))
+    }
+}
+
+fn configure_store_guardrails(
+    store: &mut Store<HostState>,
+    max_fuel: u64,
+) -> Result<(), RuntimeError> {
+    store.limiter(|state| &mut state.limits);
+    store
+        .set_fuel(max_fuel)
+        .map_err(|e| RuntimeError::Load(format!("failed to set fuel budget: {e}")))?;
+    store.set_epoch_deadline(1);
+    store.epoch_deadline_callback(|store_ctx| {
+        let state = store_ctx.data();
+        if state.is_cancelled() {
+            if let Ok(mut guard) = state.abort_reason.lock() {
+                *guard = Some(AbortReason::Cancelled);
+            }
+            return Err(wasmtime::Error::msg("wasmcp:cancelled"));
+        }
+        if Instant::now() >= state.deadline {
+            if let Ok(mut guard) = state.abort_reason.lock() {
+                *guard = Some(AbortReason::Timeout);
+            }
+            return Err(wasmtime::Error::msg("wasmcp:timeout"));
+        }
+        Ok(UpdateDeadline::Yield(1))
+    });
+    Ok(())
+}
+
+fn build_scoped_config_and_redactor(
+    manifest: &ComponentManifest,
+    host_config: &HashMap<String, String>,
+) -> Result<(HashMap<String, String>, Redactor), RuntimeError> {
+    for required in &manifest.config.required_keys {
+        if !host_config.contains_key(required) {
+            return Err(RuntimeError::Manifest(format!(
+                "missing required host config key `{required}` for component `{}`",
+                manifest.id
+            )));
+        }
+    }
+
+    let mut scoped = HashMap::new();
+    let mut redactor = Redactor::new();
+    for (k, v) in host_config {
+        if manifest.config.is_declared(k) {
+            scoped.insert(k.clone(), v.clone());
+            redactor.register_secret(v.clone());
+        }
+    }
+    Ok((scoped, redactor))
+}
+
+fn map_wasmtime_error(
+    err: wasmtime::Error,
+    abort_reason: &Arc<Mutex<Option<AbortReason>>>,
+    timeout_ms: u64,
+) -> RuntimeError {
+    if let Ok(guard) = abort_reason.lock() {
+        match *guard {
+            Some(AbortReason::Cancelled) => {
+                return RuntimeError::Cancelled("interrupted via Wasmtime epoch".to_owned());
+            }
+            Some(AbortReason::Timeout) => {
+                return RuntimeError::Timeout { timeout_ms };
+            }
+            Some(AbortReason::MemoryLimit) => {
+                return RuntimeError::ResourceLimit("linear memory limit exceeded".to_owned());
+            }
+            None => {}
+        }
+    }
+
+    if let Some(trap) = err.downcast_ref::<Trap>() {
+        return match trap {
+            Trap::OutOfFuel => RuntimeError::ResourceLimit("fuel budget exhausted".to_owned()),
+            Trap::Interrupt => RuntimeError::Timeout { timeout_ms },
+            other => RuntimeError::GuestTrap(other.to_string()),
+        };
+    }
+
+    let msg = format!("{err:#}");
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("out of fuel") || lower.contains("all fuel consumed") {
+        return RuntimeError::ResourceLimit(msg);
+    }
+    if lower.contains("memory")
+        && (lower.contains("limit")
+            || lower.contains("cannot grow")
+            || lower.contains("allocation")
+            || lower.contains("oom"))
+    {
+        return RuntimeError::ResourceLimit(msg);
+    }
+    if lower.contains("wasmcp:cancelled") {
+        return RuntimeError::Cancelled(msg);
+    }
+    if lower.contains("wasmcp:timeout") {
+        return RuntimeError::Timeout { timeout_ms };
+    }
+
+    RuntimeError::GuestTrap(msg)
+}
+
+struct Sha256Hasher(Sha256);
+
+impl Hasher for Sha256Hasher {
+    fn finish(&self) -> u64 {
+        0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+}
