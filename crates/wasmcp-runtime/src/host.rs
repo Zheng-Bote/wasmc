@@ -9,8 +9,9 @@ use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
 
 use crate::bindings::wasmcp::tool::{
-    config as wit_config, logging as wit_logging, types as wit_types,
+    config as wit_config, logging as wit_logging, sqlite as wit_sqlite, types as wit_types,
 };
+use crate::sqlite::{ScopedSqliteDb, execute_mutation, execute_query};
 
 /// Reason an active invocation's epoch callback or limiter aborted execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +67,7 @@ pub struct HostState {
     table: ResourceTable,
     pub(crate) limits: TrackingLimiter,
     scoped_config: HashMap<String, String>,
+    sqlite_dbs: HashMap<String, ScopedSqliteDb>,
     redactor: Redactor,
     telemetry: Arc<dyn TelemetrySink>,
     trace_id: String,
@@ -93,6 +95,7 @@ impl fmt::Debug for HostState {
 pub struct HostStateConfig {
     pub max_memory_bytes: usize,
     pub scoped_config: HashMap<String, String>,
+    pub sqlite_dbs: HashMap<String, ScopedSqliteDb>,
     pub redactor: Redactor,
     pub telemetry: Arc<dyn TelemetrySink>,
     pub trace_id: String,
@@ -120,6 +123,7 @@ impl HostState {
             table: ResourceTable::new(),
             limits,
             scoped_config: cfg.scoped_config,
+            sqlite_dbs: cfg.sqlite_dbs,
             redactor: cfg.redactor,
             telemetry: cfg.telemetry,
             trace_id: cfg.trace_id,
@@ -173,5 +177,47 @@ impl wit_logging::Host for HostState {
         event.tool = Some(self.tool_name.clone());
         event.message = Some(message);
         self.telemetry.emit_with_redactor(&event, &self.redactor);
+    }
+}
+
+impl wit_sqlite::Host for HostState {
+    async fn query(
+        &mut self,
+        db_alias: String,
+        sql: String,
+        params_json: String,
+    ) -> Result<String, String> {
+        let Some(db) = self.sqlite_dbs.get(&db_alias) else {
+            return Err(format!(
+                "unknown or unpermitted sqlite db alias `{db_alias}`"
+            ));
+        };
+        execute_query(
+            db,
+            &sql,
+            &params_json,
+            self.deadline,
+            Arc::clone(&self.cancel_flag),
+        )
+    }
+
+    async fn execute(
+        &mut self,
+        db_alias: String,
+        sql: String,
+        params_json: String,
+    ) -> Result<u64, String> {
+        let Some(db) = self.sqlite_dbs.get(&db_alias) else {
+            return Err(format!(
+                "unknown or unpermitted sqlite db alias `{db_alias}`"
+            ));
+        };
+        execute_mutation(
+            db,
+            &sql,
+            &params_json,
+            self.deadline,
+            Arc::clone(&self.cancel_flag),
+        )
     }
 }

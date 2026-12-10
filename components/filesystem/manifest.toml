@@ -1,0 +1,23 @@
+id = "filesystem"
+version = "0.1.0"
+component = "wasmcp_filesystem.wasm"
+
+[permissions.filesystem]
+read = ["$WORKSPACE"]
+write = ["$WORKSPACE"]
+
+[permissions.network]
+outbound = []
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 10000
+max_memory_mb = 64
+max_fuel = 20_000_000
+max_output_bytes = 65536
+
+[config]
+required_keys = []
+optional_keys = []
