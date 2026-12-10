@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use serde_json::json;
 use tempfile::TempDir;
 use wasmcp_dispatcher::{
-    DispatchRequest, Dispatcher, DispatcherConfig, DispatcherError, HostConfigFile,
+    DispatchRequest, Dispatcher, DispatcherConfig, DispatcherError, GuardrailConfig, HostConfigFile,
 };
 use wasmcp_policy::{ApprovalStore, PolicyError, ProfileBundle, WorkspaceConfig, WorkspaceLimits};
 use wasmcp_runtime::{Registry, RuntimeEngine};
@@ -125,6 +125,7 @@ enabled_tools = ["bump_counter", "read_config"]
         }),
         host_config,
         approval_store: Arc::new(ApprovalStore::new()),
+        guardrails: GuardrailConfig::default(),
         telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
     })
     .expect("create dispatcher");
@@ -202,6 +203,7 @@ enabled_tools = ["bump_counter", "read_config"]
         workspace_config: None,
         host_config: HostConfigFile::default(),
         approval_store: Arc::new(ApprovalStore::new()),
+        guardrails: GuardrailConfig::default(),
         telemetry: sink,
     })
     .expect_err("duplicate tool namespace must fail at load time");

@@ -7,7 +7,9 @@ use std::sync::{Arc, OnceLock};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use wasmcp_dispatcher::{DispatchRequest, Dispatcher, DispatcherConfig, HostConfigFile};
+use wasmcp_dispatcher::{
+    DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
+};
 use wasmcp_mcp::McpServer;
 use wasmcp_policy::{ApprovalStore, PolicyError, ProfileBundle};
 use wasmcp_runtime::{Registry, RuntimeEngine};
@@ -178,6 +180,7 @@ fn test_builtin_filesystem_component() {
         workspace_config: None,
         host_config: HostConfigFile::default(),
         approval_store: Arc::new(ApprovalStore::new()),
+        guardrails: GuardrailConfig::default(),
         telemetry: sink,
     })
     .expect("dispatcher");
@@ -292,6 +295,7 @@ fn test_builtin_git_component() {
         workspace_config: None,
         host_config: HostConfigFile::default(),
         approval_store: Arc::new(ApprovalStore::new()),
+        guardrails: GuardrailConfig::default(),
         telemetry: sink,
     })
     .expect("dispatcher");
@@ -390,6 +394,7 @@ fn test_builtin_sqlite_component() {
         workspace_config: None,
         host_config: HostConfigFile::default(),
         approval_store: Arc::clone(&approvals),
+        guardrails: GuardrailConfig::default(),
         telemetry: sink,
     })
     .expect("dispatcher");
@@ -564,6 +569,7 @@ default_dry_run = false
             workspace_config: None,
             host_config: HostConfigFile::default(),
             approval_store: Arc::new(ApprovalStore::new()),
+            guardrails: GuardrailConfig::default(),
             telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
         })
         .expect("analyzer dispatcher"),
@@ -611,6 +617,7 @@ default_dry_run = false
             workspace_config: None,
             host_config: HostConfigFile::default(),
             approval_store: Arc::clone(&fixer_approvals),
+            guardrails: GuardrailConfig::default(),
             telemetry: sink,
         })
         .expect("fixer dispatcher"),

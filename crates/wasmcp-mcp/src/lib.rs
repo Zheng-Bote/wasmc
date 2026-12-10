@@ -24,17 +24,31 @@ const ERR_INVALID_PARAMS: i64 = -32602;
 #[derive(Debug)]
 pub struct McpServer {
     dispatcher: Arc<Dispatcher>,
+    session_id: String,
     initialized: AtomicBool,
 }
 
 impl McpServer {
-    /// Creates a new MCP server bound to `dispatcher`.
+    /// Creates a new MCP server bound to `dispatcher` with a freshly generated session ID.
     #[must_use]
     pub fn new(dispatcher: Arc<Dispatcher>) -> Self {
+        Self::with_session_id(dispatcher, generate_session_id())
+    }
+
+    /// Creates a new MCP server bound to `dispatcher` and an explicit `session_id`.
+    #[must_use]
+    pub fn with_session_id(dispatcher: Arc<Dispatcher>, session_id: impl Into<String>) -> Self {
         Self {
             dispatcher,
+            session_id: session_id.into(),
             initialized: AtomicBool::new(false),
         }
+    }
+
+    /// Returns the active MCP server session ID propagated to tool invocations.
+    #[must_use]
+    pub fn session_id(&self) -> &str {
+        &self.session_id
     }
 
     /// Returns whether `notifications/initialized` has been received.
@@ -236,6 +250,13 @@ impl McpServer {
                         .and_then(|m| m.get("approval_id"))
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned);
+                    let call_session_id = params
+                        .get("_meta")
+                        .and_then(|m| m.get("session_id"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.trim().is_empty())
+                        .map(ToOwned::to_owned)
+                        .unwrap_or_else(|| self.session_id.clone());
                     let request_key = normalize_request_id(&req_id);
 
                     let dispatcher = Arc::clone(&self.dispatcher);
@@ -252,7 +273,7 @@ impl McpServer {
                                 approval_id,
                                 trace_id: None,
                                 parent_span_id: None,
-                                session_id: None,
+                                session_id: Some(call_session_id),
                             })
                             .await
                         {
@@ -347,4 +368,10 @@ fn send_frame(tx: &mpsc::UnboundedSender<String>, value: &Value) {
     if let Ok(line) = serde_json::to_string(value) {
         let _ = tx.send(line);
     }
+}
+
+fn generate_session_id() -> String {
+    let mut buf = [0u8; 8];
+    let _ = getrandom::fill(&mut buf);
+    format!("sess-{}", hex::encode(buf))
 }

@@ -20,6 +20,14 @@ pub enum PolicyError {
     /// Destructive or restricted operation requires out-of-band human confirmation.
     #[error("approval required for tool `{}` (approval_id={})", .0.tool, .0.approval_id)]
     ApprovalRequired(Box<ApprovalChallenge>),
+
+    /// Tool circuit breaker is currently open after exceeding failure threshold.
+    #[error("circuit breaker open for tool `{tool}` (retry after {retry_after_ms}ms)")]
+    CircuitOpen { tool: String, retry_after_ms: u64 },
+
+    /// Tool invocation exceeded configured per-tool rate limit quota.
+    #[error("rate limit exceeded for tool `{tool}` (retry after {retry_after_ms}ms)")]
+    RateLimited { tool: String, retry_after_ms: u64 },
 }
 
 impl PolicyError {
@@ -31,6 +39,8 @@ impl PolicyError {
             Self::Permission(_) => "PermissionError",
             Self::Validation(_) => "ValidationError",
             Self::ApprovalRequired(_) => "ApprovalRequiredError",
+            Self::CircuitOpen { .. } => "CircuitOpenError",
+            Self::RateLimited { .. } => "ResourceLimitError",
         }
     }
 }

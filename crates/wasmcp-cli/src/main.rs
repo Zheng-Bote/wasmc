@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use serde_json::Value;
-use wasmcp_dispatcher::{DispatchRequest, Dispatcher, DispatcherConfig, HostConfigFile};
+use wasmcp_dispatcher::{
+    DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
+};
 use wasmcp_mcp::McpServer;
 use wasmcp_policy::{AgentProfile, ApprovalStore, ProfileBundle, WorkspaceConfig};
 use wasmcp_runtime::{ComponentManifest, Registry, RuntimeEngine};
@@ -37,6 +39,15 @@ enum Commands {
         /// Workspace root bound to `$WORKSPACE` capabilities and `.wasmcp.toml`.
         #[arg(long)]
         workspace: Option<PathBuf>,
+        /// Enable global read-only kill switch (blocks mutating and destructive tools).
+        #[arg(long)]
+        read_only_mode: bool,
+        /// Enable tool shadowing mode (intercepts mutating/destructive tools as recorded no-ops).
+        #[arg(long)]
+        shadow: bool,
+        /// Explicit MCP session identifier propagated to tool invocations.
+        #[arg(long)]
+        session_id: Option<String>,
     },
     /// Invoke a tool directly through policy, schema validation, and sandboxed runtime.
     Call {
@@ -54,6 +65,15 @@ enum Commands {
         /// Request dry-run preview mode for mutating tools.
         #[arg(long)]
         dry_run: bool,
+        /// Enable global read-only kill switch (blocks mutating and destructive tools).
+        #[arg(long)]
+        read_only_mode: bool,
+        /// Enable tool shadowing mode (intercepts mutating/destructive tools as recorded no-ops).
+        #[arg(long)]
+        shadow: bool,
+        /// Explicit session identifier propagated into InvocationContext.
+        #[arg(long)]
+        session_id: Option<String>,
     },
     /// Validate, SHA-256 pin, AOT-cache, and install a WASM component.
     Install {
@@ -109,6 +129,7 @@ fn build_dispatcher(
     registry_root: &Path,
     profile_arg: Option<&str>,
     workspace_dir: Option<&Path>,
+    guardrails: GuardrailConfig,
     telemetry: Arc<dyn TelemetrySink>,
 ) -> Result<Dispatcher, String> {
     let registry = Registry::open(registry_root).map_err(|e| e.to_string())?;
@@ -148,6 +169,7 @@ fn build_dispatcher(
         workspace_config,
         host_config,
         approval_store: Arc::new(ApprovalStore::new()),
+        guardrails,
         telemetry,
     })
     .map_err(|e| e.to_string())
@@ -158,14 +180,29 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
     let telemetry: Arc<dyn TelemetrySink> = Arc::new(StderrSink::new());
 
     match cli.command {
-        Commands::Serve { profile, workspace } => {
+        Commands::Serve {
+            profile,
+            workspace,
+            read_only_mode,
+            shadow,
+            session_id,
+        } => {
+            let guardrails = GuardrailConfig {
+                read_only_mode,
+                shadow_mode: shadow,
+                ..GuardrailConfig::default()
+            };
             let dispatcher = Arc::new(build_dispatcher(
                 &registry_root,
                 profile.as_deref(),
                 workspace.as_deref(),
+                guardrails,
                 telemetry,
             )?);
-            let server = McpServer::new(dispatcher);
+            let server = match session_id {
+                Some(id) => McpServer::with_session_id(dispatcher, id),
+                None => McpServer::new(dispatcher),
+            };
             server
                 .serve_stdio()
                 .await
@@ -178,13 +215,22 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             profile,
             workspace,
             dry_run,
+            read_only_mode,
+            shadow,
+            session_id,
         } => {
             let arguments: Value =
                 serde_json::from_str(&input).map_err(|e| format!("invalid --input JSON: {e}"))?;
+            let guardrails = GuardrailConfig {
+                read_only_mode,
+                shadow_mode: shadow,
+                ..GuardrailConfig::default()
+            };
             let dispatcher = build_dispatcher(
                 &registry_root,
                 profile.as_deref(),
                 workspace.as_deref(),
+                guardrails,
                 telemetry,
             )?;
             let output = dispatcher
@@ -196,7 +242,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     approval_id: None,
                     trace_id: None,
                     parent_span_id: None,
-                    session_id: None,
+                    session_id,
                 })
                 .await
                 .map_err(|e| e.to_structured_json().to_string())?;
@@ -240,6 +286,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 &registry_root,
                 profile.as_deref(),
                 workspace.as_deref(),
+                GuardrailConfig::default(),
                 telemetry,
             )?;
             let tools = dispatcher.list_tools();

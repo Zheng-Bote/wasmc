@@ -2,14 +2,17 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 use wasmcp_policy::{
-    AgentProfile, ApprovalStore, DEFAULT_APPROVAL_TTL, PolicyError, WorkspaceConfig, merge_limits,
-    truncate_output, validate_tool_input,
+    AgentProfile, ApprovalStore, CircuitBreakerConfig, CircuitBreakerRegistry, CircuitState,
+    DEFAULT_APPROVAL_TTL, PolicyError, RateLimitConfig, RateLimiterRegistry, ShadowRecord,
+    ShadowRecorder, WorkspaceConfig, canonicalize_json, merge_limits, truncate_output,
+    validate_tool_input,
 };
 use wasmcp_runtime::{
     AccessLevel, CancellationHandle, ComponentManifest, ExecutionRequest, InvocationContext,
@@ -79,6 +82,26 @@ impl DispatcherError {
                 "retryable": false,
                 "approval": challenge,
             }),
+            Self::Policy(PolicyError::CircuitOpen {
+                tool,
+                retry_after_ms,
+            }) => serde_json::json!({
+                "error_category": "CircuitOpenError",
+                "tool": tool,
+                "message": self.to_string(),
+                "retry_after_ms": retry_after_ms,
+                "retryable": true,
+            }),
+            Self::Policy(PolicyError::RateLimited {
+                tool,
+                retry_after_ms,
+            }) => serde_json::json!({
+                "error_category": "ResourceLimitError",
+                "tool": tool,
+                "message": self.to_string(),
+                "retry_after_ms": retry_after_ms,
+                "retryable": true,
+            }),
             Self::Runtime(RuntimeError::Invocation {
                 code,
                 message,
@@ -112,6 +135,31 @@ pub struct RegisteredTool {
     pub effective_limits: Limits,
 }
 
+/// Operational guardrail settings applied by `Dispatcher`.
+#[derive(Debug, Clone)]
+pub struct GuardrailConfig {
+    /// Per-tool circuit breaker configuration (`Some(default)` by default).
+    pub circuit_breaker: Option<CircuitBreakerConfig>,
+    /// Optional per-tool token-bucket rate limiter configuration.
+    pub rate_limit: Option<RateLimitConfig>,
+    /// Initial global read-only kill switch state (`false` by default).
+    pub read_only_mode: bool,
+    /// When `true`, `mutating` and `destructive` tool calls are recorded as no-ops without
+    /// invoking the underlying WASM component.
+    pub shadow_mode: bool,
+}
+
+impl Default for GuardrailConfig {
+    fn default() -> Self {
+        Self {
+            circuit_breaker: Some(CircuitBreakerConfig::default()),
+            rate_limit: None,
+            read_only_mode: false,
+            shadow_mode: false,
+        }
+    }
+}
+
 /// Construction parameters for `Dispatcher`.
 pub struct DispatcherConfig {
     pub registry: Registry,
@@ -121,6 +169,7 @@ pub struct DispatcherConfig {
     pub workspace_config: Option<WorkspaceConfig>,
     pub host_config: HostConfigFile,
     pub approval_store: Arc<ApprovalStore>,
+    pub guardrails: GuardrailConfig,
     pub telemetry: Arc<dyn TelemetrySink>,
 }
 
@@ -130,6 +179,7 @@ impl fmt::Debug for DispatcherConfig {
             .field("registry", &self.registry)
             .field("profile", &self.profile)
             .field("workspace_dir", &self.workspace_dir)
+            .field("guardrails", &self.guardrails)
             .finish_non_exhaustive()
     }
 }
@@ -171,6 +221,11 @@ pub struct Dispatcher {
     full_catalog: BTreeMap<String, RegisteredTool>,
     visible_tools: Vec<RegisteredTool>,
     in_flight: Mutex<HashMap<String, CancellationHandle>>,
+    read_only_mode: AtomicBool,
+    shadow_mode: bool,
+    shadow_recorder: Arc<ShadowRecorder>,
+    circuit_breakers: Option<CircuitBreakerRegistry>,
+    rate_limiter: Option<RateLimiterRegistry>,
 }
 
 impl fmt::Debug for Dispatcher {
@@ -179,14 +234,25 @@ impl fmt::Debug for Dispatcher {
             .field("profile", &self.profile.as_ref().map(|p| &p.name))
             .field("total_tools", &self.full_catalog.len())
             .field("visible_tools", &self.visible_tools.len())
+            .field("read_only_mode", &self.is_read_only_mode())
+            .field("shadow_mode", &self.shadow_mode)
             .finish_non_exhaustive()
     }
 }
 
 impl Dispatcher {
     /// Builds a `Dispatcher` from the local `Registry`, checking namespace collisions and
-    /// validating the active `AgentProfile` against the full installed tool catalog.
+    /// validating the active `AgentProfile` and guardrail configs against the catalog.
     pub fn new(cfg: DispatcherConfig) -> Result<Self, DispatcherError> {
+        let circuit_breakers = match cfg.guardrails.circuit_breaker {
+            Some(cb_cfg) => Some(CircuitBreakerRegistry::new(cb_cfg)?),
+            None => None,
+        };
+        let rate_limiter = match cfg.guardrails.rate_limit {
+            Some(rl_cfg) => Some(RateLimiterRegistry::new(rl_cfg)?),
+            None => None,
+        };
+
         let installed = cfg.registry.list()?;
         let mut full_catalog: BTreeMap<String, RegisteredTool> = BTreeMap::new();
         let mut all_metadata: Vec<ToolMetadata> = Vec::new();
@@ -253,13 +319,26 @@ impl Dispatcher {
             full_catalog,
             visible_tools,
             in_flight: Mutex::new(HashMap::new()),
+            read_only_mode: AtomicBool::new(cfg.guardrails.read_only_mode),
+            shadow_mode: cfg.guardrails.shadow_mode,
+            shadow_recorder: Arc::new(ShadowRecorder::new()),
+            circuit_breakers,
+            rate_limiter,
         })
     }
 
-    /// Returns all tools permitted under the active Agent Profile.
+    /// Returns all tools permitted under the active Agent Profile and runtime kill-switch state.
     #[must_use]
-    pub fn list_tools(&self) -> &[RegisteredTool] {
-        &self.visible_tools
+    pub fn list_tools(&self) -> Vec<RegisteredTool> {
+        if self.is_read_only_mode() {
+            self.visible_tools
+                .iter()
+                .filter(|entry| entry.metadata.access_level == AccessLevel::ReadOnly)
+                .cloned()
+                .collect()
+        } else {
+            self.visible_tools.clone()
+        }
     }
 
     /// Returns the active Agent Profile name, if any.
@@ -274,6 +353,35 @@ impl Dispatcher {
         &self.approval_store
     }
 
+    /// Enables or disables the global read-only degradation kill switch at runtime.
+    pub fn set_read_only_mode(&self, enabled: bool) {
+        self.read_only_mode.store(enabled, Ordering::SeqCst);
+    }
+
+    /// Returns `true` when global read-only kill switch mode is active.
+    #[must_use]
+    pub fn is_read_only_mode(&self) -> bool {
+        self.read_only_mode.load(Ordering::SeqCst)
+    }
+
+    /// Returns `true` when tool shadowing mode (`--shadow`) is active.
+    #[must_use]
+    pub fn is_shadow_mode(&self) -> bool {
+        self.shadow_mode
+    }
+
+    /// Returns a reference to the in-memory shadow invocation recorder.
+    #[must_use]
+    pub fn shadow_recorder(&self) -> &Arc<ShadowRecorder> {
+        &self.shadow_recorder
+    }
+
+    /// Returns the current circuit breaker state for `tool`, if circuit breaking is enabled.
+    #[must_use]
+    pub fn circuit_state(&self, tool: &str) -> Option<CircuitState> {
+        self.circuit_breakers.as_ref().map(|cb| cb.state(tool))
+    }
+
     /// Cancels an in-flight tool invocation by its request ID (e.g., MCP `notifications/cancelled`).
     pub fn cancel_request(&self, request_id: &str) -> bool {
         if let Ok(guard) = self.in_flight.lock()
@@ -285,8 +393,9 @@ impl Dispatcher {
         false
     }
 
-    /// Routes a tool invocation through profile authorization, JSON Schema validation,
-    /// HITL escalation check, sandboxed Wasmtime execution, and output-size truncation.
+    /// Routes a tool invocation through kill switch, profile authorization, rate limiter,
+    /// circuit breaker, JSON Schema validation, tool shadowing / HITL escalation,
+    /// sandboxed Wasmtime execution, and output-size truncation.
     pub async fn invoke(&self, req: DispatchRequest) -> Result<DispatchOutput, DispatcherError> {
         let trace_id = req.trace_id.unwrap_or_else(|| random_hex(16));
         let span_id = random_hex(8);
@@ -296,7 +405,31 @@ impl Dispatcher {
             return Err(DispatcherError::UnknownTool(req.tool_name));
         };
 
-        // 1. Agent Profile authorization.
+        // 1. Global Kill Switch (read-only graceful degradation).
+        if self.is_read_only_mode() && entry.metadata.access_level != AccessLevel::ReadOnly {
+            let mut ev = TelemetryEvent::new(
+                LogLevel::Warn,
+                EventType::PolicyDeny,
+                &trace_id,
+                &span_id,
+                "read_only_kill_switch",
+            );
+            ev.agent_profile = profile_name.map(ToOwned::to_owned);
+            ev.session_id = req.session_id.clone();
+            ev.component = Some(entry.component_id.clone());
+            ev.tool = Some(entry.metadata.name.clone());
+            ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
+            ev.message = Some("tool blocked by global read-only kill switch".to_owned());
+            self.telemetry.emit(&ev);
+
+            return Err(DispatcherError::Policy(PolicyError::Permission(format!(
+                "tool `{}` ({}) is blocked while global read-only mode is active",
+                entry.metadata.name,
+                entry.metadata.access_level.as_str()
+            ))));
+        }
+
+        // 2. Agent Profile authorization.
         if let Some(profile) = &self.profile
             && !profile.allows_tool(&entry.metadata)
         {
@@ -308,6 +441,7 @@ impl Dispatcher {
                 "denied",
             );
             ev.agent_profile = Some(profile.name.clone());
+            ev.session_id = req.session_id.clone();
             ev.component = Some(entry.component_id.clone());
             ev.tool = Some(entry.metadata.name.clone());
             ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
@@ -320,8 +454,53 @@ impl Dispatcher {
             ))));
         }
 
-        // 2. Pre-execution JSON Schema validation (rejects zombie parameters by default).
+        // 3. Per-tool Rate Limiter.
+        if let Some(limiter) = &self.rate_limiter
+            && let Err(err) = limiter.try_acquire(&entry.metadata.name)
+        {
+            let mut ev = TelemetryEvent::new(
+                LogLevel::Warn,
+                EventType::GuardrailTrigger,
+                &trace_id,
+                &span_id,
+                "rate_limited",
+            );
+            ev.agent_profile = profile_name.map(ToOwned::to_owned);
+            ev.session_id = req.session_id.clone();
+            ev.component = Some(entry.component_id.clone());
+            ev.tool = Some(entry.metadata.name.clone());
+            ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
+            ev.message = Some(err.to_string());
+            self.telemetry.emit(&ev);
+            return Err(DispatcherError::Policy(err));
+        }
+
+        // 4. Per-tool Circuit Breaker pre-check.
+        if let Some(cb) = &self.circuit_breakers
+            && let Err(err) = cb.check(&entry.metadata.name)
+        {
+            let mut ev = TelemetryEvent::new(
+                LogLevel::Warn,
+                EventType::GuardrailTrigger,
+                &trace_id,
+                &span_id,
+                "circuit_open",
+            );
+            ev.agent_profile = profile_name.map(ToOwned::to_owned);
+            ev.session_id = req.session_id.clone();
+            ev.component = Some(entry.component_id.clone());
+            ev.tool = Some(entry.metadata.name.clone());
+            ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
+            ev.message = Some(err.to_string());
+            self.telemetry.emit(&ev);
+            return Err(DispatcherError::Policy(err));
+        }
+
+        // 5. Pre-execution JSON Schema validation (rejects zombie parameters by default).
         if let Err(err) = validate_tool_input(&entry.metadata.input_schema, &req.arguments) {
+            if let Some(cb) = &self.circuit_breakers {
+                cb.cancel_probe(&entry.metadata.name);
+            }
             let mut ev = TelemetryEvent::new(
                 LogLevel::Warn,
                 EventType::GuardrailTrigger,
@@ -330,6 +509,7 @@ impl Dispatcher {
                 "validation_failed",
             );
             ev.agent_profile = profile_name.map(ToOwned::to_owned);
+            ev.session_id = req.session_id.clone();
             ev.component = Some(entry.component_id.clone());
             ev.tool = Some(entry.metadata.name.clone());
             ev.message = Some(err.to_string());
@@ -337,7 +517,58 @@ impl Dispatcher {
             return Err(DispatcherError::Policy(err));
         }
 
-        // 3. Dry-run & HITL approval check.
+        // 6. Tool Shadowing mode: intercept mutating/destructive invocations as recorded no-ops.
+        if self.shadow_mode && entry.metadata.access_level != AccessLevel::ReadOnly {
+            if let Some(cb) = &self.circuit_breakers {
+                cb.cancel_probe(&entry.metadata.name);
+            }
+            let canonical_input = canonicalize_json(&req.arguments);
+            self.shadow_recorder.record(ShadowRecord {
+                tool: entry.metadata.name.clone(),
+                component_id: entry.component_id.clone(),
+                access_level: entry.metadata.access_level,
+                canonical_input,
+                agent_profile: profile_name.map(ToOwned::to_owned),
+                session_id: req.session_id.clone(),
+                trace_id: trace_id.clone(),
+            });
+
+            let mut ev = TelemetryEvent::new(
+                LogLevel::Info,
+                EventType::GuardrailTrigger,
+                &trace_id,
+                &span_id,
+                "tool_shadowed",
+            );
+            ev.agent_profile = profile_name.map(ToOwned::to_owned);
+            ev.session_id = req.session_id.clone();
+            ev.component = Some(entry.component_id.clone());
+            ev.tool = Some(entry.metadata.name.clone());
+            ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
+            ev.message = Some("side-effecting tool intercepted in shadow mode".to_owned());
+            self.telemetry.emit(&ev);
+
+            let payload = serde_json::json!({
+                "shadowed": true,
+                "executed": false,
+                "tool": entry.metadata.name,
+                "component": entry.component_id,
+                "access_level": entry.metadata.access_level.as_str(),
+                "arguments": req.arguments,
+            });
+            let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned());
+            let original_bytes = text.len();
+            return Ok(DispatchOutput {
+                text,
+                structured_content: Some(payload),
+                truncated: false,
+                original_bytes,
+                duration_ms: 0,
+                fuel_consumed: 0,
+            });
+        }
+
+        // 7. Dry-run & HITL approval check.
         let effective_dry_run =
             req.dry_run || self.profile.as_ref().is_some_and(|p| p.default_dry_run);
         let needs_approval = match &self.profile {
@@ -351,14 +582,22 @@ impl Dispatcher {
         if needs_approval && !(effective_dry_run && entry.metadata.supports_dry_run) {
             match req.approval_id.as_deref() {
                 Some(token) => {
-                    self.approval_store.verify_and_consume(
+                    if let Err(err) = self.approval_store.verify_and_consume(
                         token,
                         &entry.metadata.name,
                         &req.arguments,
                         profile_name,
-                    )?;
+                    ) {
+                        if let Some(cb) = &self.circuit_breakers {
+                            cb.cancel_probe(&entry.metadata.name);
+                        }
+                        return Err(DispatcherError::Policy(err));
+                    }
                 }
                 None => {
+                    if let Some(cb) = &self.circuit_breakers {
+                        cb.cancel_probe(&entry.metadata.name);
+                    }
                     let challenge = self.approval_store.issue(
                         &entry.metadata.name,
                         &req.arguments,
@@ -378,6 +617,7 @@ impl Dispatcher {
                         "approval_required",
                     );
                     ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                    ev.session_id = req.session_id.clone();
                     ev.component = Some(entry.component_id.clone());
                     ev.tool = Some(entry.metadata.name.clone());
                     ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
@@ -390,7 +630,7 @@ impl Dispatcher {
             }
         }
 
-        // 4. Register cancellation handle for in-flight request.
+        // 8. Register cancellation handle for in-flight request.
         let cancel = CancellationHandle::new();
         if let Some(req_id) = &req.request_id
             && let Ok(mut guard) = self.in_flight.lock()
@@ -398,7 +638,7 @@ impl Dispatcher {
             guard.insert(req_id.clone(), cancel.clone());
         }
 
-        // 5. Merge per-component host config (`config.toml` + `.wasmcp.toml`).
+        // 9. Merge per-component host config (`config.toml` + `.wasmcp.toml`).
         let mut merged_config = self
             .host_config
             .components
@@ -446,9 +686,25 @@ impl Dispatcher {
             guard.remove(req_id);
         }
 
+        // Record execution outcome in per-tool circuit breaker (runtime & transient failures only).
+        if let Some(cb) = &self.circuit_breakers {
+            match &exec_res {
+                Ok(_) => cb.record_success(&entry.metadata.name),
+                Err(
+                    RuntimeError::Invocation {
+                        retryable: false, ..
+                    }
+                    | RuntimeError::Cancelled(_),
+                ) => {
+                    cb.cancel_probe(&entry.metadata.name);
+                }
+                Err(_) => cb.record_failure(&entry.metadata.name),
+            }
+        }
+
         let result = exec_res?;
 
-        // 6. Enforce post-execution `max_output_bytes` truncation guardrail.
+        // 10. Enforce post-execution `max_output_bytes` truncation guardrail.
         let truncated =
             truncate_output(&result.output_json, entry.effective_limits.max_output_bytes);
         if truncated.truncated {
