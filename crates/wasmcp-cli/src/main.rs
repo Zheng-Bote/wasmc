@@ -1,15 +1,16 @@
 use std::env;
 use std::fs;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
 use wasmcp_dispatcher::{
     DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
 };
-use wasmcp_mcp::McpServer;
+use wasmcp_mcp::{McpServer, StreamableHttpServer};
 use wasmcp_policy::{AgentProfile, ApprovalStore, ProfileBundle, WorkspaceConfig};
 use wasmcp_runtime::{ComponentManifest, Registry, RuntimeEngine};
 use wasmcp_telemetry::{StderrSink, TelemetrySink};
@@ -29,9 +30,16 @@ struct Cli {
     command: Commands,
 }
 
+/// MCP server transport selection (`stdio` default, `http` for Streamable HTTP 2025-11-25).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum TransportMode {
+    Stdio,
+    Http,
+}
+
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Start the MCP JSON-RPC 2.0 STDIO server.
+    /// Start the MCP JSON-RPC 2.0 server (STDIO default or Streamable HTTP 2025-11-25).
     Serve {
         /// Active Agent Profile name (resolved from <registry>/profiles/*.toml).
         #[arg(long)]
@@ -39,13 +47,22 @@ enum Commands {
         /// Workspace root bound to `$WORKSPACE` capabilities and `.wasmcp.toml`.
         #[arg(long)]
         workspace: Option<PathBuf>,
+        /// Transport protocol (`stdio` or `http`).
+        #[arg(long, value_enum, default_value_t = TransportMode::Stdio)]
+        transport: TransportMode,
+        /// Host IP address to bind when `--transport http` is selected.
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+        /// TCP port to bind when `--transport http` is selected.
+        #[arg(long, default_value_t = 8080)]
+        port: u16,
         /// Enable global read-only kill switch (blocks mutating and destructive tools).
         #[arg(long)]
         read_only_mode: bool,
         /// Enable tool shadowing mode (intercepts mutating/destructive tools as recorded no-ops).
         #[arg(long)]
         shadow: bool,
-        /// Explicit MCP session identifier propagated to tool invocations.
+        /// Explicit MCP session identifier propagated to tool invocations (STDIO transport).
         #[arg(long)]
         session_id: Option<String>,
     },
@@ -125,7 +142,7 @@ fn default_registry_path(override_path: Option<PathBuf>) -> PathBuf {
     PathBuf::from(".wasmcp")
 }
 
-fn build_dispatcher(
+async fn build_dispatcher(
     registry_root: &Path,
     profile_arg: Option<&str>,
     workspace_dir: Option<&Path>,
@@ -161,7 +178,7 @@ fn build_dispatcher(
 
     let host_config = HostConfigFile::load_optional(registry_root).map_err(|e| e.to_string())?;
 
-    Dispatcher::new(DispatcherConfig {
+    Dispatcher::new_async(DispatcherConfig {
         registry,
         engine,
         profile,
@@ -172,6 +189,7 @@ fn build_dispatcher(
         guardrails,
         telemetry,
     })
+    .await
     .map_err(|e| e.to_string())
 }
 
@@ -183,6 +201,9 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
         Commands::Serve {
             profile,
             workspace,
+            transport,
+            host,
+            port,
             read_only_mode,
             shadow,
             session_id,
@@ -192,21 +213,44 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 shadow_mode: shadow,
                 ..GuardrailConfig::default()
             };
-            let dispatcher = Arc::new(build_dispatcher(
-                &registry_root,
-                profile.as_deref(),
-                workspace.as_deref(),
-                guardrails,
-                telemetry,
-            )?);
-            let server = match session_id {
-                Some(id) => McpServer::with_session_id(dispatcher, id),
-                None => McpServer::new(dispatcher),
-            };
-            server
-                .serve_stdio()
-                .await
-                .map_err(|e| format!("MCP STDIO server error: {e}"))?;
+            let dispatcher = Arc::new(
+                build_dispatcher(
+                    &registry_root,
+                    profile.as_deref(),
+                    workspace.as_deref(),
+                    guardrails,
+                    telemetry,
+                )
+                .await?,
+            );
+            match transport {
+                TransportMode::Stdio => {
+                    let server = match session_id {
+                        Some(id) => McpServer::with_session_id(dispatcher, id),
+                        None => McpServer::new(dispatcher),
+                    };
+                    server
+                        .serve_stdio()
+                        .await
+                        .map_err(|e| format!("MCP STDIO server error: {e}"))?;
+                }
+                TransportMode::Http => {
+                    let ip: IpAddr = host
+                        .parse()
+                        .map_err(|e| format!("invalid --host IP address `{host}`: {e}"))?;
+                    let addr = SocketAddr::new(ip, port);
+                    let listener = tokio::net::TcpListener::bind(addr)
+                        .await
+                        .map_err(|e| format!("failed to bind `{addr}`: {e}"))?;
+                    let bound = listener.local_addr().unwrap_or(addr);
+                    eprintln!("wasmcp: Streamable HTTP MCP server listening on http://{bound}/mcp");
+                    let server = StreamableHttpServer::new(dispatcher);
+                    server
+                        .serve_listener(listener)
+                        .await
+                        .map_err(|e| format!("MCP Streamable HTTP server error: {e}"))?;
+                }
+            }
             Ok(())
         }
         Commands::Call {
@@ -232,7 +276,8 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 workspace.as_deref(),
                 guardrails,
                 telemetry,
-            )?;
+            )
+            .await?;
             let output = dispatcher
                 .invoke(DispatchRequest {
                     request_id: Some("cli-call".to_owned()),
@@ -288,7 +333,8 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 workspace.as_deref(),
                 GuardrailConfig::default(),
                 telemetry,
-            )?;
+            )
+            .await?;
             let tools = dispatcher.list_tools();
             if tools.is_empty() {
                 println!("no tools available");

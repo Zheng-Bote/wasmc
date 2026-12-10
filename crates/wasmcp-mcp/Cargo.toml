@@ -8,6 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+axum.workspace = true
+futures-util.workspace = true
 getrandom.workspace = true
 hex.workspace = true
 serde.workspace = true
@@ -17,6 +19,7 @@ wasmcp-dispatcher.workspace = true
 wasmcp-runtime.workspace = true
 
 [dev-dependencies]
+reqwest.workspace = true
 tempfile.workspace = true
 wasmcp-policy.workspace = true
 wasmcp-telemetry.workspace = true

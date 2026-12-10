@@ -1,0 +1,595 @@
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use futures_util::stream;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, mpsc};
+use wasmcp_dispatcher::{DispatchRequest, Dispatcher, MCP_SESSION_ID_HEADER};
+
+use crate::{
+    DEFAULT_PROTOCOL_VERSION, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
+    ERR_PARSE, ERR_SESSION_INVALID, build_initialize_result, build_progress_notification,
+    build_tool_call_response, build_tools_list_changed_notification, build_tools_list_result,
+    extract_progress_token, generate_session_id, jsonrpc_error, jsonrpc_result,
+    normalize_request_id,
+};
+
+/// Configuration for the MCP `2025-11-25` Streamable HTTP server.
+#[derive(Debug, Clone, Default)]
+pub struct StreamableHttpConfig {
+    /// Additional allowed `Origin` headers beyond localhost (`localhost`, `127.0.0.1`, `[::1]`).
+    pub allowed_origins: Vec<String>,
+}
+
+#[derive(Debug)]
+struct HttpSession {
+    id: String,
+    initialized: AtomicBool,
+    notify_tx: broadcast::Sender<Value>,
+}
+
+impl HttpSession {
+    fn new(id: String) -> Self {
+        let (notify_tx, _) = broadcast::channel(64);
+        Self {
+            id,
+            initialized: AtomicBool::new(false),
+            notify_tx,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct HttpState {
+    dispatcher: Arc<Dispatcher>,
+    config: StreamableHttpConfig,
+    sessions: RwLock<HashMap<String, Arc<HttpSession>>>,
+}
+
+impl HttpState {
+    fn broadcast_notification(&self, payload: Value) {
+        let sessions: Vec<Arc<HttpSession>> = self
+            .sessions
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .cloned()
+            .collect();
+        for session in sessions {
+            let _ = session.notify_tx.send(payload.clone());
+        }
+    }
+}
+
+/// Async MCP `2025-11-25` Streamable HTTP server backed by `Dispatcher`.
+#[derive(Debug)]
+pub struct StreamableHttpServer {
+    state: Arc<HttpState>,
+}
+
+impl StreamableHttpServer {
+    /// Creates a new Streamable HTTP server with localhost-only `Origin` protection.
+    #[must_use]
+    pub fn new(dispatcher: Arc<Dispatcher>) -> Self {
+        Self::with_config(dispatcher, StreamableHttpConfig::default())
+    }
+
+    /// Creates a new Streamable HTTP server with custom `StreamableHttpConfig`.
+    #[must_use]
+    pub fn with_config(dispatcher: Arc<Dispatcher>, config: StreamableHttpConfig) -> Self {
+        Self {
+            state: Arc::new(HttpState {
+                dispatcher,
+                config,
+                sessions: RwLock::new(HashMap::new()),
+            }),
+        }
+    }
+
+    /// Builds an `axum::Router` exposing `/mcp` (`POST`, `GET`, `DELETE`) and `/healthz` (`GET`)
+    /// and starts forwarding `notifications/tools/list_changed` events to active SSE sessions.
+    pub fn router(&self) -> Router {
+        let state_weak = Arc::downgrade(&self.state);
+        let mut rx = self.state.dispatcher.subscribe_tools_changed();
+        tokio::spawn(async move {
+            while let Ok(()) | Err(broadcast::error::RecvError::Lagged(_)) = rx.recv().await {
+                let Some(state) = state_weak.upgrade() else {
+                    break;
+                };
+                state.broadcast_notification(build_tools_list_changed_notification());
+            }
+        });
+
+        Router::new()
+            .route("/healthz", get(handle_healthz))
+            .route(
+                "/mcp",
+                get(handle_get_sse)
+                    .post(handle_post_mcp)
+                    .delete(handle_delete_mcp),
+            )
+            .with_state(Arc::clone(&self.state))
+    }
+
+    /// Serves Streamable HTTP MCP traffic on an already-bound `TcpListener`.
+    pub async fn serve_listener(&self, listener: TcpListener) -> io::Result<()> {
+        let app = self.router();
+        axum::serve(listener, app).await
+    }
+
+    /// Binds to `addr` and serves Streamable HTTP MCP traffic.
+    pub async fn serve_addr(&self, addr: SocketAddr) -> io::Result<()> {
+        let listener = TcpListener::bind(addr).await?;
+        self.serve_listener(listener).await
+    }
+}
+
+/// Validates the HTTP `Origin` header to protect against DNS rebinding attacks.
+#[must_use]
+pub fn is_origin_allowed(origin: &str, extra_allowed: &[String]) -> bool {
+    let trimmed = origin.trim();
+    if extra_allowed
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
+    {
+        return true;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))
+    else {
+        return false;
+    };
+
+    if matches!(rest, "localhost" | "127.0.0.1" | "[::1]") {
+        return true;
+    }
+
+    for host in ["localhost:", "127.0.0.1:", "[::1]:"] {
+        if let Some(port) = rest.strip_prefix(host) {
+            return !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+        }
+    }
+
+    false
+}
+
+fn check_origin(headers: &HeaderMap, config: &StreamableHttpConfig) -> Option<Response> {
+    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
+        && !is_origin_allowed(origin, &config.allowed_origins)
+    {
+        return Some(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "Forbidden: untrusted Origin header",
+                })),
+            )
+                .into_response(),
+        );
+    }
+    None
+}
+
+async fn handle_healthz(State(state): State<Arc<HttpState>>) -> impl IntoResponse {
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "ok",
+            "server": "wasmcp",
+            "version": env!("CARGO_PKG_VERSION"),
+            "tools": state.dispatcher.list_tools().len(),
+            "read_only_mode": state.dispatcher.is_read_only_mode()
+        })),
+    )
+}
+
+async fn handle_post_mcp(
+    State(state): State<Arc<HttpState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if let Some(resp) = check_origin(&headers, &state.config) {
+        return resp;
+    }
+
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(jsonrpc_error(
+                    Value::Null,
+                    ERR_PARSE,
+                    &format!("Parse error: {err}"),
+                )),
+            )
+                .into_response();
+        }
+    };
+
+    let Some(obj) = parsed.as_object() else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(jsonrpc_error(
+                Value::Null,
+                ERR_INVALID_REQUEST,
+                "Invalid Request: expected JSON object",
+            )),
+        )
+            .into_response();
+    };
+
+    let id = obj.get("id").cloned();
+    let is_valid_version = obj.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
+    let Some(method) = obj.get("method").and_then(Value::as_str) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(jsonrpc_error(
+                id.unwrap_or(Value::Null),
+                ERR_INVALID_REQUEST,
+                "Invalid Request: missing `method`",
+            )),
+        )
+            .into_response();
+    };
+    if !is_valid_version {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(jsonrpc_error(
+                id.unwrap_or(Value::Null),
+                ERR_INVALID_REQUEST,
+                "Invalid Request: missing `jsonrpc: \"2.0\"`",
+            )),
+        )
+            .into_response();
+    }
+
+    let params = obj.get("params").cloned().unwrap_or(Value::Null);
+
+    // `initialize` allocates a fresh MCP HTTP session and returns `Mcp-Session-Id`.
+    if method == "initialize" {
+        let Some(req_id) = id else {
+            return StatusCode::ACCEPTED.into_response();
+        };
+        let requested = params
+            .get("protocolVersion")
+            .and_then(Value::as_str)
+            .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+        let session_id = generate_session_id();
+        let session = Arc::new(HttpSession::new(session_id.clone()));
+        state
+            .sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id.clone(), session);
+
+        let mut resp_headers = HeaderMap::new();
+        if let Ok(hdr_val) = HeaderValue::from_str(&session_id) {
+            resp_headers.insert(MCP_SESSION_ID_HEADER, hdr_val);
+        }
+        return (
+            StatusCode::OK,
+            resp_headers,
+            Json(jsonrpc_result(req_id, build_initialize_result(requested))),
+        )
+            .into_response();
+    }
+
+    // Validate `Mcp-Session-Id` if provided.
+    let session_hdr = headers
+        .get(MCP_SESSION_ID_HEADER)
+        .and_then(|v| v.to_str().ok());
+    let session: Option<Arc<HttpSession>> = match session_hdr {
+        Some(sid) => {
+            let found = state
+                .sessions
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(sid)
+                .cloned();
+            match found {
+                Some(s) => Some(s),
+                None => {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        Json(jsonrpc_error(
+                            id.unwrap_or(Value::Null),
+                            ERR_SESSION_INVALID,
+                            &format!("SessionError: unknown or terminated session `{sid}`"),
+                        )),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        None => None,
+    };
+
+    match method {
+        "notifications/initialized" => {
+            if let Some(sess) = session {
+                sess.initialized.store(true, Ordering::SeqCst);
+            }
+            StatusCode::ACCEPTED.into_response()
+        }
+        "notifications/cancelled" => {
+            if let Some(req_id) = params.get("requestId").and_then(normalize_request_id) {
+                let _ = state.dispatcher.cancel_request(&req_id);
+            }
+            StatusCode::ACCEPTED.into_response()
+        }
+        "ping" => match id {
+            Some(req_id) => {
+                (StatusCode::OK, Json(jsonrpc_result(req_id, json!({})))).into_response()
+            }
+            None => StatusCode::ACCEPTED.into_response(),
+        },
+        "tools/list" => match id {
+            Some(req_id) => (
+                StatusCode::OK,
+                Json(jsonrpc_result(
+                    req_id,
+                    build_tools_list_result(&state.dispatcher),
+                )),
+            )
+                .into_response(),
+            None => StatusCode::ACCEPTED.into_response(),
+        },
+        "tools/call" => {
+            let Some(req_id) = id else {
+                return StatusCode::ACCEPTED.into_response();
+            };
+            let Some(name) = params
+                .get("name")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+            else {
+                return (
+                    StatusCode::OK,
+                    Json(jsonrpc_error(
+                        req_id,
+                        ERR_INVALID_PARAMS,
+                        "Invalid params: `name` must be a string",
+                    )),
+                )
+                    .into_response();
+            };
+
+            let arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let dry_run = params
+                .get("_meta")
+                .and_then(|m| m.get("dry_run"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let approval_id = params
+                .get("_meta")
+                .and_then(|m| m.get("approval_id"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let call_session_id = params
+                .get("_meta")
+                .and_then(|m| m.get("session_id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(ToOwned::to_owned)
+                .or_else(|| session.as_ref().map(|s| s.id.clone()));
+            let progress_token = extract_progress_token(&params);
+            let request_key = normalize_request_id(&req_id);
+
+            let wants_sse = headers
+                .get(header::ACCEPT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|a| a.to_ascii_lowercase().contains("text/event-stream"));
+
+            if wants_sse && let Some(token) = progress_token {
+                let (ev_tx, ev_rx) = mpsc::channel::<Value>(8);
+                let dispatcher = Arc::clone(&state.dispatcher);
+                tokio::spawn(async move {
+                    let _ = ev_tx
+                        .send(build_progress_notification(
+                            &token,
+                            0,
+                            100,
+                            &format!("invoking {name}"),
+                        ))
+                        .await;
+                    let outcome = dispatcher
+                        .invoke(DispatchRequest {
+                            request_id: request_key,
+                            tool_name: name.clone(),
+                            arguments,
+                            dry_run,
+                            approval_id,
+                            trace_id: None,
+                            parent_span_id: None,
+                            session_id: call_session_id,
+                        })
+                        .await;
+                    let _ = ev_tx
+                        .send(build_progress_notification(
+                            &token,
+                            100,
+                            100,
+                            &format!("completed {name}"),
+                        ))
+                        .await;
+                    let _ = ev_tx.send(build_tool_call_response(req_id, outcome)).await;
+                });
+
+                let sse_stream = stream::unfold(ev_rx, |mut rx| async move {
+                    rx.recv().await.map(|val| {
+                        let ev = Event::default().event("message").data(val.to_string());
+                        (Ok::<Event, Infallible>(ev), rx)
+                    })
+                });
+                return Sse::new(sse_stream).into_response();
+            }
+
+            if let (Some(token), Some(sess)) = (&progress_token, &session) {
+                let _ = sess.notify_tx.send(build_progress_notification(
+                    token,
+                    0,
+                    100,
+                    &format!("invoking {name}"),
+                ));
+            }
+
+            let outcome = state
+                .dispatcher
+                .invoke(DispatchRequest {
+                    request_id: request_key,
+                    tool_name: name.clone(),
+                    arguments,
+                    dry_run,
+                    approval_id,
+                    trace_id: None,
+                    parent_span_id: None,
+                    session_id: call_session_id,
+                })
+                .await;
+
+            if let (Some(token), Some(sess)) = (&progress_token, &session) {
+                let _ = sess.notify_tx.send(build_progress_notification(
+                    token,
+                    100,
+                    100,
+                    &format!("completed {name}"),
+                ));
+            }
+
+            (
+                StatusCode::OK,
+                Json(build_tool_call_response(req_id, outcome)),
+            )
+                .into_response()
+        }
+        other => match id {
+            Some(req_id) => (
+                StatusCode::OK,
+                Json(jsonrpc_error(
+                    req_id,
+                    ERR_METHOD_NOT_FOUND,
+                    &format!("Method not found: {other}"),
+                )),
+            )
+                .into_response(),
+            None => StatusCode::ACCEPTED.into_response(),
+        },
+    }
+}
+
+async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap) -> Response {
+    if let Some(resp) = check_origin(&headers, &state.config) {
+        return resp;
+    }
+
+    let Some(sid) = headers
+        .get(MCP_SESSION_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(jsonrpc_error(
+                Value::Null,
+                ERR_INVALID_REQUEST,
+                "missing required `Mcp-Session-Id` header for SSE stream",
+            )),
+        )
+            .into_response();
+    };
+
+    let session = state
+        .sessions
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(sid)
+        .cloned();
+    let Some(session) = session else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(jsonrpc_error(
+                Value::Null,
+                ERR_SESSION_INVALID,
+                &format!("SessionError: unknown or terminated session `{sid}`"),
+            )),
+        )
+            .into_response();
+    };
+
+    let rx = session.notify_tx.subscribe();
+    let sse_stream = stream::unfold(rx, |mut rx| async move {
+        loop {
+            match rx.recv().await {
+                Ok(val) => {
+                    let ev = Event::default().event("message").data(val.to_string());
+                    return Some((Ok::<Event, Infallible>(ev), rx));
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    });
+
+    Sse::new(sse_stream)
+        .keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+        .into_response()
+}
+
+async fn handle_delete_mcp(State(state): State<Arc<HttpState>>, headers: HeaderMap) -> Response {
+    if let Some(resp) = check_origin(&headers, &state.config) {
+        return resp;
+    }
+
+    let Some(sid) = headers
+        .get(MCP_SESSION_ID_HEADER)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(jsonrpc_error(
+                Value::Null,
+                ERR_INVALID_REQUEST,
+                "missing required `Mcp-Session-Id` header",
+            )),
+        )
+            .into_response();
+    };
+
+    let removed = state
+        .sessions
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(sid);
+    if removed.is_some() {
+        StatusCode::NO_CONTENT.into_response()
+    } else {
+        (
+            StatusCode::NOT_FOUND,
+            Json(jsonrpc_error(
+                Value::Null,
+                ERR_SESSION_INVALID,
+                &format!("SessionError: unknown or terminated session `{sid}`"),
+            )),
+        )
+            .into_response()
+    }
+}
