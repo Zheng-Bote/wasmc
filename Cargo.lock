@@ -3093,8 +3093,10 @@ dependencies = [
 name = "wasmcp-runtime"
 version = "0.2.0"
 dependencies = [
+ "axum",
  "hex",
  "jsonschema",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

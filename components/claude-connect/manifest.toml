@@ -1,0 +1,26 @@
+id = "claude-connect"
+version = "0.2.0"
+component = "wasmcp_claude_connect.wasm"
+
+[permissions.filesystem]
+read = []
+write = []
+
+[permissions.network]
+outbound = ["api.anthropic.com:443"]
+
+[permissions.state]
+enabled = false
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 30000
+max_memory_mb = 64
+max_fuel = 25_000_000
+max_output_bytes = 65536
+
+[config]
+required_keys = ["anthropic_api_key"]
+optional_keys = ["anthropic_base_url", "anthropic_version", "claude_default_model"]

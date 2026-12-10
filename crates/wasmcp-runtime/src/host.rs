@@ -9,9 +9,12 @@ use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
 
 use crate::bindings::wasmcp::tool::{
-    config as wit_config, logging as wit_logging, sqlite as wit_sqlite, types as wit_types,
+    config as wit_config, http as wit_http, logging as wit_logging, sqlite as wit_sqlite,
+    types as wit_types,
 };
+use crate::http::{HostHttpClient, HostHttpRequest};
 use crate::sqlite::{ScopedSqliteDb, execute_mutation, execute_query};
+use crate::wasi::OutboundAllowEntry;
 
 /// Reason an active invocation's epoch callback or limiter aborted execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +71,8 @@ pub struct HostState {
     pub(crate) limits: TrackingLimiter,
     scoped_config: HashMap<String, String>,
     sqlite_dbs: HashMap<String, ScopedSqliteDb>,
+    http_client: Arc<HostHttpClient>,
+    outbound_allowlist: Vec<OutboundAllowEntry>,
     redactor: Redactor,
     telemetry: Arc<dyn TelemetrySink>,
     trace_id: String,
@@ -96,6 +101,8 @@ pub struct HostStateConfig {
     pub max_memory_bytes: usize,
     pub scoped_config: HashMap<String, String>,
     pub sqlite_dbs: HashMap<String, ScopedSqliteDb>,
+    pub http_client: Arc<HostHttpClient>,
+    pub outbound_allowlist: Vec<OutboundAllowEntry>,
     pub redactor: Redactor,
     pub telemetry: Arc<dyn TelemetrySink>,
     pub trace_id: String,
@@ -124,6 +131,8 @@ impl HostState {
             limits,
             scoped_config: cfg.scoped_config,
             sqlite_dbs: cfg.sqlite_dbs,
+            http_client: cfg.http_client,
+            outbound_allowlist: cfg.outbound_allowlist,
             redactor: cfg.redactor,
             telemetry: cfg.telemetry,
             trace_id: cfg.trace_id,
@@ -219,5 +228,36 @@ impl wit_sqlite::Host for HostState {
             self.deadline,
             Arc::clone(&self.cancel_flag),
         )
+    }
+}
+
+impl wit_http::Host for HostState {
+    async fn send(&mut self, req: wit_http::HttpRequest) -> Result<wit_http::HttpResponse, String> {
+        let host_req = HostHttpRequest {
+            method: req.method,
+            url: req.url,
+            headers: req.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+            body: req.body,
+            timeout_ms: req.timeout_ms,
+        };
+        let resp = self
+            .http_client
+            .send(
+                host_req,
+                &self.outbound_allowlist,
+                self.deadline,
+                &self.cancel_flag,
+                &self.redactor,
+            )
+            .await?;
+        Ok(wit_http::HttpResponse {
+            status: resp.status,
+            headers: resp
+                .headers
+                .into_iter()
+                .map(|(name, value)| wit_http::HttpHeader { name, value })
+                .collect(),
+            body: resp.body,
+        })
     }
 }

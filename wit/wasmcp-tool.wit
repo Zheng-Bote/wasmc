@@ -63,6 +63,31 @@ interface sqlite {
     execute: func(db-alias: string, sql: string, params-json: string) -> result<u64, string>;
 }
 
+/// Optional host-provided HTTP client capability enforcing manifest egress allowlists,
+/// no-redirect SSRF protection, timeouts, response size limits, cancellation, and redaction.
+interface http {
+    record http-header {
+        name: string,
+        value: string,
+    }
+
+    record http-request {
+        method: string,
+        url: string,
+        headers: list<http-header>,
+        body: option<string>,
+        timeout-ms: option<u64>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<http-header>,
+        body: string,
+    }
+
+    send: func(req: http-request) -> result<http-response, string>;
+}
+
 interface tool {
     use types.{tool-info, invocation-context, tool-error};
 
@@ -87,5 +112,22 @@ world wasmcp-sqlite-tool {
     import config;
     import logging;
     import sqlite;
+    export tool;
+}
+
+/// Extended world for HTTP-backed connector components using host-enforced egress allowlists.
+world wasmcp-http-tool {
+    import config;
+    import logging;
+    import http;
+    export tool;
+}
+
+/// Host superset world linking all optional host capabilities once.
+world wasmcp-host-tool {
+    import config;
+    import logging;
+    import sqlite;
+    import http;
     export tool;
 }

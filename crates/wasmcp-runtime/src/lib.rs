@@ -2,6 +2,7 @@ pub mod bindings;
 pub mod engine;
 pub mod error;
 pub mod host;
+pub mod http;
 pub mod manifest;
 pub mod registry;
 pub mod sqlite;
@@ -12,6 +13,7 @@ pub use engine::{
     PoolingConfig, RuntimeEngine,
 };
 pub use error::RuntimeError;
+pub use http::{HostHttpClient, HostHttpRequest, HostHttpResponse, MAX_HTTP_RESPONSE_BYTES};
 pub use manifest::{
     AccessLevel, ComponentManifest, ConfigSpec, FilesystemPermissions, Limits, NetworkPermissions,
     Permissions, ProcessPermissions, SqliteDatabasePermission, SqliteMode, SqlitePermissions,
