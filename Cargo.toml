@@ -42,7 +42,10 @@ wasmcp-sdk-macros = { path = "crates/wasmcp-sdk/macros" }
 wasmtime = { version = "51.0.1", features = ["component-model", "async"] }
 wasmtime-wasi = "51.0.1"
 rusqlite = { version = "0.44.0", features = ["bundled", "hooks"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "sync", "macros", "io-util", "io-std"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "sync", "macros", "io-util", "io-std", "net"] }
+axum = { version = "0.8.9", default-features = false, features = ["json", "tokio", "http1"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+futures-util = "0.3.34"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 schemars = "1.2.3"

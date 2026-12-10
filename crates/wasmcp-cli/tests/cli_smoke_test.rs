@@ -411,3 +411,113 @@ fn test_cli_guardrail_flags_and_session_id() {
         "cli-serve-42"
     );
 }
+
+// v02-streamable-http-and-remote-mcp AC-8: CLI serve --transport http runs Streamable HTTP MCP 2025-11-25 server end-to-end
+#[test]
+fn test_cli_serve_streamable_http_transport() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf();
+    let manifest_path = root.join("components/memory/manifest.toml");
+
+    // Install memory.wasm into temporary registry.
+    let install_out = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("install memory");
+    assert!(install_out.status.success());
+
+    // Pick a free ephemeral local TCP port.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind free port")
+        .local_addr()
+        .expect("local addr")
+        .port();
+
+    let mut child = wasmcp_cmd(reg.path())
+        .args([
+            "serve",
+            "--transport",
+            "http",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn wasmcp serve --transport http");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+
+    rt.block_on(async {
+        let client = reqwest::Client::new();
+        let health_url = format!("http://127.0.0.1:{port}/healthz");
+        let mcp_url = format!("http://127.0.0.1:{port}/mcp");
+
+        // Poll /healthz until server is listening.
+        let mut ready = false;
+        for _ in 0..40 {
+            if let Ok(resp) = client.get(&health_url).send().await
+                && resp.status().is_success()
+            {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(ready, "HTTP server did not become ready on port {port}");
+
+        let init = client
+            .post(&mcp_url)
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "protocolVersion": "2025-11-25" }
+            }))
+            .send()
+            .await
+            .expect("POST initialize");
+        assert_eq!(init.status(), reqwest::StatusCode::OK);
+        let sid = init
+            .headers()
+            .get("mcp-session-id")
+            .expect("mcp-session-id header")
+            .to_str()
+            .expect("utf8 sid")
+            .to_owned();
+
+        let call = client
+            .post(&mcp_url)
+            .header("mcp-session-id", &sid)
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "get_session_id", "arguments": {} }
+            }))
+            .send()
+            .await
+            .expect("POST tools/call");
+        assert_eq!(call.status(), reqwest::StatusCode::OK);
+        let body: Value = call.json().await.expect("call json");
+        assert_eq!(body["result"]["isError"], false);
+        assert_eq!(body["result"]["structuredContent"]["session_id"], sid);
+    });
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

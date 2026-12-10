@@ -1,3 +1,5 @@
+pub mod remote_mcp;
+
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
@@ -8,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
+use tokio::sync::broadcast;
+use tokio::task::JoinSet;
 use wasmcp_policy::{
     AgentProfile, ApprovalStore, CircuitBreakerConfig, CircuitBreakerRegistry, CircuitState,
     DEFAULT_APPROVAL_TTL, PolicyError, RateLimitConfig, RateLimiterRegistry, ShadowRecord,
@@ -20,15 +24,35 @@ use wasmcp_runtime::{
 };
 use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink};
 
-/// Host-managed component configuration & secret file (`~/.wasmcp/config.toml`).
+pub use remote_mcp::{
+    DiscoveredRemoteTool, MCP_SESSION_ID_HEADER, REMOTE_MCP_PROTOCOL_VERSION, RemoteCallResult,
+    RemoteMcpClient, RemoteMcpServerConfig,
+};
+
+/// Host-managed component configuration, secrets, and remote MCP definitions (`~/.wasmcp/config.toml`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostConfigFile {
     #[serde(default)]
     pub components: BTreeMap<String, HashMap<String, String>>,
+    #[serde(default)]
+    pub remote_mcp: BTreeMap<String, RemoteMcpServerConfig>,
 }
 
 impl HostConfigFile {
-    /// Loads `<registry_root>/config.toml` if present, returning an empty map otherwise.
+    /// Parses and validates a `config.toml` document.
+    pub fn parse_toml(raw: &str) -> Result<Self, DispatcherError> {
+        let parsed: Self = toml::from_str(raw).map_err(|e| {
+            DispatcherError::Policy(PolicyError::Manifest(format!(
+                "invalid host config.toml: {e}"
+            )))
+        })?;
+        for (name, remote) in &parsed.remote_mcp {
+            remote.validate(name)?;
+        }
+        Ok(parsed)
+    }
+
+    /// Loads `<registry_root>/config.toml` if present, returning an empty config otherwise.
     pub fn load_optional(registry_root: &Path) -> Result<Self, DispatcherError> {
         let path = registry_root.join("config.toml");
         if !path.exists() {
@@ -40,11 +64,7 @@ impl HostConfigFile {
                 path.display()
             )))
         })?;
-        toml::from_str(&raw).map_err(|e| {
-            DispatcherError::Policy(PolicyError::Manifest(format!(
-                "invalid host config.toml: {e}"
-            )))
-        })
+        Self::parse_toml(&raw)
     }
 }
 
@@ -127,12 +147,31 @@ impl DispatcherError {
     }
 }
 
-/// Catalog entry binding a tool's authoritative metadata to its owning component and limits.
+/// Origin backend for a catalog tool entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolSource {
+    /// Local WASI Preview 2 WASM component executed in Wasmtime.
+    LocalWasm,
+    /// Remote Streamable HTTP MCP server proxied by the dispatcher.
+    RemoteMcp {
+        server_name: String,
+        remote_tool_name: String,
+    },
+}
+
+/// Catalog entry binding a tool's authoritative metadata to its owning component/server and limits.
 #[derive(Debug, Clone)]
 pub struct RegisteredTool {
     pub component_id: String,
     pub metadata: ToolMetadata,
     pub effective_limits: Limits,
+    pub source: ToolSource,
+}
+
+#[derive(Debug, Clone)]
+struct CatalogEntry {
+    registered: RegisteredTool,
+    remote_client: Option<Arc<RemoteMcpClient>>,
 }
 
 /// Operational guardrail settings applied by `Dispatcher`.
@@ -145,7 +184,7 @@ pub struct GuardrailConfig {
     /// Initial global read-only kill switch state (`false` by default).
     pub read_only_mode: bool,
     /// When `true`, `mutating` and `destructive` tool calls are recorded as no-ops without
-    /// invoking the underlying WASM component.
+    /// invoking the underlying WASM component or remote MCP server.
     pub shadow_mode: bool,
 }
 
@@ -208,7 +247,7 @@ pub struct DispatchOutput {
     pub fuel_consumed: u64,
 }
 
-/// Unified Tool Manager and execution pipeline orchestrating Policy → Runtime → Output Cap.
+/// Unified Tool Manager and execution pipeline orchestrating Policy → Runtime/Proxy → Output Cap.
 pub struct Dispatcher {
     registry: Registry,
     engine: Arc<RuntimeEngine>,
@@ -218,7 +257,7 @@ pub struct Dispatcher {
     host_config: HostConfigFile,
     approval_store: Arc<ApprovalStore>,
     telemetry: Arc<dyn TelemetrySink>,
-    full_catalog: BTreeMap<String, RegisteredTool>,
+    full_catalog: BTreeMap<String, CatalogEntry>,
     visible_tools: Vec<RegisteredTool>,
     in_flight: Mutex<HashMap<String, CancellationHandle>>,
     read_only_mode: AtomicBool,
@@ -226,6 +265,7 @@ pub struct Dispatcher {
     shadow_recorder: Arc<ShadowRecorder>,
     circuit_breakers: Option<CircuitBreakerRegistry>,
     rate_limiter: Option<RateLimiterRegistry>,
+    tools_changed_tx: broadcast::Sender<()>,
 }
 
 impl fmt::Debug for Dispatcher {
@@ -240,10 +280,80 @@ impl fmt::Debug for Dispatcher {
     }
 }
 
+struct DiscoveredRemoteBatch {
+    client: Arc<RemoteMcpClient>,
+    tools: Vec<DiscoveredRemoteTool>,
+}
+
 impl Dispatcher {
-    /// Builds a `Dispatcher` from the local `Registry`, checking namespace collisions and
-    /// validating the active `AgentProfile` and guardrail configs against the catalog.
+    /// Builds a synchronous local-only `Dispatcher` from the local `Registry`, checking
+    /// namespace collisions and validating the active `AgentProfile` and guardrail configs.
     pub fn new(cfg: DispatcherConfig) -> Result<Self, DispatcherError> {
+        Self::build_with_remotes(cfg, Vec::new())
+    }
+
+    /// Builds a unified `Dispatcher` discovering both local WASM components and configured
+    /// remote Streamable HTTP MCP servers (`host_config.remote_mcp`) with timeout resilience.
+    ///
+    /// Unreachable or slow remote servers emit a structured `WARN` telemetry event and are
+    /// skipped rather than aborting startup.
+    pub async fn new_async(cfg: DispatcherConfig) -> Result<Self, DispatcherError> {
+        let mut join_set: JoinSet<Result<DiscoveredRemoteBatch, (String, String)>> = JoinSet::new();
+
+        for (server_name, server_cfg) in &cfg.host_config.remote_mcp {
+            let name_clone = server_name.clone();
+            let cfg_clone = server_cfg.clone();
+            join_set.spawn(async move {
+                let client = match RemoteMcpClient::new(name_clone.clone(), cfg_clone) {
+                    Ok(c) => Arc::new(c),
+                    Err(e) => return Err((name_clone, e.to_string())),
+                };
+                match client.discover().await {
+                    Ok(tools) => Ok(DiscoveredRemoteBatch { client, tools }),
+                    Err(err_msg) => Err((name_clone, err_msg)),
+                }
+            });
+        }
+
+        let mut remote_batches = Vec::new();
+        while let Some(res) = join_set.join_next().await {
+            match res {
+                Ok(Ok(batch)) => remote_batches.push(batch),
+                Ok(Err((server_name, reason))) => {
+                    let mut ev = TelemetryEvent::new(
+                        LogLevel::Warn,
+                        EventType::ErrorOccurred,
+                        random_hex(16),
+                        random_hex(8),
+                        "remote_discovery_skipped",
+                    );
+                    ev.component = Some(format!("remote:{server_name}"));
+                    ev.message = Some(reason);
+                    cfg.telemetry.emit(&ev);
+                }
+                Err(join_err) => {
+                    let mut ev = TelemetryEvent::new(
+                        LogLevel::Warn,
+                        EventType::ErrorOccurred,
+                        random_hex(16),
+                        random_hex(8),
+                        "remote_discovery_skipped",
+                    );
+                    ev.message = Some(format!("remote discovery task error: {join_err}"));
+                    cfg.telemetry.emit(&ev);
+                }
+            }
+        }
+
+        // Sort deterministically by server name for reproducible catalog ordering.
+        remote_batches.sort_by(|a, b| a.client.name().cmp(b.client.name()));
+        Self::build_with_remotes(cfg, remote_batches)
+    }
+
+    fn build_with_remotes(
+        cfg: DispatcherConfig,
+        remote_batches: Vec<DiscoveredRemoteBatch>,
+    ) -> Result<Self, DispatcherError> {
         let circuit_breakers = match cfg.guardrails.circuit_breaker {
             Some(cb_cfg) => Some(CircuitBreakerRegistry::new(cb_cfg)?),
             None => None,
@@ -254,7 +364,7 @@ impl Dispatcher {
         };
 
         let installed = cfg.registry.list()?;
-        let mut full_catalog: BTreeMap<String, RegisteredTool> = BTreeMap::new();
+        let mut full_catalog: BTreeMap<String, CatalogEntry> = BTreeMap::new();
         let mut all_metadata: Vec<ToolMetadata> = Vec::new();
 
         for locked in installed {
@@ -271,7 +381,7 @@ impl Dispatcher {
                 if let Some(existing) = full_catalog.get(&tool.name) {
                     return Err(DispatcherError::Policy(PolicyError::Manifest(format!(
                         "tool namespace collision: `{}` is exported by both `{}` and `{}`",
-                        tool.name, existing.component_id, locked.id
+                        tool.name, existing.registered.component_id, locked.id
                     ))));
                 }
                 let base_limits = manifest.effective_limits(&tool.name);
@@ -284,10 +394,56 @@ impl Dispatcher {
                 all_metadata.push(tool.clone());
                 full_catalog.insert(
                     tool.name.clone(),
-                    RegisteredTool {
-                        component_id: locked.id.clone(),
-                        metadata: tool,
-                        effective_limits,
+                    CatalogEntry {
+                        registered: RegisteredTool {
+                            component_id: locked.id.clone(),
+                            metadata: tool,
+                            effective_limits,
+                            source: ToolSource::LocalWasm,
+                        },
+                        remote_client: None,
+                    },
+                );
+            }
+        }
+
+        for batch in remote_batches {
+            let server_name = batch.client.name().to_owned();
+            let comp_id = format!("remote:{server_name}");
+            let base_limits = Limits {
+                timeout_ms: batch.client.config().call_timeout_ms,
+                max_output_bytes: batch.client.config().max_output_bytes,
+                ..Limits::default()
+            };
+            let effective_limits = merge_limits(
+                &base_limits,
+                cfg.workspace_config
+                    .as_ref()
+                    .and_then(|wc| wc.limits.as_ref()),
+            );
+
+            for discovered in batch.tools {
+                let tool = discovered.metadata;
+                if let Some(existing) = full_catalog.get(&tool.name) {
+                    return Err(DispatcherError::Policy(PolicyError::Manifest(format!(
+                        "tool namespace collision: `{}` is exported by both `{}` and `{}`",
+                        tool.name, existing.registered.component_id, comp_id
+                    ))));
+                }
+                all_metadata.push(tool.clone());
+                full_catalog.insert(
+                    tool.name.clone(),
+                    CatalogEntry {
+                        registered: RegisteredTool {
+                            component_id: comp_id.clone(),
+                            metadata: tool,
+                            effective_limits: effective_limits.clone(),
+                            source: ToolSource::RemoteMcp {
+                                server_name: server_name.clone(),
+                                remote_tool_name: discovered.remote_tool_name,
+                            },
+                        },
+                        remote_client: Some(Arc::clone(&batch.client)),
                     },
                 );
             }
@@ -302,10 +458,12 @@ impl Dispatcher {
             .filter(|entry| {
                 cfg.profile
                     .as_ref()
-                    .is_none_or(|p| p.allows_tool(&entry.metadata))
+                    .is_none_or(|p| p.allows_tool(&entry.registered.metadata))
             })
-            .cloned()
+            .map(|entry| entry.registered.clone())
             .collect();
+
+        let (tools_changed_tx, _) = broadcast::channel(16);
 
         Ok(Self {
             registry: cfg.registry,
@@ -324,6 +482,7 @@ impl Dispatcher {
             shadow_recorder: Arc::new(ShadowRecorder::new()),
             circuit_breakers,
             rate_limiter,
+            tools_changed_tx,
         })
     }
 
@@ -341,6 +500,17 @@ impl Dispatcher {
         }
     }
 
+    /// Subscribes to catalog change notifications (used for MCP `notifications/tools/list_changed`).
+    #[must_use]
+    pub fn subscribe_tools_changed(&self) -> broadcast::Receiver<()> {
+        self.tools_changed_tx.subscribe()
+    }
+
+    /// Broadcasts a tool catalog change notification to all active MCP subscribers.
+    pub fn notify_tools_changed(&self) {
+        let _ = self.tools_changed_tx.send(());
+    }
+
     /// Returns the active Agent Profile name, if any.
     #[must_use]
     pub fn active_profile_name(&self) -> Option<&str> {
@@ -353,9 +523,13 @@ impl Dispatcher {
         &self.approval_store
     }
 
-    /// Enables or disables the global read-only degradation kill switch at runtime.
+    /// Enables or disables the global read-only degradation kill switch at runtime,
+    /// broadcasting `notifications/tools/list_changed` when the state changes.
     pub fn set_read_only_mode(&self, enabled: bool) {
-        self.read_only_mode.store(enabled, Ordering::SeqCst);
+        let prev = self.read_only_mode.swap(enabled, Ordering::SeqCst);
+        if prev != enabled {
+            self.notify_tools_changed();
+        }
     }
 
     /// Returns `true` when global read-only kill switch mode is active.
@@ -395,15 +569,16 @@ impl Dispatcher {
 
     /// Routes a tool invocation through kill switch, profile authorization, rate limiter,
     /// circuit breaker, JSON Schema validation, tool shadowing / HITL escalation,
-    /// sandboxed Wasmtime execution, and output-size truncation.
+    /// sandboxed Wasmtime or remote MCP execution, and output-size truncation.
     pub async fn invoke(&self, req: DispatchRequest) -> Result<DispatchOutput, DispatcherError> {
         let trace_id = req.trace_id.unwrap_or_else(|| random_hex(16));
         let span_id = random_hex(8);
         let profile_name = self.profile.as_ref().map(|p| p.name.as_str());
 
-        let Some(entry) = self.full_catalog.get(&req.tool_name) else {
+        let Some(catalog_entry) = self.full_catalog.get(&req.tool_name) else {
             return Err(DispatcherError::UnknownTool(req.tool_name));
         };
+        let entry = &catalog_entry.registered;
 
         // 1. Global Kill Switch (read-only graceful degradation).
         if self.is_read_only_mode() && entry.metadata.access_level != AccessLevel::ReadOnly {
@@ -638,47 +813,123 @@ impl Dispatcher {
             guard.insert(req_id.clone(), cancel.clone());
         }
 
-        // 9. Merge per-component host config (`config.toml` + `.wasmcp.toml`).
-        let mut merged_config = self
-            .host_config
-            .components
-            .get(&entry.component_id)
-            .cloned()
-            .unwrap_or_default();
-        if let Some(ws_comp) = self
-            .workspace_config
-            .as_ref()
-            .and_then(|wc| wc.components.get(&entry.component_id))
-        {
-            for (k, v) in &ws_comp.config {
-                merged_config.insert(k.clone(), v.clone());
-            }
-        }
+        // 9. Dispatch to either Local WASM Component or Remote Streamable HTTP MCP Proxy.
+        let exec_res: Result<(String, u64, u64), RuntimeError> =
+            match (&entry.source, &catalog_entry.remote_client) {
+                (
+                    ToolSource::RemoteMcp {
+                        remote_tool_name, ..
+                    },
+                    Some(client),
+                ) => {
+                    let redactor = client.redactor();
+                    let mut invoke_ev = TelemetryEvent::new(
+                        LogLevel::Info,
+                        EventType::ToolInvoke,
+                        &trace_id,
+                        &span_id,
+                        "started",
+                    );
+                    invoke_ev.parent_span_id = req.parent_span_id.clone();
+                    invoke_ev.correlation_id = req.request_id.clone();
+                    invoke_ev.session_id = req.session_id.clone();
+                    invoke_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                    invoke_ev.component = Some(entry.component_id.clone());
+                    invoke_ev.tool = Some(entry.metadata.name.clone());
+                    invoke_ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
+                    self.telemetry.emit_with_redactor(&invoke_ev, &redactor);
 
-        let input_json = serde_json::to_string(&req.arguments)
-            .map_err(|e| DispatcherError::Runtime(RuntimeError::Serialization(e.to_string())))?;
+                    let corr = req.request_id.as_deref().unwrap_or(&span_id);
+                    let res = client
+                        .call_tool(remote_tool_name, &req.arguments, corr, &cancel)
+                        .await;
+                    match &res {
+                        Ok(ok) => {
+                            let mut done_ev = TelemetryEvent::new(
+                                LogLevel::Info,
+                                EventType::ToolComplete,
+                                &trace_id,
+                                &span_id,
+                                "ok",
+                            );
+                            done_ev.parent_span_id = req.parent_span_id.clone();
+                            done_ev.correlation_id = req.request_id.clone();
+                            done_ev.session_id = req.session_id.clone();
+                            done_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                            done_ev.component = Some(entry.component_id.clone());
+                            done_ev.tool = Some(entry.metadata.name.clone());
+                            done_ev.access_level =
+                                Some(entry.metadata.access_level.as_str().to_owned());
+                            done_ev.duration_ms = Some(ok.duration_ms);
+                            self.telemetry.emit_with_redactor(&done_ev, &redactor);
+                        }
+                        Err(err) => {
+                            let mut err_ev = TelemetryEvent::new(
+                                LogLevel::Error,
+                                EventType::ErrorOccurred,
+                                &trace_id,
+                                &span_id,
+                                err.category(),
+                            );
+                            err_ev.parent_span_id = req.parent_span_id.clone();
+                            err_ev.correlation_id = req.request_id.clone();
+                            err_ev.session_id = req.session_id.clone();
+                            err_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                            err_ev.component = Some(entry.component_id.clone());
+                            err_ev.tool = Some(entry.metadata.name.clone());
+                            err_ev.access_level =
+                                Some(entry.metadata.access_level.as_str().to_owned());
+                            err_ev.message = Some(err.to_string());
+                            self.telemetry.emit_with_redactor(&err_ev, &redactor);
+                        }
+                    }
+                    res.map(|ok| (ok.output_json, ok.duration_ms, 0))
+                }
+                _ => {
+                    // Merge per-component host config (`config.toml` + `.wasmcp.toml`).
+                    let mut merged_config = self
+                        .host_config
+                        .components
+                        .get(&entry.component_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(ws_comp) = self
+                        .workspace_config
+                        .as_ref()
+                        .and_then(|wc| wc.components.get(&entry.component_id))
+                    {
+                        for (k, v) in &ws_comp.config {
+                            merged_config.insert(k.clone(), v.clone());
+                        }
+                    }
 
-        let exec_res = self
-            .engine
-            .call_tool(ExecutionRequest {
-                registry: &self.registry,
-                component_id: entry.component_id.clone(),
-                tool_name: entry.metadata.name.clone(),
-                input_json,
-                context: InvocationContext {
-                    trace_id: trace_id.clone(),
-                    span_id: span_id.clone(),
-                    parent_span_id: req.parent_span_id,
-                    correlation_id: req.request_id.clone(),
-                    session_id: req.session_id,
-                    agent_profile: profile_name.map(ToOwned::to_owned),
-                    dry_run: effective_dry_run,
-                },
-                workspace_dir: self.workspace_dir.clone(),
-                host_config: merged_config,
-                cancel,
-            })
-            .await;
+                    let input_json = serde_json::to_string(&req.arguments).map_err(|e| {
+                        DispatcherError::Runtime(RuntimeError::Serialization(e.to_string()))
+                    })?;
+
+                    self.engine
+                        .call_tool(ExecutionRequest {
+                            registry: &self.registry,
+                            component_id: entry.component_id.clone(),
+                            tool_name: entry.metadata.name.clone(),
+                            input_json,
+                            context: InvocationContext {
+                                trace_id: trace_id.clone(),
+                                span_id: span_id.clone(),
+                                parent_span_id: req.parent_span_id,
+                                correlation_id: req.request_id.clone(),
+                                session_id: req.session_id,
+                                agent_profile: profile_name.map(ToOwned::to_owned),
+                                dry_run: effective_dry_run,
+                            },
+                            workspace_dir: self.workspace_dir.clone(),
+                            host_config: merged_config,
+                            cancel,
+                        })
+                        .await
+                        .map(|ok| (ok.output_json, ok.duration_ms, ok.fuel_consumed))
+                }
+            };
 
         if let Some(req_id) = &req.request_id
             && let Ok(mut guard) = self.in_flight.lock()
@@ -702,11 +953,10 @@ impl Dispatcher {
             }
         }
 
-        let result = exec_res?;
+        let (output_json, duration_ms, fuel_consumed) = exec_res?;
 
         // 10. Enforce post-execution `max_output_bytes` truncation guardrail.
-        let truncated =
-            truncate_output(&result.output_json, entry.effective_limits.max_output_bytes);
+        let truncated = truncate_output(&output_json, entry.effective_limits.max_output_bytes);
         if truncated.truncated {
             let mut ev = TelemetryEvent::new(
                 LogLevel::Warn,
@@ -738,8 +988,8 @@ impl Dispatcher {
             structured_content,
             truncated: truncated.truncated,
             original_bytes: truncated.original_bytes,
-            duration_ms: result.duration_ms,
-            fuel_consumed: result.fuel_consumed,
+            duration_ms,
+            fuel_consumed,
         })
     }
 }

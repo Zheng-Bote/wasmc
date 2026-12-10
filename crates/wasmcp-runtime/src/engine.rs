@@ -59,7 +59,8 @@ impl CancellationHandle {
         Arc::clone(&self.cancelled)
     }
 
-    pub(crate) async fn cancelled(&self) {
+    /// Resolves when cancellation is signalled on this handle.
+    pub async fn cancelled(&self) {
         if self.is_cancelled() {
             return;
         }

@@ -1,24 +1,29 @@
+pub mod http;
+
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use wasmcp_dispatcher::{DispatchRequest, Dispatcher, DispatcherError};
 use wasmcp_runtime::AccessLevel;
 
+pub use http::{StreamableHttpConfig, StreamableHttpServer};
+
 /// Latest supported MCP protocol version advertised during negotiation.
 pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-11-25";
 
-const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
+pub(crate) const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
     &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const ERR_PARSE: i64 = -32700;
-const ERR_INVALID_REQUEST: i64 = -32600;
-const ERR_METHOD_NOT_FOUND: i64 = -32601;
-const ERR_INVALID_PARAMS: i64 = -32602;
+pub(crate) const ERR_PARSE: i64 = -32700;
+pub(crate) const ERR_INVALID_REQUEST: i64 = -32600;
+pub(crate) const ERR_METHOD_NOT_FOUND: i64 = -32601;
+pub(crate) const ERR_INVALID_PARAMS: i64 = -32602;
+pub(crate) const ERR_SESSION_INVALID: i64 = -32002;
 
 /// Async MCP JSON-RPC 2.0 STDIO server backed by `Dispatcher`.
 #[derive(Debug)]
@@ -82,6 +87,28 @@ impl McpServer {
                 }
                 if writer.flush().await.is_err() {
                     break;
+                }
+            }
+        });
+
+        // Forward catalog change notifications (`notifications/tools/list_changed`) over STDIO.
+        let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+        let mut tools_changed_rx = self.dispatcher.subscribe_tools_changed();
+        let tx_notify = tx.clone();
+        let notify_task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = &mut shutdown_rx => break,
+                    evt = tools_changed_rx.recv() => {
+                        match evt {
+                            Ok(()) => send_frame(&tx_notify, &build_tools_list_changed_notification()),
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                send_frame(&tx_notify, &build_tools_list_changed_notification());
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
                 }
             }
         });
@@ -157,24 +184,10 @@ impl McpServer {
                             .get("protocolVersion")
                             .and_then(Value::as_str)
                             .unwrap_or(DEFAULT_PROTOCOL_VERSION);
-                        let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
-                            requested
-                        } else {
-                            DEFAULT_PROTOCOL_VERSION
-                        };
-                        let result = json!({
-                            "protocolVersion": negotiated,
-                            "capabilities": {
-                                "tools": {
-                                    "listChanged": false
-                                }
-                            },
-                            "serverInfo": {
-                                "name": "wasmcp",
-                                "version": env!("CARGO_PKG_VERSION")
-                            }
-                        });
-                        send_frame(&tx, &jsonrpc_result(req_id, result));
+                        send_frame(
+                            &tx,
+                            &jsonrpc_result(req_id, build_initialize_result(requested)),
+                        );
                     }
                 }
                 "ping" => {
@@ -184,36 +197,10 @@ impl McpServer {
                 }
                 "tools/list" => {
                     if let Some(req_id) = id {
-                        let tools: Vec<Value> = self
-                            .dispatcher
-                            .list_tools()
-                            .iter()
-                            .map(|entry| {
-                                let meta = &entry.metadata;
-                                let input_schema: Value = serde_json::from_str(&meta.input_schema)
-                                    .unwrap_or_else(|_| json!({ "type": "object" }));
-                                let mut tool_obj = json!({
-                                    "name": meta.name,
-                                    "description": meta.description,
-                                    "inputSchema": input_schema,
-                                    "annotations": {
-                                        "readOnlyHint": meta.access_level == AccessLevel::ReadOnly,
-                                        "destructiveHint": meta.access_level == AccessLevel::Destructive,
-                                        "idempotentHint": meta.idempotent,
-                                        "openWorldHint": meta.open_world
-                                    }
-                                });
-                                if let Some(out_schema_raw) = &meta.output_schema
-                                    && let Ok(out_schema) =
-                                        serde_json::from_str::<Value>(out_schema_raw)
-                                    && let Some(map) = tool_obj.as_object_mut()
-                                {
-                                    map.insert("outputSchema".to_owned(), out_schema);
-                                }
-                                tool_obj
-                            })
-                            .collect();
-                        send_frame(&tx, &jsonrpc_result(req_id, json!({ "tools": tools })));
+                        send_frame(
+                            &tx,
+                            &jsonrpc_result(req_id, build_tools_list_result(&self.dispatcher)),
+                        );
                     }
                 }
                 "tools/call" => {
@@ -257,6 +244,7 @@ impl McpServer {
                         .filter(|s| !s.trim().is_empty())
                         .map(ToOwned::to_owned)
                         .unwrap_or_else(|| self.session_id.clone());
+                    let progress_token = extract_progress_token(&params);
                     let request_key = normalize_request_id(&req_id);
 
                     let dispatcher = Arc::clone(&self.dispatcher);
@@ -264,10 +252,22 @@ impl McpServer {
 
                     // Spawn concurrently so `notifications/cancelled` can be processed while tool runs.
                     in_flight_tasks.spawn(async move {
-                        let response = match dispatcher
+                        if let Some(token) = &progress_token {
+                            send_frame(
+                                &tx_clone,
+                                &build_progress_notification(
+                                    token,
+                                    0,
+                                    100,
+                                    &format!("invoking {name}"),
+                                ),
+                            );
+                        }
+
+                        let outcome = dispatcher
                             .invoke(DispatchRequest {
                                 request_id: request_key,
-                                tool_name: name,
+                                tool_name: name.clone(),
                                 arguments,
                                 dry_run,
                                 approval_id,
@@ -275,42 +275,21 @@ impl McpServer {
                                 parent_span_id: None,
                                 session_id: Some(call_session_id),
                             })
-                            .await
-                        {
-                            Ok(output) => {
-                                let mut result = json!({
-                                    "content": [{
-                                        "type": "text",
-                                        "text": output.text
-                                    }],
-                                    "isError": false
-                                });
-                                if let Some(structured) = output.structured_content
-                                    && let Some(map) = result.as_object_mut()
-                                {
-                                    map.insert("structuredContent".to_owned(), structured);
-                                }
-                                jsonrpc_result(req_id, result)
-                            }
-                            Err(DispatcherError::UnknownTool(unknown)) => jsonrpc_error(
-                                req_id,
-                                ERR_INVALID_PARAMS,
-                                &format!("Unknown tool: {unknown}"),
-                            ),
-                            Err(err) => {
-                                let payload = err.to_structured_json().to_string();
-                                jsonrpc_result(
-                                    req_id,
-                                    json!({
-                                        "content": [{
-                                            "type": "text",
-                                            "text": payload
-                                        }],
-                                        "isError": true
-                                    }),
-                                )
-                            }
-                        };
+                            .await;
+
+                        if let Some(token) = &progress_token {
+                            send_frame(
+                                &tx_clone,
+                                &build_progress_notification(
+                                    token,
+                                    100,
+                                    100,
+                                    &format!("completed {name}"),
+                                ),
+                            );
+                        }
+
+                        let response = build_tool_call_response(req_id, outcome);
                         send_frame(&tx_clone, &response);
                     });
                 }
@@ -331,13 +310,140 @@ impl McpServer {
 
         // Wait for all in-flight `tools/call` tasks before closing the output stream.
         while in_flight_tasks.join_next().await.is_some() {}
+        let _ = shutdown_tx.send(());
+        let _ = notify_task.await;
         drop(tx);
         let _ = writer_task.await;
         Ok(())
     }
 }
 
-fn normalize_request_id(id: &Value) -> Option<String> {
+pub(crate) fn build_initialize_result(requested: &str) -> Value {
+    let negotiated = if SUPPORTED_PROTOCOL_VERSIONS.contains(&requested) {
+        requested
+    } else {
+        DEFAULT_PROTOCOL_VERSION
+    };
+    json!({
+        "protocolVersion": negotiated,
+        "capabilities": {
+            "tools": {
+                "listChanged": true
+            }
+        },
+        "serverInfo": {
+            "name": "wasmcp",
+            "version": env!("CARGO_PKG_VERSION")
+        }
+    })
+}
+
+pub(crate) fn build_tools_list_result(dispatcher: &Dispatcher) -> Value {
+    let tools: Vec<Value> = dispatcher
+        .list_tools()
+        .iter()
+        .map(|entry| {
+            let meta = &entry.metadata;
+            let input_schema: Value = serde_json::from_str(&meta.input_schema)
+                .unwrap_or_else(|_| json!({ "type": "object" }));
+            let mut tool_obj = json!({
+                "name": meta.name,
+                "description": meta.description,
+                "inputSchema": input_schema,
+                "annotations": {
+                    "readOnlyHint": meta.access_level == AccessLevel::ReadOnly,
+                    "destructiveHint": meta.access_level == AccessLevel::Destructive,
+                    "idempotentHint": meta.idempotent,
+                    "openWorldHint": meta.open_world
+                }
+            });
+            if let Some(out_schema_raw) = &meta.output_schema
+                && let Ok(out_schema) = serde_json::from_str::<Value>(out_schema_raw)
+                && let Some(map) = tool_obj.as_object_mut()
+            {
+                map.insert("outputSchema".to_owned(), out_schema);
+            }
+            tool_obj
+        })
+        .collect();
+    json!({ "tools": tools })
+}
+
+pub(crate) fn build_tool_call_response(
+    req_id: Value,
+    outcome: Result<wasmcp_dispatcher::DispatchOutput, DispatcherError>,
+) -> Value {
+    match outcome {
+        Ok(output) => {
+            let mut result = json!({
+                "content": [{
+                    "type": "text",
+                    "text": output.text
+                }],
+                "isError": false
+            });
+            if let Some(structured) = output.structured_content
+                && let Some(map) = result.as_object_mut()
+            {
+                map.insert("structuredContent".to_owned(), structured);
+            }
+            jsonrpc_result(req_id, result)
+        }
+        Err(DispatcherError::UnknownTool(unknown)) => jsonrpc_error(
+            req_id,
+            ERR_INVALID_PARAMS,
+            &format!("Unknown tool: {unknown}"),
+        ),
+        Err(err) => {
+            let payload = err.to_structured_json().to_string();
+            jsonrpc_result(
+                req_id,
+                json!({
+                    "content": [{
+                        "type": "text",
+                        "text": payload
+                    }],
+                    "isError": true
+                }),
+            )
+        }
+    }
+}
+
+pub(crate) fn extract_progress_token(params: &Value) -> Option<Value> {
+    params
+        .get("_meta")
+        .and_then(|m| m.get("progressToken"))
+        .filter(|v| v.is_string() || v.is_number())
+        .cloned()
+}
+
+pub(crate) fn build_progress_notification(
+    token: &Value,
+    progress: u64,
+    total: u64,
+    message: &str,
+) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {
+            "progressToken": token,
+            "progress": progress,
+            "total": total,
+            "message": message
+        }
+    })
+}
+
+pub(crate) fn build_tools_list_changed_notification() -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/tools/list_changed"
+    })
+}
+
+pub(crate) fn normalize_request_id(id: &Value) -> Option<String> {
     match id {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -345,7 +451,7 @@ fn normalize_request_id(id: &Value) -> Option<String> {
     }
 }
 
-fn jsonrpc_result(id: Value, result: Value) -> Value {
+pub(crate) fn jsonrpc_result(id: Value, result: Value) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -353,7 +459,7 @@ fn jsonrpc_result(id: Value, result: Value) -> Value {
     })
 }
 
-fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
+pub(crate) fn jsonrpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -370,7 +476,7 @@ fn send_frame(tx: &mpsc::UnboundedSender<String>, value: &Value) {
     }
 }
 
-fn generate_session_id() -> String {
+pub(crate) fn generate_session_id() -> String {
     let mut buf = [0u8; 8];
     let _ = getrandom::fill(&mut buf);
     format!("sess-{}", hex::encode(buf))
