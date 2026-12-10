@@ -474,6 +474,11 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     .map_err(|e| format!("profile `{}` check failed: {e}", profile.name))?;
             }
             println!("profiles: ok ({} profiles verified)", profiles.len());
+            println!(
+                "bridges:  ok ({} remote_mcp, {} legacy_stdio configured)",
+                host_config.remote_mcp.len(),
+                host_config.legacy_stdio.len()
+            );
             Ok(())
         }
     }

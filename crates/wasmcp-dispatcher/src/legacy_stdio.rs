@@ -1,0 +1,701 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fmt;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::oneshot;
+use wasmcp_policy::PolicyError;
+use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata};
+use wasmcp_telemetry::{EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink};
+
+use crate::remote_mcp::REMOTE_MCP_PROTOCOL_VERSION;
+
+fn default_discovery_timeout_ms() -> u64 {
+    5_000
+}
+
+fn default_call_timeout_ms() -> u64 {
+    30_000
+}
+
+fn default_max_output_bytes() -> usize {
+    65_536
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// Host-authorized configuration for a Legacy STDIO MCP Wrapper Bridge (`[legacy_stdio.<name>]`).
+///
+/// Parsed strictly from host-managed `~/.wasmcp/config.toml` (never project-local `.wasmcp.toml`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyStdioServerConfig {
+    /// Executable path or binary name (spawned directly without shell interpolation).
+    pub command: String,
+    /// Explicit CLI arguments passed to `command`.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional working directory for the child process.
+    #[serde(default)]
+    pub working_dir: Option<PathBuf>,
+    /// Explicit non-secret environment variables injected into the child process.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Secret environment variables injected into the child process and registered with `Redactor`.
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+    /// Optional allowlist of parent environment variable names inherited by the child process.
+    #[serde(default)]
+    pub inherit_env: Vec<String>,
+    /// Optional namespace prefix prepended as `<prefix>_<tool>` to discovered legacy tools.
+    #[serde(default)]
+    pub tool_prefix: Option<String>,
+    /// Strict timeout for startup discovery (`initialize` + `tools/list`).
+    #[serde(default = "default_discovery_timeout_ms")]
+    pub discovery_timeout_ms: u64,
+    /// Wall-clock timeout for proxied `tools/call` invocations.
+    #[serde(default = "default_call_timeout_ms")]
+    pub call_timeout_ms: u64,
+    /// Maximum output bytes retained after tool execution.
+    #[serde(default = "default_max_output_bytes")]
+    pub max_output_bytes: usize,
+    /// Optional ceiling filtering out discovered legacy tools above this access level.
+    #[serde(default)]
+    pub max_access_level: Option<AccessLevel>,
+    /// Enables or disables this bridge without removing its config block.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+impl fmt::Debug for LegacyStdioServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_secrets: BTreeMap<&str, &str> = self
+            .secrets
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("LegacyStdioServerConfig")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("working_dir", &self.working_dir)
+            .field("env", &self.env)
+            .field("secrets", &redacted_secrets)
+            .field("inherit_env", &self.inherit_env)
+            .field("tool_prefix", &self.tool_prefix)
+            .field("discovery_timeout_ms", &self.discovery_timeout_ms)
+            .field("call_timeout_ms", &self.call_timeout_ms)
+            .field("max_output_bytes", &self.max_output_bytes)
+            .field("max_access_level", &self.max_access_level)
+            .field("enabled", &self.enabled)
+            .finish()
+    }
+}
+
+impl LegacyStdioServerConfig {
+    /// Validates legacy STDIO bridge configuration invariants.
+    pub fn validate(&self, server_name: &str) -> Result<(), PolicyError> {
+        if server_name.trim().is_empty() {
+            return Err(PolicyError::Manifest(
+                "legacy STDIO bridge name must not be empty".to_owned(),
+            ));
+        }
+        if self.command.trim().is_empty() {
+            return Err(PolicyError::Manifest(format!(
+                "legacy STDIO bridge `{server_name}` command must not be empty"
+            )));
+        }
+        if self.discovery_timeout_ms == 0 {
+            return Err(PolicyError::Manifest(format!(
+                "legacy STDIO bridge `{server_name}` discovery_timeout_ms must be greater than zero"
+            )));
+        }
+        if self.call_timeout_ms == 0 {
+            return Err(PolicyError::Manifest(format!(
+                "legacy STDIO bridge `{server_name}` call_timeout_ms must be greater than zero"
+            )));
+        }
+        if self.max_output_bytes == 0 {
+            return Err(PolicyError::Manifest(format!(
+                "legacy STDIO bridge `{server_name}` max_output_bytes must be greater than zero"
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Discovered legacy STDIO MCP tool mapped into `wasmcp`'s unified `ToolMetadata`.
+#[derive(Debug, Clone)]
+pub struct DiscoveredLegacyTool {
+    pub remote_tool_name: String,
+    pub metadata: ToolMetadata,
+}
+
+/// Result returned by a proxied legacy STDIO `tools/call`.
+#[derive(Debug, Clone)]
+pub struct LegacyCallResult {
+    pub output_json: String,
+    pub duration_ms: u64,
+}
+
+type PendingMap = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>;
+
+/// Managed async JSON-RPC 2.0 client wrapping a legacy STDIO MCP server subprocess.
+pub struct LegacyStdioClient {
+    name: String,
+    config: LegacyStdioServerConfig,
+    /// Kept alive for the lifetime of the client (`kill_on_drop(true)` prevents orphan children).
+    _child: tokio::sync::Mutex<Child>,
+    stdin: tokio::sync::Mutex<ChildStdin>,
+    pending: PendingMap,
+    next_id: AtomicU64,
+    exited: Arc<AtomicBool>,
+}
+
+impl fmt::Debug for LegacyStdioClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LegacyStdioClient")
+            .field("name", &self.name)
+            .field("config", &self.config)
+            .field("exited", &self.exited.load(Ordering::SeqCst))
+            .finish_non_exhaustive()
+    }
+}
+
+impl LegacyStdioClient {
+    /// Spawns the legacy STDIO MCP subprocess with scoped environment, attaches redacted `stderr`
+    /// telemetry draining and `stdout` JSON-RPC multiplexing, and runs `initialize` + `tools/list`
+    /// under `config.discovery_timeout_ms`.
+    pub async fn spawn_and_discover(
+        name: String,
+        config: LegacyStdioServerConfig,
+        telemetry: Arc<dyn TelemetrySink>,
+    ) -> Result<(Arc<Self>, Vec<DiscoveredLegacyTool>), String> {
+        config.validate(&name).map_err(|e| e.to_string())?;
+        let redactor = build_redactor(&config);
+
+        let mut cmd = Command::new(&config.command);
+        cmd.args(&config.args)
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        // Preserve PATH so standard interpreters (python3, node, etc.) resolve cleanly.
+        if let Ok(path_val) = std::env::var("PATH") {
+            cmd.env("PATH", path_val);
+        }
+        for var_name in &config.inherit_env {
+            if let Ok(val) = std::env::var(var_name) {
+                cmd.env(var_name, val);
+            }
+        }
+        for (k, v) in &config.env {
+            cmd.env(k, v);
+        }
+        for (k, v) in &config.secrets {
+            cmd.env(k, v);
+        }
+        if let Some(dir) = &config.working_dir {
+            cmd.current_dir(dir);
+        }
+
+        let mut child = cmd.spawn().map_err(|e| {
+            redactor.redact_str(&format!(
+                "failed to spawn legacy STDIO bridge `{name}` (`{}`): {e}",
+                config.command
+            ))
+        })?;
+
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| format!("legacy STDIO bridge `{name}` missing piped stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("legacy STDIO bridge `{name}` missing piped stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| format!("legacy STDIO bridge `{name}` missing piped stderr"))?;
+
+        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let exited = Arc::new(AtomicBool::new(false));
+
+        // Background stderr drain -> structured redacted `guest.log` telemetry.
+        {
+            let bridge_comp = format!("legacy:{name}");
+            let telemetry_stderr = Arc::clone(&telemetry);
+            let redactor_stderr = redactor.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let mut ev = TelemetryEvent::new(
+                        LogLevel::Warn,
+                        EventType::GuestLog,
+                        "legacy-stderr",
+                        "stderr",
+                        "legacy_stdio_stderr",
+                    );
+                    ev.component = Some(bridge_comp.clone());
+                    ev.message = Some(trimmed.to_owned());
+                    telemetry_stderr.emit_with_redactor(&ev, &redactor_stderr);
+                }
+            });
+        }
+
+        // Background stdout JSON-RPC 2.0 response multiplexer.
+        {
+            let bridge_comp = format!("legacy:{name}");
+            let pending_out = Arc::clone(&pending);
+            let exited_out = Arc::clone(&exited);
+            let telemetry_out = Arc::clone(&telemetry);
+            let redactor_out = redactor.clone();
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let parsed: Value = match serde_json::from_str(trimmed) {
+                        Ok(v) => v,
+                        Err(_) => {
+                            let mut ev = TelemetryEvent::new(
+                                LogLevel::Warn,
+                                EventType::GuestLog,
+                                "legacy-stdout",
+                                "stdout",
+                                "legacy_stdio_non_json",
+                            );
+                            ev.component = Some(bridge_comp.clone());
+                            ev.message = Some(trimmed.to_owned());
+                            telemetry_out.emit_with_redactor(&ev, &redactor_out);
+                            continue;
+                        }
+                    };
+
+                    if let Some(id_key) = parsed.get("id").and_then(normalize_json_id)
+                        && let Some(tx) = pending_out
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .remove(&id_key)
+                    {
+                        let _ = tx.send(Ok(parsed));
+                    }
+                }
+
+                exited_out.store(true, Ordering::SeqCst);
+                let drained: Vec<_> = pending_out
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .drain()
+                    .collect();
+                for (_, tx) in drained {
+                    let _ = tx.send(Err("legacy STDIO process exited unexpectedly".to_owned()));
+                }
+            });
+        }
+
+        let client = Arc::new(Self {
+            name: name.clone(),
+            config,
+            _child: tokio::sync::Mutex::new(child),
+            stdin: tokio::sync::Mutex::new(stdin),
+            pending,
+            next_id: AtomicU64::new(1),
+            exited,
+        });
+
+        let discovery_timeout = Duration::from_millis(client.config.discovery_timeout_ms);
+        let discover_res = tokio::time::timeout(discovery_timeout, client.run_discovery()).await;
+
+        match discover_res {
+            Ok(Ok(tools)) => Ok((client, tools)),
+            Ok(Err(err_msg)) => Err(redactor.redact_str(&err_msg)),
+            Err(_) => Err(format!(
+                "legacy STDIO bridge `{name}` discovery timed out after {}ms",
+                client.config.discovery_timeout_ms
+            )),
+        }
+    }
+
+    /// Returns the configured logical bridge name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the validated bridge configuration.
+    #[must_use]
+    pub fn config(&self) -> &LegacyStdioServerConfig {
+        &self.config
+    }
+
+    /// Builds a `Redactor` containing all configured bridge secrets.
+    #[must_use]
+    pub fn redactor(&self) -> Redactor {
+        build_redactor(&self.config)
+    }
+
+    /// Returns `true` if the child subprocess has terminated.
+    #[must_use]
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::SeqCst)
+    }
+
+    async fn run_discovery(&self) -> Result<Vec<DiscoveredLegacyTool>, String> {
+        // 1. initialize
+        let init_resp = self
+            .send_request(
+                "initialize",
+                json!({
+                    "protocolVersion": REMOTE_MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": {
+                        "name": "wasmcp-legacy-bridge",
+                        "version": env!("CARGO_PKG_VERSION")
+                    }
+                }),
+            )
+            .await?;
+        if let Some(err) = init_resp.get("error") {
+            return Err(format!("legacy initialize error: {err}"));
+        }
+
+        // 2. notifications/initialized
+        self.send_notification("notifications/initialized", None)
+            .await?;
+
+        // 3. tools/list
+        let list_resp = self.send_request("tools/list", json!({})).await?;
+        if let Some(err) = list_resp.get("error") {
+            return Err(format!("legacy tools/list error: {err}"));
+        }
+
+        let tools_arr = list_resp
+            .get("result")
+            .and_then(|r| r.get("tools"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| "legacy tools/list missing `result.tools` array".to_owned())?;
+
+        let mut discovered = Vec::with_capacity(tools_arr.len());
+        for item in tools_arr {
+            let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let input_schema = item
+                .get("inputSchema")
+                .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_owned()))
+                .unwrap_or_else(|| r#"{"type":"object"}"#.to_owned());
+            let output_schema = item
+                .get("outputSchema")
+                .and_then(|v| serde_json::to_string(v).ok());
+
+            let annotations = item.get("annotations");
+            let destructive = annotations
+                .and_then(|a| a.get("destructiveHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let read_only = annotations
+                .and_then(|a| a.get("readOnlyHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let idempotent = annotations
+                .and_then(|a| a.get("idempotentHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let open_world = annotations
+                .and_then(|a| a.get("openWorldHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+
+            // Conservative default: absent annotations treat legacy tools as mutating.
+            let access_level = if destructive {
+                AccessLevel::Destructive
+            } else if read_only {
+                AccessLevel::ReadOnly
+            } else {
+                AccessLevel::Mutating
+            };
+
+            if let Some(cap) = self.config.max_access_level
+                && access_level > cap
+            {
+                continue;
+            }
+
+            let catalog_name = match &self.config.tool_prefix {
+                Some(prefix) if !prefix.trim().is_empty() => {
+                    format!("{}_{}", prefix.trim(), remote_name)
+                }
+                _ => remote_name.to_owned(),
+            };
+
+            discovered.push(DiscoveredLegacyTool {
+                remote_tool_name: remote_name.to_owned(),
+                metadata: ToolMetadata {
+                    name: catalog_name,
+                    description,
+                    input_schema,
+                    output_schema,
+                    access_level,
+                    idempotent,
+                    open_world,
+                    supports_dry_run: false,
+                    requires_approval: access_level == AccessLevel::Destructive,
+                },
+            });
+        }
+
+        Ok(discovered)
+    }
+
+    /// Invokes a tool on the wrapped legacy STDIO MCP server with wall-clock timeout and
+    /// cooperative `notifications/cancelled` propagation.
+    pub async fn call_tool(
+        &self,
+        remote_tool_name: &str,
+        arguments: &Value,
+        cancel: &CancellationHandle,
+    ) -> Result<LegacyCallResult, RuntimeError> {
+        let start = Instant::now();
+        let redactor = self.redactor();
+
+        if cancel.is_cancelled() {
+            return Err(RuntimeError::Cancelled(
+                "cancelled before legacy STDIO invocation".to_owned(),
+            ));
+        }
+        if self.has_exited() {
+            return Err(RuntimeError::Invocation {
+                code: "LEGACY_PROCESS_EXITED".to_owned(),
+                message: format!("legacy STDIO bridge `{}` is no longer running", self.name),
+                retryable: true,
+            });
+        }
+
+        let req_id_num = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let req_id_key = req_id_num.to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(req_id_key.clone(), tx);
+
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": req_id_num,
+            "method": "tools/call",
+            "params": {
+                "name": remote_tool_name,
+                "arguments": arguments
+            }
+        });
+        if let Err(err) = self.write_json_line(&payload).await {
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&req_id_key);
+            return Err(RuntimeError::Invocation {
+                code: "LEGACY_PROCESS_EXITED".to_owned(),
+                message: redactor.redact_str(&err),
+                retryable: true,
+            });
+        }
+
+        let timeout = Duration::from_millis(self.config.call_timeout_ms);
+        let response = tokio::select! {
+            biased;
+            () = cancel.cancelled() => {
+                self.pending
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&req_id_key);
+                let _ = self
+                    .send_notification(
+                        "notifications/cancelled",
+                        Some(json!({ "requestId": req_id_num })),
+                    )
+                    .await;
+                return Err(RuntimeError::Cancelled(
+                    "legacy STDIO invocation cancelled by client".to_owned(),
+                ));
+            }
+            timed = tokio::time::timeout(timeout, rx) => {
+                match timed {
+                    Ok(Ok(Ok(val))) => val,
+                    Ok(Ok(Err(msg))) => {
+                        return Err(RuntimeError::Invocation {
+                            code: "LEGACY_PROCESS_EXITED".to_owned(),
+                            message: redactor.redact_str(&msg),
+                            retryable: true,
+                        });
+                    }
+                    Ok(Err(_)) => {
+                        return Err(RuntimeError::Invocation {
+                            code: "LEGACY_PROCESS_EXITED".to_owned(),
+                            message: format!("legacy STDIO bridge `{}` closed response channel", self.name),
+                            retryable: true,
+                        });
+                    }
+                    Err(_) => {
+                        self.pending
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .remove(&req_id_key);
+                        let _ = self
+                            .send_notification(
+                                "notifications/cancelled",
+                                Some(json!({ "requestId": req_id_num })),
+                            )
+                            .await;
+                        return Err(RuntimeError::Timeout {
+                            timeout_ms: self.config.call_timeout_ms,
+                        });
+                    }
+                }
+            }
+        };
+
+        if let Some(err_obj) = response.get("error") {
+            let msg = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("legacy JSON-RPC error");
+            return Err(RuntimeError::Invocation {
+                code: "LEGACY_JSONRPC_ERROR".to_owned(),
+                message: redactor.redact_str(msg),
+                retryable: false,
+            });
+        }
+
+        let Some(result) = response.get("result") else {
+            return Err(RuntimeError::Invocation {
+                code: "LEGACY_PROTOCOL_ERROR".to_owned(),
+                message: "legacy STDIO response missing `result` object".to_owned(),
+                retryable: true,
+            });
+        };
+
+        let is_error = result
+            .get("isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let text = extract_mcp_result_text(result);
+        let redacted_text = redactor.redact_str(&text);
+
+        if is_error {
+            return Err(RuntimeError::Invocation {
+                code: "LEGACY_TOOL_ERROR".to_owned(),
+                message: redacted_text,
+                retryable: false,
+            });
+        }
+
+        Ok(LegacyCallResult {
+            output_json: redacted_text,
+            duration_ms: start.elapsed().as_millis() as u64,
+        })
+    }
+
+    async fn send_request(&self, method: &str, params: Value) -> Result<Value, String> {
+        let req_id_num = self.next_id.fetch_add(1, Ordering::SeqCst);
+        let req_id_key = req_id_num.to_string();
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(req_id_key.clone(), tx);
+
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": req_id_num,
+            "method": method,
+            "params": params
+        });
+        if let Err(err) = self.write_json_line(&payload).await {
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&req_id_key);
+            return Err(err);
+        }
+
+        rx.await
+            .map_err(|_| "legacy STDIO response channel dropped".to_owned())?
+    }
+
+    async fn send_notification(&self, method: &str, params: Option<Value>) -> Result<(), String> {
+        let payload = match params {
+            Some(p) => json!({ "jsonrpc": "2.0", "method": method, "params": p }),
+            None => json!({ "jsonrpc": "2.0", "method": method }),
+        };
+        self.write_json_line(&payload).await
+    }
+
+    async fn write_json_line(&self, value: &Value) -> Result<(), String> {
+        let mut line =
+            serde_json::to_string(value).map_err(|e| format!("JSON serialization error: {e}"))?;
+        line.push('\n');
+        let mut stdin = self.stdin.lock().await;
+        stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| format!("failed writing to legacy STDIO stdin: {e}"))?;
+        stdin
+            .flush()
+            .await
+            .map_err(|e| format!("failed flushing legacy STDIO stdin: {e}"))
+    }
+}
+
+fn build_redactor(config: &LegacyStdioServerConfig) -> Redactor {
+    let mut redactor = Redactor::new();
+    for secret in config.secrets.values() {
+        redactor.register_secret(secret.clone());
+    }
+    redactor
+}
+
+fn normalize_json_id(id: &Value) -> Option<String> {
+    match id {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn extract_mcp_result_text(result: &Value) -> String {
+    if let Some(content) = result.get("content").and_then(Value::as_array) {
+        let texts: Vec<&str> = content
+            .iter()
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect();
+        if !texts.is_empty() {
+            return texts.join("\n");
+        }
+    }
+    if let Some(structured) = result.get("structuredContent") {
+        return serde_json::to_string(structured).unwrap_or_else(|_| "{}".to_owned());
+    }
+    serde_json::to_string(result).unwrap_or_else(|_| "{}".to_owned())
+}

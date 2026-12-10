@@ -1,3 +1,4 @@
+pub mod legacy_stdio;
 pub mod remote_mcp;
 
 use std::collections::{BTreeMap, HashMap};
@@ -24,18 +25,23 @@ use wasmcp_runtime::{
 };
 use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink};
 
+pub use legacy_stdio::{
+    DiscoveredLegacyTool, LegacyCallResult, LegacyStdioClient, LegacyStdioServerConfig,
+};
 pub use remote_mcp::{
     DiscoveredRemoteTool, MCP_SESSION_ID_HEADER, REMOTE_MCP_PROTOCOL_VERSION, RemoteCallResult,
     RemoteMcpClient, RemoteMcpServerConfig,
 };
 
-/// Host-managed component configuration, secrets, and remote MCP definitions (`~/.wasmcp/config.toml`).
+/// Host-managed component configuration, secrets, remote MCP, and legacy STDIO bridges (`~/.wasmcp/config.toml`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostConfigFile {
     #[serde(default)]
     pub components: BTreeMap<String, HashMap<String, String>>,
     #[serde(default)]
     pub remote_mcp: BTreeMap<String, RemoteMcpServerConfig>,
+    #[serde(default)]
+    pub legacy_stdio: BTreeMap<String, LegacyStdioServerConfig>,
 }
 
 impl HostConfigFile {
@@ -48,6 +54,9 @@ impl HostConfigFile {
         })?;
         for (name, remote) in &parsed.remote_mcp {
             remote.validate(name)?;
+        }
+        for (name, legacy) in &parsed.legacy_stdio {
+            legacy.validate(name)?;
         }
         Ok(parsed)
     }
@@ -157,6 +166,11 @@ pub enum ToolSource {
         server_name: String,
         remote_tool_name: String,
     },
+    /// Host-authorized Legacy STDIO MCP subprocess wrapped behind `wasmcp` guardrails.
+    LegacyStdio {
+        server_name: String,
+        remote_tool_name: String,
+    },
 }
 
 /// Catalog entry binding a tool's authoritative metadata to its owning component/server and limits.
@@ -169,9 +183,16 @@ pub struct RegisteredTool {
 }
 
 #[derive(Debug, Clone)]
+enum ToolBackend {
+    LocalWasm,
+    RemoteMcp(Arc<RemoteMcpClient>),
+    LegacyStdio(Arc<LegacyStdioClient>),
+}
+
+#[derive(Debug, Clone)]
 struct CatalogEntry {
     registered: RegisteredTool,
-    remote_client: Option<Arc<RemoteMcpClient>>,
+    backend: ToolBackend,
 }
 
 /// Operational guardrail settings applied by `Dispatcher`.
@@ -285,25 +306,32 @@ struct DiscoveredRemoteBatch {
     tools: Vec<DiscoveredRemoteTool>,
 }
 
+struct DiscoveredLegacyBatch {
+    client: Arc<LegacyStdioClient>,
+    tools: Vec<DiscoveredLegacyTool>,
+}
+
 impl Dispatcher {
     /// Builds a synchronous local-only `Dispatcher` from the local `Registry`, checking
     /// namespace collisions and validating the active `AgentProfile` and guardrail configs.
     pub fn new(cfg: DispatcherConfig) -> Result<Self, DispatcherError> {
-        Self::build_with_remotes(cfg, Vec::new())
+        Self::build_with_external(cfg, Vec::new(), Vec::new())
     }
 
-    /// Builds a unified `Dispatcher` discovering both local WASM components and configured
-    /// remote Streamable HTTP MCP servers (`host_config.remote_mcp`) with timeout resilience.
+    /// Builds a unified `Dispatcher` discovering local WASM components, configured remote
+    /// Streamable HTTP MCP servers (`host_config.remote_mcp`), and host-authorized Legacy STDIO
+    /// MCP bridges (`host_config.legacy_stdio`) with timeout resilience.
     ///
-    /// Unreachable or slow remote servers emit a structured `WARN` telemetry event and are
-    /// skipped rather than aborting startup.
+    /// Unreachable, crashing, or timed-out external servers emit a structured `WARN` telemetry
+    /// event and are skipped rather than aborting startup.
     pub async fn new_async(cfg: DispatcherConfig) -> Result<Self, DispatcherError> {
-        let mut join_set: JoinSet<Result<DiscoveredRemoteBatch, (String, String)>> = JoinSet::new();
+        let mut remote_set: JoinSet<Result<DiscoveredRemoteBatch, (String, String)>> =
+            JoinSet::new();
 
         for (server_name, server_cfg) in &cfg.host_config.remote_mcp {
             let name_clone = server_name.clone();
             let cfg_clone = server_cfg.clone();
-            join_set.spawn(async move {
+            remote_set.spawn(async move {
                 let client = match RemoteMcpClient::new(name_clone.clone(), cfg_clone) {
                     Ok(c) => Arc::new(c),
                     Err(e) => return Err((name_clone, e.to_string())),
@@ -315,8 +343,32 @@ impl Dispatcher {
             });
         }
 
+        let mut legacy_set: JoinSet<Result<DiscoveredLegacyBatch, (String, String)>> =
+            JoinSet::new();
+
+        for (bridge_name, bridge_cfg) in &cfg.host_config.legacy_stdio {
+            if !bridge_cfg.enabled {
+                continue;
+            }
+            let name_clone = bridge_name.clone();
+            let cfg_clone = bridge_cfg.clone();
+            let telemetry_clone = Arc::clone(&cfg.telemetry);
+            legacy_set.spawn(async move {
+                match LegacyStdioClient::spawn_and_discover(
+                    name_clone.clone(),
+                    cfg_clone,
+                    telemetry_clone,
+                )
+                .await
+                {
+                    Ok((client, tools)) => Ok(DiscoveredLegacyBatch { client, tools }),
+                    Err(err_msg) => Err((name_clone, err_msg)),
+                }
+            });
+        }
+
         let mut remote_batches = Vec::new();
-        while let Some(res) = join_set.join_next().await {
+        while let Some(res) = remote_set.join_next().await {
             match res {
                 Ok(Ok(batch)) => remote_batches.push(batch),
                 Ok(Err((server_name, reason))) => {
@@ -345,14 +397,46 @@ impl Dispatcher {
             }
         }
 
+        let mut legacy_batches = Vec::new();
+        while let Some(res) = legacy_set.join_next().await {
+            match res {
+                Ok(Ok(batch)) => legacy_batches.push(batch),
+                Ok(Err((bridge_name, reason))) => {
+                    let mut ev = TelemetryEvent::new(
+                        LogLevel::Warn,
+                        EventType::ErrorOccurred,
+                        random_hex(16),
+                        random_hex(8),
+                        "legacy_discovery_skipped",
+                    );
+                    ev.component = Some(format!("legacy:{bridge_name}"));
+                    ev.message = Some(reason);
+                    cfg.telemetry.emit(&ev);
+                }
+                Err(join_err) => {
+                    let mut ev = TelemetryEvent::new(
+                        LogLevel::Warn,
+                        EventType::ErrorOccurred,
+                        random_hex(16),
+                        random_hex(8),
+                        "legacy_discovery_skipped",
+                    );
+                    ev.message = Some(format!("legacy discovery task error: {join_err}"));
+                    cfg.telemetry.emit(&ev);
+                }
+            }
+        }
+
         // Sort deterministically by server name for reproducible catalog ordering.
         remote_batches.sort_by(|a, b| a.client.name().cmp(b.client.name()));
-        Self::build_with_remotes(cfg, remote_batches)
+        legacy_batches.sort_by(|a, b| a.client.name().cmp(b.client.name()));
+        Self::build_with_external(cfg, remote_batches, legacy_batches)
     }
 
-    fn build_with_remotes(
+    fn build_with_external(
         cfg: DispatcherConfig,
         remote_batches: Vec<DiscoveredRemoteBatch>,
+        legacy_batches: Vec<DiscoveredLegacyBatch>,
     ) -> Result<Self, DispatcherError> {
         let circuit_breakers = match cfg.guardrails.circuit_breaker {
             Some(cb_cfg) => Some(CircuitBreakerRegistry::new(cb_cfg)?),
@@ -401,7 +485,7 @@ impl Dispatcher {
                             effective_limits,
                             source: ToolSource::LocalWasm,
                         },
-                        remote_client: None,
+                        backend: ToolBackend::LocalWasm,
                     },
                 );
             }
@@ -443,7 +527,49 @@ impl Dispatcher {
                                 remote_tool_name: discovered.remote_tool_name,
                             },
                         },
-                        remote_client: Some(Arc::clone(&batch.client)),
+                        backend: ToolBackend::RemoteMcp(Arc::clone(&batch.client)),
+                    },
+                );
+            }
+        }
+
+        for batch in legacy_batches {
+            let server_name = batch.client.name().to_owned();
+            let comp_id = format!("legacy:{server_name}");
+            let base_limits = Limits {
+                timeout_ms: batch.client.config().call_timeout_ms,
+                max_output_bytes: batch.client.config().max_output_bytes,
+                ..Limits::default()
+            };
+            let effective_limits = merge_limits(
+                &base_limits,
+                cfg.workspace_config
+                    .as_ref()
+                    .and_then(|wc| wc.limits.as_ref()),
+            );
+
+            for discovered in batch.tools {
+                let tool = discovered.metadata;
+                if let Some(existing) = full_catalog.get(&tool.name) {
+                    return Err(DispatcherError::Policy(PolicyError::Manifest(format!(
+                        "tool namespace collision: `{}` is exported by both `{}` and `{}`",
+                        tool.name, existing.registered.component_id, comp_id
+                    ))));
+                }
+                all_metadata.push(tool.clone());
+                full_catalog.insert(
+                    tool.name.clone(),
+                    CatalogEntry {
+                        registered: RegisteredTool {
+                            component_id: comp_id.clone(),
+                            metadata: tool,
+                            effective_limits: effective_limits.clone(),
+                            source: ToolSource::LegacyStdio {
+                                server_name: server_name.clone(),
+                                remote_tool_name: discovered.remote_tool_name,
+                            },
+                        },
+                        backend: ToolBackend::LegacyStdio(Arc::clone(&batch.client)),
                     },
                 );
             }
@@ -813,14 +939,14 @@ impl Dispatcher {
             guard.insert(req_id.clone(), cancel.clone());
         }
 
-        // 9. Dispatch to either Local WASM Component or Remote Streamable HTTP MCP Proxy.
+        // 9. Dispatch to Local WASM Component, Remote Streamable HTTP MCP, or Legacy STDIO Bridge.
         let exec_res: Result<(String, u64, u64), RuntimeError> =
-            match (&entry.source, &catalog_entry.remote_client) {
+            match (&entry.source, &catalog_entry.backend) {
                 (
                     ToolSource::RemoteMcp {
                         remote_tool_name, ..
                     },
-                    Some(client),
+                    ToolBackend::RemoteMcp(client),
                 ) => {
                     let redactor = client.redactor();
                     let mut invoke_ev = TelemetryEvent::new(
@@ -842,6 +968,74 @@ impl Dispatcher {
                     let corr = req.request_id.as_deref().unwrap_or(&span_id);
                     let res = client
                         .call_tool(remote_tool_name, &req.arguments, corr, &cancel)
+                        .await;
+                    match &res {
+                        Ok(ok) => {
+                            let mut done_ev = TelemetryEvent::new(
+                                LogLevel::Info,
+                                EventType::ToolComplete,
+                                &trace_id,
+                                &span_id,
+                                "ok",
+                            );
+                            done_ev.parent_span_id = req.parent_span_id.clone();
+                            done_ev.correlation_id = req.request_id.clone();
+                            done_ev.session_id = req.session_id.clone();
+                            done_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                            done_ev.component = Some(entry.component_id.clone());
+                            done_ev.tool = Some(entry.metadata.name.clone());
+                            done_ev.access_level =
+                                Some(entry.metadata.access_level.as_str().to_owned());
+                            done_ev.duration_ms = Some(ok.duration_ms);
+                            self.telemetry.emit_with_redactor(&done_ev, &redactor);
+                        }
+                        Err(err) => {
+                            let mut err_ev = TelemetryEvent::new(
+                                LogLevel::Error,
+                                EventType::ErrorOccurred,
+                                &trace_id,
+                                &span_id,
+                                err.category(),
+                            );
+                            err_ev.parent_span_id = req.parent_span_id.clone();
+                            err_ev.correlation_id = req.request_id.clone();
+                            err_ev.session_id = req.session_id.clone();
+                            err_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                            err_ev.component = Some(entry.component_id.clone());
+                            err_ev.tool = Some(entry.metadata.name.clone());
+                            err_ev.access_level =
+                                Some(entry.metadata.access_level.as_str().to_owned());
+                            err_ev.message = Some(err.to_string());
+                            self.telemetry.emit_with_redactor(&err_ev, &redactor);
+                        }
+                    }
+                    res.map(|ok| (ok.output_json, ok.duration_ms, 0))
+                }
+                (
+                    ToolSource::LegacyStdio {
+                        remote_tool_name, ..
+                    },
+                    ToolBackend::LegacyStdio(client),
+                ) => {
+                    let redactor = client.redactor();
+                    let mut invoke_ev = TelemetryEvent::new(
+                        LogLevel::Info,
+                        EventType::ToolInvoke,
+                        &trace_id,
+                        &span_id,
+                        "started",
+                    );
+                    invoke_ev.parent_span_id = req.parent_span_id.clone();
+                    invoke_ev.correlation_id = req.request_id.clone();
+                    invoke_ev.session_id = req.session_id.clone();
+                    invoke_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                    invoke_ev.component = Some(entry.component_id.clone());
+                    invoke_ev.tool = Some(entry.metadata.name.clone());
+                    invoke_ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
+                    self.telemetry.emit_with_redactor(&invoke_ev, &redactor);
+
+                    let res = client
+                        .call_tool(remote_tool_name, &req.arguments, &cancel)
                         .await;
                     match &res {
                         Ok(ok) => {

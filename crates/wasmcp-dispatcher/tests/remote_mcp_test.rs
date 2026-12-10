@@ -306,6 +306,7 @@ fn test_remote_mcp_discovery_timeout_resilience() {
             host_config: HostConfigFile {
                 components: BTreeMap::new(),
                 remote_mcp,
+                legacy_stdio: BTreeMap::new(),
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig::default(),
@@ -383,6 +384,7 @@ fn test_remote_mcp_unified_guardrails_and_redaction() {
             host_config: HostConfigFile {
                 components: BTreeMap::new(),
                 remote_mcp,
+                legacy_stdio: BTreeMap::new(),
             },
             approval_store: Arc::clone(&approvals),
             guardrails: GuardrailConfig::default(),
@@ -508,6 +510,7 @@ fn test_remote_mcp_unified_guardrails_and_redaction() {
             host_config: HostConfigFile {
                 components: BTreeMap::new(),
                 remote_mcp: cb_remote,
+                legacy_stdio: BTreeMap::new(),
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig {
