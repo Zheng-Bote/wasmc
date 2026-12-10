@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "entries": {
+    "docs/adr/0001-tech-stack-and-workspace-layout.md": "3d8bc8f5a1a366120776583856914cc279741cde9758c79ddfc0fd86a8530e7e",
+    "docs/adr/0002-sandbox-and-capability-isolation.md": "2886273155ecd7718de147dca7b527fc03804841b9cd88d18f91954e67692213"
+  }
+}

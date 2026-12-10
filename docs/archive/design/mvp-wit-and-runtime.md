@@ -1,11 +1,12 @@
 ---
 feature: mvp-wit-and-runtime
-status: draft
+status: archived
 archive-after:
 touches:
   - wit/**
   - crates/wasmcp-telemetry/**
   - crates/wasmcp-runtime/**
+release: v0.1.0
 ---
 
 # Tech Spec — MVP WIT Contract, Telemetry, Registry & Wasmtime Sandbox Runtime (`mvp-wit-and-runtime`)

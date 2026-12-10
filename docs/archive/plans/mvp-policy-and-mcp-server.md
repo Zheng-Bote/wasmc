@@ -1,7 +1,8 @@
 ---
 feature: mvp-policy-and-mcp-server
-status: draft
+status: archived
 archive-after:
+release: v0.1.0
 ---
 
 # Plan — MVP Policy, Guardrails, Dispatcher, MCP STDIO Server & CLI (`mvp-policy-and-mcp-server`)

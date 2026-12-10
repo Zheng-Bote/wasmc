@@ -1,7 +1,8 @@
 ---
 feature: mvp-sdk-and-builtin-tools
-status: draft
+status: archived
 archive-after:
+release: v0.1.0
 ---
 
 # Plan — MVP Rust SDK, Host SQLite Capability & Built-in Components (`mvp-sdk-and-builtin-tools`)
