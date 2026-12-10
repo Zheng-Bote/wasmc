@@ -1,0 +1,377 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::bindings::wasmcp::tool::types as wit_types;
+use crate::error::RuntimeError;
+
+/// Intrinsic tool access level ordered from least to most privileged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessLevel {
+    ReadOnly,
+    Mutating,
+    Destructive,
+}
+
+impl AccessLevel {
+    /// Returns the canonical snake_case representation.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::Mutating => "mutating",
+            Self::Destructive => "destructive",
+        }
+    }
+}
+
+impl From<wit_types::AccessLevel> for AccessLevel {
+    fn from(value: wit_types::AccessLevel) -> Self {
+        match value {
+            wit_types::AccessLevel::ReadOnly => Self::ReadOnly,
+            wit_types::AccessLevel::Mutating => Self::Mutating,
+            wit_types::AccessLevel::Destructive => Self::Destructive,
+        }
+    }
+}
+
+/// Authoritative tool metadata extracted from component `get-tools()` and cached in `registry.lock`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolMetadata {
+    pub name: String,
+    pub description: String,
+    pub input_schema: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_schema: Option<String>,
+    pub access_level: AccessLevel,
+    pub idempotent: bool,
+    pub open_world: bool,
+    pub supports_dry_run: bool,
+    pub requires_approval: bool,
+}
+
+impl From<wit_types::ToolInfo> for ToolMetadata {
+    fn from(info: wit_types::ToolInfo) -> Self {
+        Self {
+            name: info.name,
+            description: info.description,
+            input_schema: info.input_schema,
+            output_schema: info.output_schema,
+            access_level: info.access_level.into(),
+            idempotent: info.idempotent,
+            open_world: info.open_world,
+            supports_dry_run: info.supports_dry_run,
+            requires_approval: info.requires_approval,
+        }
+    }
+}
+
+/// Component manifest declaring scoped capabilities, limits, config keys, and tightening-only overrides.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentManifest {
+    pub id: String,
+    pub version: String,
+    pub component: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    #[serde(default)]
+    pub permissions: Permissions,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(default)]
+    pub config: ConfigSpec,
+    #[serde(default)]
+    pub tool_overrides: BTreeMap<String, ToolOverride>,
+}
+
+/// Scoped deny-by-default capability declarations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Permissions {
+    #[serde(default)]
+    pub filesystem: FilesystemPermissions,
+    #[serde(default)]
+    pub network: NetworkPermissions,
+    #[serde(default)]
+    pub sqlite: SqlitePermissions,
+    #[serde(default)]
+    pub state: StatePermissions,
+    #[serde(default)]
+    pub process: ProcessPermissions,
+}
+
+/// Workspace-scoped filesystem read/write directory allowlists.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilesystemPermissions {
+    #[serde(default)]
+    pub read: Vec<String>,
+    #[serde(default)]
+    pub write: Vec<String>,
+}
+
+/// Outbound network `host:port` allowlist.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkPermissions {
+    #[serde(default)]
+    pub outbound: Vec<String>,
+}
+
+/// Host-enforced SQLite database alias declarations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqlitePermissions {
+    #[serde(default)]
+    pub databases: Vec<SqliteDatabasePermission>,
+}
+
+/// Single scoped SQLite database access entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SqliteDatabasePermission {
+    pub alias: String,
+    pub path: String,
+    pub mode: SqliteMode,
+}
+
+/// SQLite connection open mode enforced by the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SqliteMode {
+    ReadOnly,
+    ReadWrite,
+}
+
+/// Component-private persistent state directory access (`~/.wasmcp/state/<id>/`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatePermissions {
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// Process execution capability (denied by default).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessPermissions {
+    #[serde(default)]
+    pub execute: bool,
+}
+
+/// Deterministic execution resource caps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limits {
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_max_memory_mb")]
+    pub max_memory_mb: usize,
+    #[serde(default = "default_max_fuel")]
+    pub max_fuel: u64,
+    #[serde(default = "default_max_output_bytes")]
+    pub max_output_bytes: usize,
+}
+
+const fn default_timeout_ms() -> u64 {
+    30_000
+}
+
+const fn default_max_memory_mb() -> usize {
+    64
+}
+
+const fn default_max_fuel() -> u64 {
+    10_000_000
+}
+
+const fn default_max_output_bytes() -> usize {
+    65_536
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            timeout_ms: default_timeout_ms(),
+            max_memory_mb: default_max_memory_mb(),
+            max_fuel: default_max_fuel(),
+            max_output_bytes: default_max_output_bytes(),
+        }
+    }
+}
+
+/// Host-injected configuration and secret keys accessible via `wasmcp:config/get`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigSpec {
+    #[serde(default)]
+    pub required_keys: Vec<String>,
+    #[serde(default)]
+    pub optional_keys: Vec<String>,
+}
+
+impl ConfigSpec {
+    /// Returns true if `key` is explicitly declared as required or optional.
+    #[must_use]
+    pub fn is_declared(&self, key: &str) -> bool {
+        self.required_keys.iter().any(|k| k == key) || self.optional_keys.iter().any(|k| k == key)
+    }
+}
+
+/// Optional host policy overrides for a specific tool (may only tighten safety hints).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_level: Option<AccessLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_approval: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_world: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_bytes: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fuel: Option<u64>,
+}
+
+impl ComponentManifest {
+    /// Parses and validates a `manifest.toml` document.
+    pub fn parse_toml(raw: &str) -> Result<Self, RuntimeError> {
+        let manifest: Self =
+            toml::from_str(raw).map_err(|e| RuntimeError::Manifest(e.to_string()))?;
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    /// Validates structural invariants of the manifest.
+    pub fn validate(&self) -> Result<(), RuntimeError> {
+        if !is_valid_component_id(&self.id) {
+            return Err(RuntimeError::Manifest(format!(
+                "invalid component id `{}`: must match ^[a-z0-9][a-z0-9_-]*$",
+                self.id
+            )));
+        }
+        if self.version.trim().is_empty() {
+            return Err(RuntimeError::Manifest(
+                "manifest `version` must not be empty".to_owned(),
+            ));
+        }
+        if self.component.trim().is_empty() {
+            return Err(RuntimeError::Manifest(
+                "manifest `component` filename must not be empty".to_owned(),
+            ));
+        }
+        if let Some(sha) = &self.sha256
+            && (sha.len() != 64 || !sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+        {
+            return Err(RuntimeError::Manifest(format!(
+                "manifest `sha256` must be 64 lowercase hex characters, got `{sha}`"
+            )));
+        }
+        if self.limits.timeout_ms == 0
+            || self.limits.max_memory_mb == 0
+            || self.limits.max_fuel == 0
+            || self.limits.max_output_bytes == 0
+        {
+            return Err(RuntimeError::Manifest(
+                "all resource limits must be greater than zero".to_owned(),
+            ));
+        }
+        for key in self
+            .config
+            .required_keys
+            .iter()
+            .chain(self.config.optional_keys.iter())
+        {
+            if key.trim().is_empty() {
+                return Err(RuntimeError::Manifest(
+                    "config keys must not be empty".to_owned(),
+                ));
+            }
+        }
+        for (tool_name, ov) in &self.tool_overrides {
+            if ov.timeout_ms == Some(0) || ov.max_fuel == Some(0) || ov.max_output_bytes == Some(0)
+            {
+                return Err(RuntimeError::Manifest(format!(
+                    "tool_overrides.{tool_name} limits must be greater than zero"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns effective execution limits for `tool_name` taking `tool_overrides` into account.
+    #[must_use]
+    pub fn effective_limits(&self, tool_name: &str) -> Limits {
+        let mut limits = self.limits.clone();
+        if let Some(ov) = self.tool_overrides.get(tool_name) {
+            if let Some(timeout_ms) = ov.timeout_ms {
+                limits.timeout_ms = timeout_ms;
+            }
+            if let Some(max_fuel) = ov.max_fuel {
+                limits.max_fuel = max_fuel;
+            }
+            if let Some(max_output_bytes) = ov.max_output_bytes {
+                limits.max_output_bytes = max_output_bytes;
+            }
+        }
+        limits
+    }
+
+    /// Validates `tool_overrides` against component `get-tools()` metadata and returns
+    /// effective tool metadata. Rejects any override that weakens intrinsic safety hints.
+    pub fn apply_tool_overrides(
+        &self,
+        tools: &[ToolMetadata],
+    ) -> Result<Vec<ToolMetadata>, RuntimeError> {
+        for override_tool in self.tool_overrides.keys() {
+            if !tools.iter().any(|t| &t.name == override_tool) {
+                return Err(RuntimeError::Manifest(format!(
+                    "tool_overrides references unknown tool `{override_tool}`"
+                )));
+            }
+        }
+
+        let mut effective = Vec::with_capacity(tools.len());
+        for tool in tools {
+            let mut merged = tool.clone();
+            if let Some(ov) = self.tool_overrides.get(&tool.name) {
+                if let Some(override_level) = ov.access_level {
+                    if override_level < tool.access_level {
+                        return Err(RuntimeError::Manifest(format!(
+                            "tool_overrides.{} cannot weaken access_level from `{}` to `{}`",
+                            tool.name,
+                            tool.access_level.as_str(),
+                            override_level.as_str()
+                        )));
+                    }
+                    merged.access_level = override_level;
+                }
+                if let Some(override_approval) = ov.requires_approval {
+                    if tool.requires_approval && !override_approval {
+                        return Err(RuntimeError::Manifest(format!(
+                            "tool_overrides.{} cannot weaken requires_approval from true to false",
+                            tool.name
+                        )));
+                    }
+                    merged.requires_approval = override_approval;
+                }
+                if let Some(override_open_world) = ov.open_world {
+                    if tool.open_world && !override_open_world {
+                        return Err(RuntimeError::Manifest(format!(
+                            "tool_overrides.{} cannot weaken open_world from true to false",
+                            tool.name
+                        )));
+                    }
+                    merged.open_world = override_open_world;
+                }
+            }
+            effective.push(merged);
+        }
+        Ok(effective)
+    }
+}
+
+fn is_valid_component_id(id: &str) -> bool {
+    let mut bytes = id.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    if !matches!(first, b'a'..=b'z' | b'0'..=b'9') {
+        return false;
+    }
+    bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}

@@ -1,0 +1,177 @@
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use wasmcp_telemetry::{EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink};
+use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
+use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
+
+use crate::bindings::wasmcp::tool::{
+    config as wit_config, logging as wit_logging, types as wit_types,
+};
+
+/// Reason an active invocation's epoch callback or limiter aborted execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbortReason {
+    Timeout,
+    Cancelled,
+    MemoryLimit,
+}
+
+/// Wrapper around `StoreLimits` that records when a linear-memory or table cap was hit.
+pub(crate) struct TrackingLimiter {
+    inner: StoreLimits,
+    abort_reason: Arc<Mutex<Option<AbortReason>>>,
+}
+
+impl ResourceLimiter for TrackingLimiter {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let allowed = self.inner.memory_growing(current, desired, maximum)?;
+        if !allowed
+            && let Ok(mut guard) = self.abort_reason.lock()
+            && guard.is_none()
+        {
+            *guard = Some(AbortReason::MemoryLimit);
+        }
+        Ok(allowed)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let allowed = self.inner.table_growing(current, desired, maximum)?;
+        if !allowed
+            && let Ok(mut guard) = self.abort_reason.lock()
+            && guard.is_none()
+        {
+            *guard = Some(AbortReason::MemoryLimit);
+        }
+        Ok(allowed)
+    }
+}
+
+/// Per-invocation Wasmtime `Store` state holding isolated WASI, limits, config, and logging context.
+pub struct HostState {
+    wasi: WasiCtx,
+    table: ResourceTable,
+    pub(crate) limits: TrackingLimiter,
+    scoped_config: HashMap<String, String>,
+    redactor: Redactor,
+    telemetry: Arc<dyn TelemetrySink>,
+    trace_id: String,
+    span_id: String,
+    component_id: String,
+    tool_name: String,
+    pub(crate) deadline: Instant,
+    pub(crate) cancel_flag: Arc<AtomicBool>,
+    pub(crate) abort_reason: Arc<Mutex<Option<AbortReason>>>,
+}
+
+impl fmt::Debug for HostState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostState")
+            .field("trace_id", &self.trace_id)
+            .field("span_id", &self.span_id)
+            .field("component_id", &self.component_id)
+            .field("tool_name", &self.tool_name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Construction parameters for `HostState`.
+#[derive(Debug)]
+pub struct HostStateConfig {
+    pub max_memory_bytes: usize,
+    pub scoped_config: HashMap<String, String>,
+    pub redactor: Redactor,
+    pub telemetry: Arc<dyn TelemetrySink>,
+    pub trace_id: String,
+    pub span_id: String,
+    pub component_id: String,
+    pub tool_name: String,
+    pub deadline: Instant,
+    pub cancel_flag: Arc<AtomicBool>,
+    pub abort_reason: Arc<Mutex<Option<AbortReason>>>,
+}
+
+impl HostState {
+    /// Creates an isolated per-invocation `HostState`.
+    #[must_use]
+    pub fn new(wasi: WasiCtx, cfg: HostStateConfig) -> Self {
+        let inner = StoreLimitsBuilder::new()
+            .memory_size(cfg.max_memory_bytes)
+            .build();
+        let limits = TrackingLimiter {
+            inner,
+            abort_reason: Arc::clone(&cfg.abort_reason),
+        };
+        Self {
+            wasi,
+            table: ResourceTable::new(),
+            limits,
+            scoped_config: cfg.scoped_config,
+            redactor: cfg.redactor,
+            telemetry: cfg.telemetry,
+            trace_id: cfg.trace_id,
+            span_id: cfg.span_id,
+            component_id: cfg.component_id,
+            tool_name: cfg.tool_name,
+            deadline: cfg.deadline,
+            cancel_flag: cfg.cancel_flag,
+            abort_reason: cfg.abort_reason,
+        }
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancel_flag.load(Ordering::SeqCst)
+    }
+}
+
+impl WasiView for HostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.wasi,
+            table: &mut self.table,
+        }
+    }
+}
+
+impl wit_types::Host for HostState {}
+
+impl wit_config::Host for HostState {
+    async fn get(&mut self, key: String) -> Option<String> {
+        self.scoped_config.get(&key).cloned()
+    }
+}
+
+impl wit_logging::Host for HostState {
+    async fn log(&mut self, level: wit_logging::Level, message: String) {
+        let log_level = match level {
+            wit_logging::Level::Debug => LogLevel::Debug,
+            wit_logging::Level::Info => LogLevel::Info,
+            wit_logging::Level::Warn => LogLevel::Warn,
+            wit_logging::Level::Error => LogLevel::Error,
+        };
+        let mut event = TelemetryEvent::new(
+            log_level,
+            EventType::GuestLog,
+            self.trace_id.clone(),
+            self.span_id.clone(),
+            "guest_log",
+        );
+        event.component = Some(self.component_id.clone());
+        event.tool = Some(self.tool_name.clone());
+        event.message = Some(message);
+        self.telemetry.emit_with_redactor(&event, &self.redactor);
+    }
+}

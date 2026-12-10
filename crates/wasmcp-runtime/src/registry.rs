@@ -1,0 +1,313 @@
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::engine::RuntimeEngine;
+use crate::error::RuntimeError;
+use crate::manifest::{ComponentManifest, ToolMetadata};
+
+/// Current `registry.lock` schema version.
+pub const REGISTRY_LOCK_VERSION: u32 = 1;
+
+/// Computes the lowercase hex SHA-256 digest of `bytes`.
+#[must_use]
+pub fn compute_sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex::encode(hasher.finalize())
+}
+
+/// Persisted `registry.lock` index pinning SHA-256 digests and cached `get-tools()` metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryLock {
+    pub version: u32,
+    #[serde(default)]
+    pub components: BTreeMap<String, LockedComponent>,
+}
+
+impl Default for RegistryLock {
+    fn default() -> Self {
+        Self {
+            version: REGISTRY_LOCK_VERSION,
+            components: BTreeMap::new(),
+        }
+    }
+}
+
+/// Pinned registry entry for a single installed WASM component.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedComponent {
+    pub id: String,
+    pub version: String,
+    pub sha256: String,
+    pub wasm_file: String,
+    pub manifest_file: String,
+    pub cwasm_file: String,
+    pub engine_fingerprint: String,
+    #[serde(default)]
+    pub tools: Vec<ToolMetadata>,
+}
+
+/// Local component registry managing `~/.wasmcp/` (or a custom test root).
+#[derive(Debug, Clone)]
+pub struct Registry {
+    root: PathBuf,
+}
+
+impl Registry {
+    /// Opens (or initializes) a component registry at `root`.
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, RuntimeError> {
+        let root = root.into();
+        for sub in ["manifests", "tools", "cache", "state"] {
+            fs::create_dir_all(root.join(sub))?;
+        }
+        Ok(Self { root })
+    }
+
+    /// Returns the registry root directory.
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Returns the path to `registry.lock`.
+    #[must_use]
+    pub fn lock_path(&self) -> PathBuf {
+        self.root.join("registry.lock")
+    }
+
+    /// Returns the isolated persistent state directory for `component_id`.
+    #[must_use]
+    pub fn component_state_dir(&self, component_id: &str) -> PathBuf {
+        self.root.join("state").join(component_id)
+    }
+
+    /// Loads `registry.lock` (or returns an empty lock if not created yet).
+    pub fn load_lock(&self) -> Result<RegistryLock, RuntimeError> {
+        let path = self.lock_path();
+        if !path.exists() {
+            return Ok(RegistryLock::default());
+        }
+        let raw = fs::read_to_string(&path)?;
+        let lock: RegistryLock = toml::from_str(&raw)
+            .map_err(|e| RuntimeError::Serialization(format!("invalid registry.lock: {e}")))?;
+        if lock.version != REGISTRY_LOCK_VERSION {
+            return Err(RuntimeError::Serialization(format!(
+                "unsupported registry.lock version {}",
+                lock.version
+            )));
+        }
+        Ok(lock)
+    }
+
+    /// Atomically writes `registry.lock` to disk.
+    fn save_lock(&self, lock: &RegistryLock) -> Result<(), RuntimeError> {
+        let serialized =
+            toml::to_string_pretty(lock).map_err(|e| RuntimeError::Serialization(e.to_string()))?;
+        let tmp_path = self.root.join("registry.lock.tmp");
+        fs::write(&tmp_path, serialized)?;
+        fs::rename(&tmp_path, self.lock_path())?;
+        Ok(())
+    }
+
+    /// Installs a WASM component following the 4-stage pipeline (`docs/requirements.md` §11.1):
+    /// 1. Parse & validate `manifest.toml`
+    /// 2. Compute & verify SHA-256 digest
+    /// 3. Compile component, run `get-tools()` in a zero-capability sandbox, validate JSON Schemas & tightening-only overrides
+    /// 4. Pre-compile AOT `.cwasm`, copy `.wasm`/manifest, and pin metadata in `registry.lock`
+    pub async fn install(
+        &self,
+        engine: &RuntimeEngine,
+        wasm_path: &Path,
+        manifest_path: &Path,
+    ) -> Result<LockedComponent, RuntimeError> {
+        let manifest_raw = fs::read_to_string(manifest_path).map_err(|e| {
+            RuntimeError::Manifest(format!(
+                "failed to read manifest `{}`: {e}",
+                manifest_path.display()
+            ))
+        })?;
+        let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+
+        let wasm_bytes = fs::read(wasm_path).map_err(|e| {
+            RuntimeError::Load(format!(
+                "failed to read component `{}`: {e}",
+                wasm_path.display()
+            ))
+        })?;
+        let sha256 = compute_sha256_hex(&wasm_bytes);
+
+        if let Some(expected) = &manifest.sha256
+            && expected != &sha256
+        {
+            return Err(RuntimeError::Integrity(format!(
+                "component `{}` sha256 mismatch: manifest expects `{expected}`, actual `{sha256}`",
+                manifest.id
+            )));
+        }
+
+        // Compile component & extract tool metadata inside zero-capability sandbox.
+        let component = engine.compile_component(&wasm_bytes)?;
+        let raw_tools = engine
+            .inspect_tools_zero_cap(&component, &manifest.id)
+            .await?;
+        validate_extracted_tools(&raw_tools)?;
+        let effective_tools = manifest.apply_tool_overrides(&raw_tools)?;
+
+        // Pre-compile AOT artifact.
+        let cwasm_bytes = component.serialize().map_err(|e| {
+            RuntimeError::Load(format!(
+                "failed to serialize AOT artifact for `{}`: {e}",
+                manifest.id
+            ))
+        })?;
+
+        let wasm_rel = format!("tools/{}.wasm", manifest.id);
+        let manifest_rel = format!("manifests/{}.toml", manifest.id);
+        let cwasm_rel = format!("cache/{}-{}.cwasm", manifest.id, &sha256[..16]);
+
+        fs::write(self.root.join(&wasm_rel), &wasm_bytes)?;
+        fs::write(self.root.join(&manifest_rel), &manifest_raw)?;
+        fs::write(self.root.join(&cwasm_rel), &cwasm_bytes)?;
+
+        let entry = LockedComponent {
+            id: manifest.id.clone(),
+            version: manifest.version.clone(),
+            sha256,
+            wasm_file: wasm_rel,
+            manifest_file: manifest_rel,
+            cwasm_file: cwasm_rel,
+            engine_fingerprint: engine.engine_fingerprint(),
+            tools: effective_tools,
+        };
+
+        let mut lock = self.load_lock()?;
+        lock.components.insert(manifest.id.clone(), entry.clone());
+        self.save_lock(&lock)?;
+
+        Ok(entry)
+    }
+
+    /// Lists all installed components from `registry.lock`.
+    pub fn list(&self) -> Result<Vec<LockedComponent>, RuntimeError> {
+        let lock = self.load_lock()?;
+        Ok(lock.components.into_values().collect())
+    }
+
+    /// Returns a single installed component entry by ID.
+    pub fn get(&self, component_id: &str) -> Result<Option<LockedComponent>, RuntimeError> {
+        let lock = self.load_lock()?;
+        Ok(lock.components.get(component_id).cloned())
+    }
+
+    /// Removes an installed component, its manifest, its AOT cache artifact, and its lock entry.
+    pub fn remove(&self, component_id: &str) -> Result<bool, RuntimeError> {
+        let mut lock = self.load_lock()?;
+        let Some(entry) = lock.components.remove(component_id) else {
+            return Ok(false);
+        };
+        for rel in [&entry.wasm_file, &entry.manifest_file, &entry.cwasm_file] {
+            let path = self.root.join(rel);
+            if path.exists() {
+                let _ = fs::remove_file(path);
+            }
+        }
+        self.save_lock(&lock)?;
+        Ok(true)
+    }
+
+    /// Verifies that the installed `.wasm` binary matches its pinned SHA-256 digest in `registry.lock`
+    /// and reloads its validated `ComponentManifest`.
+    pub fn verify_component(
+        &self,
+        component_id: &str,
+    ) -> Result<(LockedComponent, ComponentManifest), RuntimeError> {
+        let lock = self.load_lock()?;
+        let locked = lock.components.get(component_id).cloned().ok_or_else(|| {
+            RuntimeError::Load(format!("component `{component_id}` is not installed"))
+        })?;
+
+        let wasm_path = self.root.join(&locked.wasm_file);
+        let wasm_bytes = fs::read(&wasm_path).map_err(|e| {
+            RuntimeError::Integrity(format!(
+                "component binary `{}` missing or unreadable: {e}",
+                wasm_path.display()
+            ))
+        })?;
+        let actual_sha = compute_sha256_hex(&wasm_bytes);
+        if actual_sha != locked.sha256 {
+            return Err(RuntimeError::Integrity(format!(
+                "SHA-256 mismatch for component `{component_id}`: expected `{}`, actual `{actual_sha}`",
+                locked.sha256
+            )));
+        }
+
+        let manifest_path = self.root.join(&locked.manifest_file);
+        let manifest_raw = fs::read_to_string(&manifest_path).map_err(|e| {
+            RuntimeError::Manifest(format!(
+                "manifest `{}` missing or unreadable: {e}",
+                manifest_path.display()
+            ))
+        })?;
+        let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+        let _ = manifest.apply_tool_overrides(&locked.tools)?;
+
+        Ok((locked, manifest))
+    }
+
+    /// Resolves a registry-relative path (`.wasm`, `.cwasm`, `.toml`) to an absolute path.
+    #[must_use]
+    pub fn resolve_path(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
+    }
+}
+
+fn validate_extracted_tools(tools: &[ToolMetadata]) -> Result<(), RuntimeError> {
+    if tools.is_empty() {
+        return Err(RuntimeError::Manifest(
+            "component `get-tools()` must export at least one tool".to_owned(),
+        ));
+    }
+
+    let mut seen_names = HashSet::with_capacity(tools.len());
+    for tool in tools {
+        if tool.name.trim().is_empty() {
+            return Err(RuntimeError::Manifest(
+                "tool name returned by `get-tools()` must not be empty".to_owned(),
+            ));
+        }
+        if !seen_names.insert(tool.name.as_str()) {
+            return Err(RuntimeError::Manifest(format!(
+                "duplicate tool name `{}` returned by `get-tools()`",
+                tool.name
+            )));
+        }
+        validate_json_schema(&tool.name, "input-schema", &tool.input_schema)?;
+        if let Some(output_schema) = &tool.output_schema {
+            validate_json_schema(&tool.name, "output-schema", output_schema)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_json_schema(tool_name: &str, field: &str, raw: &str) -> Result<(), RuntimeError> {
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|e| {
+        RuntimeError::Manifest(format!(
+            "tool `{tool_name}` has invalid JSON in `{field}`: {e}"
+        ))
+    })?;
+    if !value.is_object() {
+        return Err(RuntimeError::Manifest(format!(
+            "tool `{tool_name}` `{field}` must be a JSON Schema object"
+        )));
+    }
+    jsonschema::validator_for(&value).map_err(|e| {
+        RuntimeError::Manifest(format!(
+            "tool `{tool_name}` has invalid JSON Schema in `{field}`: {e}"
+        ))
+    })?;
+    Ok(())
+}

@@ -1,0 +1,91 @@
+package wasmcp:tool@0.3.0;
+
+interface types {
+    enum access-level {
+        read-only,
+        mutating,
+        destructive,
+    }
+
+    record tool-info {
+        name: string,
+        description: string,
+        /// JSON Schema (Draft 2020-12) describing tool arguments.
+        input-schema: string,
+        /// Optional JSON Schema describing structuredContent output.
+        output-schema: option<string>,
+        /// Mapped to MCP ToolAnnotations (readOnlyHint / destructiveHint).
+        access-level: access-level,
+        /// Mapped to MCP ToolAnnotations.idempotentHint.
+        idempotent: bool,
+        /// Mapped to MCP ToolAnnotations.openWorldHint (external side effects / network).
+        open-world: bool,
+        supports-dry-run: bool,
+        requires-approval: bool,
+    }
+
+    record invocation-context {
+        trace-id: string,
+        span-id: string,
+        session-id: option<string>,
+        agent-profile: option<string>,
+        dry-run: bool,
+    }
+
+    record tool-error {
+        code: string,
+        message: string,
+        /// Indicates whether transient retry with backoff is safe.
+        retryable: bool,
+    }
+}
+
+/// Host-provided scoped configuration & secret access.
+interface config {
+    get: func(key: string) -> option<string>;
+}
+
+/// Host-provided structured logging (automatically correlated & redacted).
+interface logging {
+    enum level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    log: func(level: level, message: string);
+}
+
+/// Optional host-provided SQLite capability (enforces SQLITE_OPEN_READONLY & query timeouts).
+interface sqlite {
+    query: func(db-alias: string, sql: string, params-json: string) -> result<string, string>;
+    execute: func(db-alias: string, sql: string, params-json: string) -> result<u64, string>;
+}
+
+interface tool {
+    use types.{tool-info, invocation-context, tool-error};
+
+    get-tools: func() -> list<tool-info>;
+
+    call-tool: func(
+        ctx: invocation-context,
+        tool: string,
+        input-json: string,
+    ) -> result<string, tool-error>;
+}
+
+/// Standard world implemented by wasmcp tool components.
+world wasmcp-tool {
+    import config;
+    import logging;
+    export tool;
+}
+
+/// Extended world for database-backed components using host-enforced SQLite.
+world wasmcp-sqlite-tool {
+    import config;
+    import logging;
+    import sqlite;
+    export tool;
+}
