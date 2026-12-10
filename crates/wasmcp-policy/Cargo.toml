@@ -1,0 +1,24 @@
+[package]
+name = "wasmcp-policy"
+description = "Agent Profiles, least-privilege workspace config, JSON Schema & output guardrails, and tamper-resistant HITL approvals for wasmcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+getrandom.workspace = true
+hex.workspace = true
+jsonschema.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+wasmcp-runtime.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

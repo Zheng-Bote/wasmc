@@ -1,0 +1,23 @@
+[package]
+name = "wasmcp-mcp"
+description = "MCP JSON-RPC 2.0 STDIO protocol frontend for wasmcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+wasmcp-dispatcher.workspace = true
+wasmcp-runtime.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+wasmcp-policy.workspace = true
+wasmcp-telemetry.workspace = true
+
+[lints]
+workspace = true
