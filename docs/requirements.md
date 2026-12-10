@@ -1,0 +1,1006 @@
+# Requirements Specification
+
+# wasmcp
+
+## Multi-Agent-Ready MCP & A2A Runtime and Tool Ecosystem based on WebAssembly Components
+
+- **Version:** 0.3 (MVP + Multi-Agent MCP/A2A Architecture & Hardening)
+- **Status:** Draft
+- **Author:** Robert
+- **Architectural Reference:** Adapted from *Design Multi-Agent AI Systems Using MCP and A2A* (Gigi Sayfan, 2026)
+
+---
+
+# 1. Vision
+
+`wasmcp` is a lightweight, secure, cross-platform, local-first runtime for **Model Context Protocol (MCP)** tools and **multi-agent AI workloads**, built on **WebAssembly Components (WASI Preview 2)** and **Wasmtime**.
+
+The project aims to provide:
+
+- Standards-compliant MCP tool execution (JSON-RPC 2.0)
+- Hard, capability-based security (replacing prompt-only and OS-user boundaries)
+- Portable, language-independent tool packaging (`*.wasm`)
+- Role- and agent-scoped tool profiles (`read_only` vs. `mutating` / `destructive`)
+- Deterministic runtime guardrails (schema validation, resource metering, timeouts, circuit breakers, and Human-in-the-Loop escalation)
+- Glass-box observability (structured tracing, raw tool execution logs, and automatic redaction)
+- Simplified local-first deployment with a clean architectural path to **multi-agent orchestration** and the **Agent-to-Agent (A2A)** protocol
+
+Instead of launching separate, full-privilege OS processes for each MCP server—or relying on fragile prompt instructions to enforce agent boundaries—`wasmcp` executes tools (and, in future releases, composable middleware and sub-agent components) as isolated WebAssembly Components inside a shared Wasmtime runtime.
+
+---
+
+# 2. Problem Statement
+
+Current MCP servers and multi-agent AI frameworks are typically distributed as ad-hoc Python, Node.js, Go, Rust, or shell processes. As documented in real-world multi-agent deployments, this architecture causes critical engineering and security problems:
+
+- **Full-Privilege Local STDIO Servers:** Local STDIO MCP servers inherit *all* OS permissions of the launching user, creating severe blast-radius and data-exfiltration risks when running third-party tools.
+- **Runtime & Packaging Fragility:** Language-specific runtimes, dependency conflicts, and brittle file-extension dispatch (`.py`, `.sh`, `.js`) complicate deployment and reproducibility.
+- **Prompt-Only Agent Boundaries:** Multi-agent teams (e.g., separating a read-only *Analyzer* from a mutating *Fixer*) often rely solely on system prompts rather than hard runtime capability enforcement.
+- **Configuration Gap in MCP SDKs:** Standard MCP servers lack a uniform mechanism for host-managed configuration and secret injection, risking credential leakage into LLM prompts, tool arguments, or logs.
+- **Subprocess & Async Event-Loop Friction:** Managing external MCP/A2A client processes creates lifecycle leaks, sync/async event-loop clashes, and high connection/startup overhead.
+- **Expanded Failure Surface in Multi-Agent Systems:** Hallucinated tool arguments ("zombie parameters"), runaway retry loops, self-DoS via expensive queries, cascading timeouts, and black-box debugging across chained tool/agent calls.
+
+`wasmcp` addresses these issues through:
+
+- **WebAssembly Components & WASI Preview 2:** Single-artifact, language-agnostic components with linear-memory isolation and microsecond instantiation.
+- **Wasmtime Capability Sandboxing & Metering:** Deny-by-default WASI capabilities, CPU fuel limits, memory caps, and wall-clock timeouts.
+- **Declarative Profiles & Runtime Guardrails:** Enforced allowlists/denylists, strict JSON Schema validation, dry-run/HITL hooks, and structured error/trace semantics.
+- **Unified Tool & Protocol Abstraction:** Local WASM tools in MVP, scaling seamlessly to remote MCP servers, local sub-agent components (`AgentTool`), and remote A2A agents (`A2ATool`).
+
+---
+
+# 3. Goals
+
+## 3.1 Primary Goals (MVP — v0.1)
+
+Provide a production-quality local runtime capable of:
+
+- Hosting MCP-compatible tools dynamically loaded as WASM Components (WASI Preview 2)
+- Implementing the full MCP JSON-RPC 2.0 tool lifecycle (`initialize` with protocol version negotiation, `notifications/initialized`, `tools/list` with JSON Schema `inputSchema`, optional `outputSchema`, and standard MCP `ToolAnnotations`, `tools/call`, plus `notifications/cancelled`) over STDIO
+- Enforcing deny-by-default, **scoped** WASI capability security, SHA-256 binary integrity pinning, and deterministic resource limits (wall-clock timeout with Epoch Interruption, memory, fuel, and `max_output_bytes`)
+- Treating the WASM Component (`get-tools()`) as the **Single Source of Truth** for tool metadata while manifests govern capabilities, limits, and host policy overrides
+- Supporting declarative **Agent Profiles** (`enabled_tools` / `disabled_tools` and `read_only` vs. `mutating` enforcement) and project-local `.wasmcp.toml` workspace configuration
+- Enforcing strict pre-execution **JSON Schema validation** (rejecting unknown/zombie parameters), **output-size truncation** (preventing context-window blowups), tamper-resistant HITL approval tokens, and returning **non-fatal structured tool errors** so LLM agents can self-correct
+- Injecting scoped per-component configuration and secrets from the host without exposing them to LLM context
+- Emitting structured, correlation-ID-linked observability logs with automatic secret/PII redaction
+- Supporting macOS (Apple Silicon) and Linux (`x86_64`, `ARM64`)
+
+## 3.2 Secondary Goals (Multi-Agent & A2A Platform — Post-MVP)
+
+Provide the architectural foundation for:
+
+- **Dual-Protocol Runtime (MCP + A2A):** Streamable HTTP MCP transport (`2025-11-25`) for structured tool/API calls alongside **A2A (JSON-RPC 2.0 + SSE)** for stateful, coarse-grained inter-agent delegation (`/.well-known/agent-card.json`)
+- **Unified Tool Abstraction:** Aggregating local WASM tools, remote MCP tools, local sub-agent components (`AgentTool`), and remote A2A agent skills (`A2ATool`) behind one catalog
+- **Composable Wasm Middleware:** Pluggable interceptor components for compliance/alignment guardrails, HITL approval workflows, circuit breakers, PII redaction, and runtime conflict/lock management
+- **Session Management & Durable State:** Short-TTL scoped sessions, Admin API, memory/checkpointing components, and idempotent workflow recovery
+- **Distributed Operations & Ecosystem:** Signed components, remote/OCI registries, control-plane vs. worker-plane cluster deployment, OpenTelemetry distributed tracing, and enterprise policy governance
+
+These secondary goals inform the MVP interfaces and data models, but their implementation is explicitly out of scope for v0.1.
+
+---
+
+# 4. Non-Goals (MVP — v0.1)
+
+The following capabilities are explicitly excluded from the v0.1 MVP:
+
+- A2A server/client runtime and SSE streaming gateway (slated for v0.3)
+- Remote MCP transport / Streamable HTTP server & client proxy (slated for v0.2)
+- Built-in LLM provider abstraction or autonomous agent loop (hosts such as Claude, Cursor, AI-6, or external orchestrators drive the LLM loop in MVP)
+- Admin API and multi-tenant session server (slated for v0.3)
+- Remote registry, tool marketplace, and OCI image distribution
+- UI application (web or chat frontend)
+- MCP Resources, MCP Prompts, and MCP Sampling (tools-first focus; resources and prompts can be exposed as standard tools where needed)
+- Authentication providers / enterprise RBAC engine
+- Cluster / multi-node execution and persistent runtime daemons
+- Windows support
+
+---
+
+# 5. Target Platforms
+
+## Supported (MVP)
+
+### macOS
+- Apple Silicon (`arm64`)
+- macOS 15+
+
+### Linux
+- `x86_64`
+- `ARM64`
+
+## Future
+- Windows
+- BSD
+- OCI / Kubernetes deployment (Control-Plane & Worker-Plane topologies)
+
+---
+
+# 6. Architecture Overview
+
+## 6.1 MVP Runtime Architecture (v0.1)
+
+```text
+           MCP Client / Agent Host
+                     │
+         (JSON-RPC 2.0 over STDIO)
+                     ▼
+             wasmcp-mcp-server
+                     │
+                     ▼
+     Policy, Profile & Guardrail Layer
+  (Agent Profile filter, JSON Schema check,
+   access-level gate, timeout/rate guards)
+                     │
+                     ▼
+         Dispatcher & Tool Manager
+   (Manifest resolution, tool routing,
+    structured trace/span correlation)
+                     │
+                     ▼
+          Wasmtime Runtime Engine
+ (Fresh Store, WASI P2 Capabilities, Fuel &
+  Memory limits, Scoped Config Injection)
+                     │
+      ┌──────────────┼──────────────┬──────────────┐
+      ▼              ▼              ▼              ▼
+  fs.wasm        git.wasm     sqlite.wasm    memory.wasm
+```
+
+## 6.2 Multi-Agent Dual-Protocol Target Architecture (Post-MVP)
+
+In multi-agent systems, **MCP** handles fine-grained, structured tool execution while **A2A** handles coarse-grained, stateful delegation between autonomous agents. `wasmcp` is designed to evolve cleanly into this dual-protocol substrate:
+
+```text
+                    External Users / Clients / Peer Agents
+                       │                             │
+          (MCP: STDIO / Streamable HTTP)    (A2A: JSON-RPC 2.0 + SSE,
+                       │                     /.well-known/agent-card.json)
+                       ▼                             ▼
+        ┌──────────────────────────────────────────────────────────┐
+        │                  wasmcp Protocol Gateway                 │
+        │        MCP Frontend │ A2A Gateway │ Admin/Session API    │
+        └────────────────────────────┬─────────────────────────────┘
+                                     ▼
+        ┌──────────────────────────────────────────────────────────┐
+        │          Composable Guardrail & Middleware Pipeline      │
+        │  Auth/Session │ Schema & Policy │ HITL Gate │ Telemetry  │
+        └────────────────────────────┬─────────────────────────────┘
+                                     ▼
+        ┌──────────────────────────────────────────────────────────┐
+        │           Unified Dispatcher & Tool Manager              │
+        │  Profile Filtering (enabled_tools / disabled_tools)      │
+        ├─────────────┬──────────────┬──────────────┬──────────────┤
+        ▼             ▼              ▼              ▼
+  Local WASM     Remote MCP     Local Agent    Remote A2A
+  Components     Proxies        Components     Skill Proxies
+  (Wasmtime)    (Streamable    (AgentTool)     (A2ATool via
+                  HTTP)                        Host Pump)
+```
+
+---
+
+# 7. Core Components
+
+## 7.1 Protocol Frontends
+
+### MCP Frontend (MVP)
+Responsibilities:
+- Full MCP Data Layer over **JSON-RPC 2.0**:
+  - `initialize` (with protocol version negotiation and server capability advertisement)
+  - `notifications/initialized` (one-way notification; no response emitted)
+  - `notifications/cancelled` (cancels in-flight tool execution via Wasmtime Epoch Interruption and async host abort)
+  - `tools/list` (returning `name`, `description`, JSON Schema `inputSchema`, optional `outputSchema`, and standard MCP **`ToolAnnotations`** mapped 1:1 from WIT metadata: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
+  - `tools/call` (returning MCP `content` blocks, optional `structuredContent` matching `outputSchema`, and `isError` flags)
+  - Standard JSON-RPC error responses (`-32601` Method not found, `-32602` Invalid params / Unknown tool)
+- Lifecycle Notifications (Post-MVP / v0.2+):
+  - `notifications/progress` for long-running tool invocations and A2A tasks
+  - `notifications/tools/list_changed` for dynamic registry updates and hot-reload
+- Transport (MVP): **STDIO** using newline-delimited compact JSON (single-line framing; stderr reserved exclusively for structured diagnostics/logs).
+- Transport (Post-MVP): **Streamable HTTP** (MCP `2025-11-25`) for remote/networked servers.
+
+### A2A Gateway & Admin API (Post-MVP)
+- **A2A Protocol Endpoint** (dedicated port, e.g. `:9999`): serves `GET /.well-known/agent-card.json` (discovery & health probe) and `POST /` (JSON-RPC 2.0 + SSE streaming + task lifecycle).
+- **Admin & Session API** (isolated port, e.g. `:9998`): manages time-bounded scoped sessions (`POST /sessions`, `GET /sessions`, `DELETE /sessions/{token}`).
+
+---
+
+## 7.2 Policy, Guardrail & Agent Profile Layer
+
+Adapted from multi-agent least-privilege and guardrail patterns to replace unreliable prompt-only controls with deterministic runtime enforcement:
+
+- **Agent Profiles (MVP):** Named execution profiles loaded via `--profile <name>` defining:
+  - `enabled_tools` (allowlist) **or** `disabled_tools` (denylist) — mutually exclusive; defining both is a load-time `ManifestError`.
+  - Maximum allowed `access_level` (e.g., `analyzer` profile restricted to `read_only`; `fixer` profile allowed `mutating` with approval rules).
+  - Enforces clean role separation (e.g., read-only diagnostic agents cannot invoke write tools even if prompt-injected).
+- **Pre-Execution Validation Guardrails (MVP):**
+  - Strict JSON Schema validation of tool arguments against `inputSchema`.
+  - Rejection of unrecognized fields (`additionalProperties: false` by default) to eliminate **zombie parameters** silently ignored by tools.
+  - Validation of declared dangerous parameter combinations.
+- **Execution & Safety Guardrails (MVP + Post-MVP):**
+  - Per-tool wall-clock timeouts (enforced via Wasmtime **Epoch Interruption** + async host timeout), Wasmtime fuel budgets, and linear memory caps (preventing runaway loops, blocking I/O hangs, and self-DoS).
+  - **Context-Window Protection (`max_output_bytes`):** Configurable response size cap (default `64 KB`) enforced after execution; oversized outputs are deterministically truncated with byte-count metadata and pagination/handle guidance to prevent LLM context rot.
+  - Dry-run preview flag (`dry_run: true`) for mutating/destructive tools.
+  - Per-tool rate limiting and circuit breakers (`Closed -> Open -> Half-Open`) (post-MVP).
+  - **Tamper-Resistant Human-in-the-Loop (HITL) Escalation Hooks:** Tools flagged `requires_approval = true` or `access_level = "destructive"` return a structured `ApprovalRequiredError` carrying a short-lived cryptographic approval digest (`approval_id = sha256(tool || canonical_input_json || agent_profile || nonce || expires_at)`). Approval must be confirmed **out-of-band** by the host/user (never forged by the LLM), and re-execution verifies exact parameter hash match and non-expiry to eliminate TOCTOU and prompt-injection bypasses.
+- **Composable Middleware (Post-MVP):** Wasm interceptor components for compliance checks, PII/secret redaction, audit logging, and runtime resource-conflict locking.
+
+---
+
+## 7.3 Dispatcher & Unified Tool Manager
+
+Responsibilities:
+- Unified multi-source tool discovery and flat namespace resolution (adapted from a 5-stage discovery pipeline):
+  1. **Local WASM Components** from `~/.wasmcp/` (serving cached metadata extracted from `get-tools()` at install time) *(MVP)*
+  2. **Remote MCP Servers** via Streamable HTTP & optional **Legacy STDIO MCP Wrapper Bridge** (wrapping existing Python/Node MCP servers behind `wasmcp` profiles, schema checks, and observability for incremental adoption) *(v0.2)*
+  3. **Remote A2A Agents** wrapped as one tool per Agent Card skill (`A2ATool`) *(v0.3)*
+  4. **Local Sub-Agent WASM Components** (`AgentTool`) *(v0.3)*
+  5. **Profile Filtering & Conflict Validation** (`enabled_tools` / `disabled_tools`, namespace collision checks) *(MVP)*
+- **Discovery Resilience:** Each component/server loads under a strict discovery timeout; broken manifests or unreachable remote servers emit structured warnings and are skipped rather than crashing runtime startup.
+- Invocation routing and trace-span propagation.
+
+Example routing:
+
+```text
+read_file    ──▶ filesystem.wasm  [read_only]
+write_file   ──▶ filesystem.wasm  [mutating, dry_run]
+git_status   ──▶ git.wasm         [read_only]
+query        ──▶ sqlite.wasm      [read_only]
+execute      ──▶ sqlite.wasm      [destructive, requires_approval]
+save_memory  ──▶ memory.wasm      [mutating]
+```
+
+---
+
+## 7.4 Runtime (Wasmtime Execution Engine)
+
+Responsibilities:
+- Component loading, **SHA-256 digest verification** against the registry index, and AOT compilation caching (`*.cwasm`)
+- Resident shared `Engine` + pre-compiled `Component` cache with a **fresh `Store` + `Instance` per invocation** (achieving sub-millisecond instantiation overhead while preserving strict per-call isolation)
+- WASI Preview 2 capability binding (workspace-scoped preopened dirs, host-allowlisted outbound network, clock, RNG) and host-provided capability interfaces (`wasmcp:config`, `wasmcp:logging`, optional `wasmcp:sqlite`)
+- Deterministic resource metering & cancellation:
+  - Wall-clock execution timeout (default `30s`, configurable per tool) enforced via **Wasmtime Epoch Interruption** + async host I/O timeout
+  - Cooperative cancellation wired to MCP `notifications/cancelled`
+  - Wasmtime fuel metering (CPU step budget)
+  - Memory growth ceiling (`StoreLimits`)
+- **Scoped Configuration & Secret Injection:** Solves the MCP SDK configuration gap by injecting per-component config/secrets from the host via the `wasmcp:config/store` WIT import without exposing credentials to LLM prompts, tool schemas, or stdout logs.
+- Clean teardown and resource reclamation (no leaked subprocesses or dangling event loops).
+
+Implementation:
+- Rust
+- Wasmtime (Component Model + WASI Preview 2)
+
+---
+
+## 7.5 Registry, Integrity Index & Project-Local Configuration
+
+MVP supports a local global registry plus optional project-local overrides.
+
+Global default location:
+
+```text
+~/.wasmcp/
+```
+
+Layout:
+
+```text
+~/.wasmcp/
+  registry.lock # Component index: pinned sha256 digests + cached get-tools() metadata
+  manifests/    # Component capability & policy manifests (*.toml)
+  tools/        # Compiled WASM Components (*.wasm)
+  profiles/     # Agent profiles & multi-agent topologies (*.toml / *.yaml)
+  cache/        # Pre-compiled Wasmtime AOT artifacts (*.cwasm)
+  state/        # Isolated persistent state for memory/checkpoint components
+  config.toml   # Host-side component config & secret references (0600 perms)
+```
+
+### Project-Local Configuration (`.wasmcp.toml`)
+Projects may include a `.wasmcp.toml` at the workspace root (analogous to `.mcp.json` / `Cargo.toml`) specifying:
+- Default active profile for the repository (e.g., `default_profile = "analyzer"`)
+- Workspace-scoped capability roots (`$WORKSPACE`) and project-local SQLite/data paths
+- Project-specific tool config overrides and secret references (e.g., env/keychain lookups)
+- **Least-Privilege Merge Rule:** Project configs may restrict or scope capabilities within the active workspace, but may never silently escalate beyond host-approved global security limits.
+
+---
+
+# 8. Component Model & WIT Contracts
+
+All tools must be deployed as **WASM Components** targeting **WASI Preview 2**.
+
+## 8.1 Tool WIT Contract & World Definition (MVP)
+
+Each tool component must target the `wasmcp-tool` world. The component's `get-tools()` export is the **Single Source of Truth** for tool schemas and intrinsic safety hints—extracted once at `wasmcp install`, cached in `registry.lock`, and mapped directly to MCP `tools/list` fields including standard `ToolAnnotations` and optional `outputSchema`:
+
+```wit
+package wasmcp:tool@0.3.0;
+
+interface types {
+    enum access-level {
+        read-only,
+        mutating,
+        destructive,
+    }
+
+    record tool-info {
+        name: string,
+        description: string,
+        /// JSON Schema (Draft 2020-12) describing tool arguments.
+        input-schema: string,
+        /// Optional JSON Schema describing structuredContent output.
+        output-schema: option<string>,
+        /// Mapped to MCP ToolAnnotations (readOnlyHint / destructiveHint).
+        access-level: access-level,
+        /// Mapped to MCP ToolAnnotations.idempotentHint.
+        idempotent: bool,
+        /// Mapped to MCP ToolAnnotations.openWorldHint (external side effects / network).
+        open-world: bool,
+        supports-dry-run: bool,
+        requires-approval: bool,
+    }
+
+    record invocation-context {
+        trace-id: string,
+        span-id: string,
+        session-id: option<string>,
+        agent-profile: option<string>,
+        dry-run: bool,
+    }
+
+    record tool-error {
+        code: string,
+        message: string,
+        /// Indicates whether transient retry with backoff is safe.
+        retryable: bool,
+    }
+}
+
+/// Host-provided scoped configuration & secret access.
+interface config {
+    get: func(key: string) -> option<string>;
+}
+
+/// Host-provided structured logging (automatically correlated & redacted).
+interface logging {
+    enum level { debug, info, warn, error }
+    log: func(level: level, message: string);
+}
+
+/// Optional host-provided SQLite capability (enforces SQLITE_OPEN_READONLY & query timeouts).
+interface sqlite {
+    query: func(db-alias: string, sql: string, params-json: string) -> result<string, string>;
+    execute: func(db-alias: string, sql: string, params-json: string) -> result<u64, string>;
+}
+
+interface tool {
+    use types.{tool-info, invocation-context, tool-error};
+
+    get-tools: func() -> list<tool-info>;
+
+    call-tool: func(
+        ctx: invocation-context,
+        tool: string,
+        input-json: string,
+    ) -> result<string, tool-error>;
+}
+
+/// Standard world implemented by wasmcp tool components.
+world wasmcp-tool {
+    import config;
+    import logging;
+    export tool;
+}
+
+/// Extended world for database-backed components using host-enforced SQLite.
+world wasmcp-sqlite-tool {
+    import config;
+    import logging;
+    import sqlite;
+    export tool;
+}
+```
+
+## 8.2 Planned Multi-Agent & A2A WIT Contracts (Post-MVP)
+
+To prevent the sync/async event-loop conflicts observed in Python multi-agent hosts, the Rust host runtime owns all async networking, SSE streams, and task pumps, exposing clean WIT interfaces to guest components:
+
+```wit
+package wasmcp:agent@0.2.0;
+
+/// Implemented by local sub-agent components (AgentTool).
+interface agent {
+    record agent-message {
+        session-id: option<string>,
+        message: string,
+    }
+
+    invoke: func(req: agent-message) -> result<string, string>;
+}
+
+/// Imported from the host by orchestrator components to delegate via A2A.
+interface a2a-client {
+    record task-handle {
+        task-id: string,
+        status: string,
+    }
+
+    execute-skill: func(
+        server: string,
+        skill: string,
+        message: string,
+        task-id: option<string>,
+    ) -> result<task-handle, string>;
+
+    get-task-status: func(task-id: string) -> result<string, string>;
+    cancel-task: func(task-id: string) -> result<_, string>;
+}
+```
+
+---
+
+# 9. Manifest & Declarative Topology Specification
+
+## 9.1 Component Manifest (MVP)
+
+To eliminate schema drift, tool definitions (`name`, `description`, `input_schema`, `access_level`) live exclusively inside the component via `get-tools()`. The TOML manifest declares **scoped security capabilities, resource limits, host-injected config keys, and optional host policy overrides**:
+
+```toml
+id = "git"
+version = "0.3.0"
+component = "git.wasm"
+# Optional expected digest verified at install time (auto-pinned in registry.lock)
+sha256 = "..."
+
+[permissions.filesystem]
+read = ["$WORKSPACE"]
+write = []
+
+[permissions.network]
+outbound = []
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 15000
+max_memory_mb = 64
+max_fuel = 10_000_000
+max_output_bytes = 65536
+
+[config]
+# Host-injected settings (never passed through LLM tool arguments)
+required_keys = []
+optional_keys = ["default_branch"]
+
+# Optional host policy overrides (can only tighten, never weaken, component safety hints)
+[tool_overrides.git_diff]
+max_output_bytes = 131072
+```
+
+Example scoped database & network manifest snippet:
+
+```toml
+[permissions.sqlite]
+databases = [
+  { alias = "main", path = "$WORKSPACE/data.db", mode = "read_only" }
+]
+
+[permissions.network]
+outbound = ["api.github.com:443"]
+```
+
+## 9.2 Agent Profile & Topology Manifest (MVP Profiles / Post-MVP Topologies)
+
+Inspired by configuration-over-code multi-agent architectures, `wasmcp` supports declarative profiles (MVP) that extend into full multi-agent topologies (v0.3) with strict load-time schema validation:
+
+```toml
+# ~/.wasmcp/profiles/devops-team.toml
+
+[profile.analyzer]
+description = "Read-only diagnostic agent profile"
+max_access_level = "read_only"
+enabled_tools = ["read_file", "list_directory", "git_status", "git_log", "git_diff", "tables", "query"]
+
+[profile.fixer]
+description = "Controlled remediation agent profile"
+max_access_level = "destructive"
+disabled_tools = []
+require_approval_for = ["destructive"]
+default_dry_run = false
+
+[profile.coordinator]
+description = "Pure orchestrator profile — no direct operational tools"
+max_access_level = "mutating"
+enabled_tools = ["list_sessions", "load_session", "save_memory", "retrieve_memory"]
+```
+
+Load-time validation rules:
+- `enabled_tools` and `disabled_tools` are **mutually exclusive** per profile.
+- All referenced tool names must resolve (no dangling tool references).
+- Tools exceeding a profile's `max_access_level` are rejected at load time.
+- In multi-agent topologies (v0.3), static analysis detects **capability overlaps** and **cyclic delegation DAGs** before runtime start.
+
+## 9.3 Project-Local Configuration (`.wasmcp.toml`)
+
+Optional repository-scoped configuration discovered from `--workspace` (merged strictly via least-privilege intersection with `~/.wasmcp/`):
+
+```toml
+# <workspace>/.wasmcp.toml
+default_profile = "analyzer"
+
+[limits]
+max_output_bytes = 32768
+
+[components.sqlite]
+databases = [
+  { alias = "main", path = "./dev.db", mode = "read_only" }
+]
+
+[components.git.config]
+default_branch = "main"
+```
+
+---
+
+# 10. Security Model & Defense-in-Depth
+
+## 10.1 Guiding Principle
+
+**Deny by default.** No component receives host, filesystem, network, or secret access unless explicitly granted in its manifest, approved by host configuration, and permitted by the active Agent Profile.
+
+## 10.2 Six-Layer Defense-in-Depth Model
+
+Adapted from the multi-agent security spectrum and production hardening guidelines:
+
+1. **Scoped WASI Capability Sandboxing & Digest Pinning (MVP):**
+   - Replaces full-user OS permissions of local STDIO MCP servers.
+   - All installed components are **SHA-256 pinned** in `registry.lock` and verified prior to loading.
+   - Capabilities are explicitly **scoped** rather than global flags, mapped directly to Wasmtime WASI Preview 2 context bindings and host interfaces:
+     - Filesystem: `permissions.filesystem.read` / `write` (explicit directory allowlists such as `$WORKSPACE` bound via `--workspace <dir>`, with WASI preopen symlink-escape isolation)
+     - Network: `permissions.network.outbound` (explicit `host:port` egress allowlist)
+     - Database: `permissions.sqlite.databases` (explicit alias, path, and `read_only` vs. `read_write` mode enforced by host `wasmcp:sqlite`)
+     - State: `permissions.state` (component-scoped persistent KV/files under `~/.wasmcp/state/<id>/`)
+     - Process: `permissions.process.execute` (explicitly disabled by default)
+2. **Mediated Fine-Grained Tool Access & Role Separation (MVP):**
+   - Prefer narrow, structured tools (`read_file`, `git_status`) over unrestricted shell wrappers.
+   - Enforce read-only vs. mutating boundaries (e.g., *Analyzer* vs. *Fixer*) at the runtime profile and WASI linking layer rather than relying on LLM system prompts.
+3. **Runtime Input, Output & Resource Guardrails (MVP):**
+   - Strict JSON Schema validation and unknown-parameter rejection.
+   - Fuel, memory, Epoch-Interrupted wall-clock timeout, and `max_output_bytes` caps mitigate self-DoS, blocking hangs, infinite loops, and context-window overflow.
+4. **Credential Isolation & Redaction (MVP):**
+   - Secrets (API keys, DB credentials, OAuth tokens) are injected strictly by the host via `config.toml` / `.wasmcp.toml` secret references (`wasmcp:config/store`)—never placed in LLM prompts or tool input parameters.
+   - Automatic regex/pattern redaction scrubs credentials and PII before logs or errors are persisted or returned.
+5. **Tamper-Resistant Human-in-the-Loop (HITL) Escalation Policy (MVP Hook / v0.2 Workflow):**
+   - Operations tagged `destructive` or `requires_approval = true` never execute silently under restricted profiles.
+   - The runtime enforces a **safety-first skip-and-report** behavior returning `ApprovalRequiredError` with exact parameters, optional dry-run preview, and a short-lived cryptographic **`approval_id`** (`sha256(tool || canonical_input_json || agent_profile || nonce || expires_at)`).
+   - Confirmation occurs strictly **out-of-band** via the host/user (cannot be forged by the LLM), and re-execution verifies the exact parameter digest and TTL before proceeding.
+6. **Production & Cross-Cluster Security (Post-MVP):**
+   - **Two-Layer Auth:** Bearer API keys (`Authorization: Bearer <key>`) authenticating clients + short-TTL opaque `session_token`s scoping execution context and credentials.
+   - **Transport & Network Hardening:** TLS/mTLS everywhere, localhost/private binding for Admin APIs, Kubernetes `NetworkPolicy` (ingress + egress filtering), non-root/seccomp containers, and multi-key rate limiting.
+
+---
+
+# 11. Tool Lifecycle
+
+## 11.1 Installation
+
+```bash
+wasmcp install git.wasm
+```
+
+Actions:
+1. Validate component binary (WASI Preview 2 Component Model & `wasmcp-tool` world check) and manifest schema.
+2. Compute and pin the binary's **SHA-256 digest** (matching manifest `sha256` if specified).
+3. Instantiate the component in a zero-capability sandbox, invoke `get-tools()`, and validate all returned JSON Schemas (`input-schema` / `output-schema`).
+4. Pre-compile the AOT artifact (`*.cwasm`) into `~/.wasmcp/cache/`, store the component and manifest, and update `registry.lock` with pinned hashes and cached tool metadata.
+
+## 11.2 Discovery
+
+```bash
+wasmcp list
+```
+
+Displays installed components, their tools, `access_level`, and required capabilities. During MCP runtime startup, `tools/list` dynamically exposes only tools permitted by the active profile.
+
+## 11.3 Invocation (4-Stage Tool Call Lifecycle)
+
+Aligned with the four observability/debugging stages of agent tool use:
+
+1. **Tool Selection (Host/LLM):** Client receives profile-filtered catalog via `tools/list` and selects a tool.
+2. **Parameter Construction (Host/LLM):** Client submits `tools/call` with JSON arguments.
+3. **Host Validation & Sandboxed Execution (`wasmcp`):**
+   - Generate/propagate `trace_id` and `span_id`.
+   - Enforce active Agent Profile (`enabled_tools`/`disabled_tools`, `max_access_level`).
+   - Validate arguments against `inputSchema` (reject zombie parameters).
+   - Check HITL approval / dry-run policy and (post-MVP) rate limit / circuit breaker.
+   - Verify component SHA-256 digest and load pre-compiled `Component` from cache.
+   - Construct scoped WASI Context (workspace preopens, allowlisted egress, host capability bindings + injected config).
+   - Create fresh Wasmtime `Store` with fuel, memory, and Epoch-Interruption deadline (wired to `notifications/cancelled`).
+   - Execute `call-tool(ctx, tool, input-json)` and enforce `max_output_bytes` truncation guardrail.
+   - Destroy `Store` and emit structured `tool.complete` / `error.occurred` telemetry (redacted).
+4. **Result Interpretation & Verification (Host/LLM):**
+   - Structured output (or non-fatal `isError: true` diagnostic) is returned to the client.
+   - Raw execution logs remain separate from agent narratives for independent verification against hallucination.
+
+---
+
+# 12. Runtime Model & Resilience
+
+## 12.1 Execution & Session Isolation (MVP)
+
+`Engine` and pre-compiled `Component` artifacts (`*.cwasm`) are loaded and cached once; each invocation runs in a fresh Wasmtime `Store` + `Instance`:
+
+```text
+MCP Request ─▶ Policy/Schema Gate ─▶ Cached Component + Fresh Store ─▶ Execute (Fuel + Epoch) ─▶ Output Cap ─▶ Destroy Store
+```
+
+Advantages:
+- **Native Session & Linear-Memory Isolation:** Zero cross-invocation or cross-agent memory leakage; prevents context/state contamination across parallel agent runs.
+- **Low Latency Without Sacrificing Isolation:** Reusing the compiled `Component` keeps fresh-store instantiation in the sub-millisecond range even without instance pooling.
+- **Deterministic Cancellation:** Combining Wasmtime **Epoch Interruption** with async host I/O timeouts and MCP `notifications/cancelled` ensures both CPU loops and blocking host calls terminate cleanly.
+- **Reproducibility & Simplicity:** Deterministic teardown without memory leaks or stale connections.
+
+Disadvantage:
+- Slight per-call initialization overhead for stateful/heavy guest initialization (accepted for MVP; mitigated via optional instance pooling in v0.2).
+
+## 12.2 Resilience & Recoverability
+
+To handle non-deterministic agent behavior and transient external failures:
+
+- **Error Classification (MVP):** Component errors carry `retryable: bool`. Host/client policies retry transient failures (network/timeout) using **exponential backoff with random jitter** and fail fast on permanent errors (validation/permission/unknown tool).
+- **Per-Tool Circuit Breakers (v0.2):** State machine (`Closed -> Open -> Half-Open`) trips on consecutive failure rate thresholds (e.g., >50% failures over 10 calls) to prevent cascading delays and runaway agent retries.
+- **Graceful Degradation Tiers & Kill Switches (v0.2 / v1.0):** Runtime feature flags / profile overrides allow instant downgrade (e.g., disabling `mutating`/`destructive` tools globally while keeping read-only diagnostics and notifications online).
+- **Checkpointing & Idempotent Recovery (v0.2 / v0.3):** Long-running multi-agent workflows persist checkpoints (`workflow_id`, `correlation_id`, completed steps, deduplication tokens) to durable state; `idempotent = true` metadata enables safe replay without duplicate side effects.
+
+---
+
+# 13. Error Handling
+
+## 13.1 Requirements
+
+- Deterministic, structured error responses
+- Never crash the `wasmcp` runtime or terminate the host process due to guest traps, panics, or OOMs
+- **Non-Fatal Tool Execution Semantics:** Tool execution failures (`InvocationError`, `ValidationError`, `PermissionError`, `ApprovalRequiredError`, `TimeoutError`) are returned to the MCP client as structured MCP tool error results (`isError: true`) rather than aborting the MCP session—allowing the calling LLM agent to inspect the error and self-correct.
+- **Protocol-Level Errors:** Malformed JSON-RPC requests, unknown methods (`-32601`), unknown tools (`-32602`), or expired sessions (`-32002`, post-MVP) return standard JSON-RPC 2.0 error objects.
+
+## 13.2 Error Categories
+
+```text
+ManifestError          # Invalid component/profile manifest or mutually exclusive filters
+LoadError              # Missing or invalid WASM Component binary
+IntegrityError         # Component SHA-256 digest mismatch against registry.lock
+ValidationError        # JSON Schema mismatch, missing required field, or unknown/zombie parameter
+PermissionError        # Denied WASI capability or tool blocked by active Agent Profile
+ApprovalRequiredError  # Destructive/restricted operation requires out-of-band HITL confirmation
+CancelledError         # Invocation cancelled via MCP notifications/cancelled (Epoch Interruption)
+TimeoutError           # Execution exceeded configured wall-clock limit
+ResourceLimitError     # Exceeded Wasmtime fuel budget, memory cap, or rate limit
+CircuitOpenError       # Tool circuit breaker is currently open (post-MVP)
+RuntimeError           # Wasmtime trap, OOM, or guest panic safely contained
+InvocationError        # Tool-reported domain error (with retryable flag)
+SerializationError     # Malformed JSON payload or UTF-8 boundary failure
+SessionError           # Missing, revoked, or expired session token (post-MVP)
+A2AError               # Remote A2A discovery, transport, or task lifecycle error (post-MVP)
+```
+
+---
+
+# 14. Multi-Agent Architecture & A2A Integration (Post-MVP Design)
+
+While v0.1 focuses on single-node MCP tool execution, `wasmcp`'s interfaces are explicitly architected to support production multi-agent systems combining **MCP** and **A2A**:
+
+## 14.1 Dual-Protocol Division of Responsibility
+
+| Concern | Protocol | Role in `wasmcp` |
+|---|---|---|
+| Structured tool & API invocation | **MCP** (STDIO / Streamable HTTP) | Deterministic, schema-validated access to files, Git, SQLite, Slack/comms, memory stores |
+| Autonomous agent delegation | **A2A** (JSON-RPC 2.0 + SSE) | Coarse-grained, stateful, natural-language task delegation across specialized or remote agents |
+
+## 14.2 Unified Tool & Agent Abstraction
+
+Following the late-binding indirection pattern, orchestrators interact with four underlying execution types through one uniform tool catalog:
+
+1. **Local WASM Tool** — direct in-process Component Model execution
+2. **Remote MCP Tool** — proxied over Streamable HTTP
+3. **`AgentTool`** — local sub-agent WASM component with isolated session, system prompt, and scoped profile (so sub-agent tool loops never bloat the parent's context window)
+4. **`A2ATool`** — auto-generated per skill discovered from a remote Agent Card (`<server>_<skill>`), accepting `{ message, task_id? }`
+
+## 14.3 Supported Orchestration Topologies
+
+`wasmcp` profiles, isolated stores, and A2A task primitives support all six multi-agent orchestration patterns:
+- **Sequential:** Disjoint per-stage profiles (`collector` -> `processor` -> `visualizer`) with validated handoff schemas.
+- **Parallel:** Concurrent isolated component instances with fan-in synthesis or validator/judge arbitration.
+- **Hierarchical:** Pure `Coordinator` profile (memory + delegation tools only) delegating to specialized `Analyzer` (read-only), `Fixer` (mutating + HITL), `Validator`, and `Notifier` (comms MCP) agents.
+- **Event-Driven:** Asynchronous pub/sub triggers backed by trace-correlated structured events.
+- **Collaborative:** Peer negotiation constrained by hard interaction-turn caps and conflict guards.
+- **Hybrid:** Combinations such as hierarchical control with event-driven alerts and parallel verification.
+
+## 14.4 A2A Protocol Integration (v0.3)
+
+- **Core Primitives:** Agent Card (`GET /.well-known/agent-card.json` declaring `capabilities`, `preferredTransport: "JSONRPC"`, `securitySchemes`, and `skills`), `Task` (`task_id`), `Message`, `Part` (`text`, `file`, `data`), and `Artifact`.
+- **Communication Modes:** Synchronous JSON-RPC request/response, real-time SSE streaming for long-running tasks, and asynchronous push notifications.
+- **Host-Managed Async Bridge:** The Rust runtime manages remote `A2AClient` registries, background task streaming (`MessagePump`), and non-blocking execution, automatically exposing task lifecycle tools (`a2a_list_tasks`, `a2a_task_status`, `a2a_send_message`, `a2a_cancel_task`).
+
+## 14.5 Context Engineering, State Isolation & Conflict Prevention
+
+- **Session Isolation:** Each agent/component instance maintains an isolated session and linear memory; cross-cycle state and deduplication use explicit external memory tools (`memory.wasm`) with periodic cycle resets to prevent context rot and token overflow.
+- **Context Layering Guidance:** Host orchestrators integrating `wasmcp` should order prompt/context layers from most stable to most volatile (`permanent -> project -> session -> dynamic`) to preserve KV/prefix caching, and stamp inter-agent handoff data with **TTLs** to prevent stale-state (TOCTOU) actions.
+- **Conflict Resolution & Deadlock Prevention:**
+  - Priority precedence hierarchy: `Security > Compliance > Business Logic > Automation`.
+  - Deploy-time static checks for overlapping write capabilities and cyclic delegation DAGs.
+  - Runtime **TTL-expiring exclusive resource leases** and optimistic concurrency version checks to prevent race conditions and permanent lockouts on agent crash.
+
+---
+
+# 15. Built-in Example Components
+
+All built-in components demonstrate strict JSON Schemas, narrow single-purpose tools, and explicit `access_level` annotations for read-only vs. mutating role separation.
+
+## 15.1 `filesystem.wasm`
+- `read_file` (`read_only`, `idempotent`)
+- `list_directory` (`read_only`, `idempotent`)
+- `write_file` (`mutating`, `supports_dry_run`)
+
+## 15.2 `git.wasm`
+Preferred backend: `gitoxide` (compiled for `wasm32-wasip2` with `default-features = false`, single-threaded, `no-mmap` WASI-compatible feature set)
+- `git_status` (`read_only`, `idempotent`)
+- `git_log` (`read_only`, `idempotent`)
+- `git_diff` (`read_only`, `idempotent`)
+
+## 15.3 `sqlite.wasm`
+Preferred architecture: targets `wasmcp-sqlite-tool`, delegating SQL execution to the host-provided `wasmcp:sqlite` capability interface so the host enforces native `SQLITE_OPEN_READONLY`, query timeouts, and path scoping (avoiding fragile POSIX `fcntl` file-locking in WASI C builds and preventing SQL `PRAGMA`/`ATTACH` write bypasses).
+- `tables` (`read_only`, `idempotent`)
+- `query` (`read_only`, `idempotent` — host-enforced read-only connection)
+- `execute` (`destructive`, `supports_dry_run`, `requires_approval`)
+
+## 15.4 `memory.wasm` (Session & Cross-Cycle State — MVP Optional / v0.2 Built-in)
+Focused single-purpose memory tools enabling multi-agent state persistence and operation deduplication without context bloat:
+- `list_sessions` (`read_only`, `idempotent`)
+- `load_session` (`read_only`, `idempotent`)
+- `get_session_id` (`read_only`, `idempotent`)
+- `delete_session` (`destructive` — includes runtime guard forbidding deletion of the active session)
+- `save_memory` (`mutating`, `idempotent`)
+- `retrieve_memory` (`read_only`, `idempotent`)
+
+## 15.5 Multi-Language Reference Component (Post-MVP / v0.2)
+A minimal reference tool implemented in a non-Rust language (e.g., Go via TinyGo or TypeScript via `jco`) targeting `wasmcp-tool` to continuously validate true language-independence of the WIT contract and tooling.
+
+---
+
+# 16. SDK & Testing Support
+
+## Language
+Rust only for MVP (additional languages supported via standard WASI Preview 2 / WIT toolchains post-MVP).
+
+## Goals
+Minimize boilerplate and enforce schema/safety discipline at compile time:
+- Automatic WIT binding generation (`wasmcp-tool` world)
+- Automatic `get-tools()` metadata & JSON Schema generation (`input_schema` / optional `output_schema`) from strongly typed Rust structs (`schemars`) — maintaining the component as Single Source of Truth
+- Capability & limits manifest scaffolding (`*.toml`)
+- Built-in testing utilities:
+  - Isolated unit/integration harness simulating scoped WASI capabilities, `wasmcp:config`, and resource limits
+  - **Tool Shadowing** mode (v0.2): replaces destructive tools with no-op shadow recorders during dev/staging runs to validate agent tool chains safely
+
+Example:
+
+```rust
+#[derive(Deserialize, JsonSchema)]
+struct GitStatusInput {
+    path: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct GitStatusOutput {
+    branch: String,
+    dirty: bool,
+    changed_files: Vec<String>,
+}
+
+#[wasmcp_tool(
+    description = "Get repository status",
+    access = "read_only",
+    idempotent = true,
+    open_world = false
+)]
+fn git_status(input: GitStatusInput) -> Result<GitStatusOutput, ToolError> {
+    // ...
+}
+```
+
+---
+
+# 17. Command Line Interface
+
+## Required Commands (MVP)
+
+### Start MCP Server
+```bash
+wasmcp serve [--profile <name>] [--workspace <dir>]
+```
+
+### Direct Tool Invocation (Local Testing & Dry-Run)
+```bash
+wasmcp call <tool> --input '<json>' [--profile <name>] [--workspace <dir>] [--dry-run]
+```
+Invokes a tool directly through the full policy, schema, sandbox, and observability pipeline without requiring an external MCP client.
+
+### Install Component
+```bash
+wasmcp install <component.wasm> [--manifest <manifest.toml>]
+```
+
+### Remove Component
+```bash
+wasmcp remove <component-id>
+```
+
+### List Components & Tools
+```bash
+wasmcp list [--profile <name>]
+```
+
+### Inspect Component
+```bash
+wasmcp info <component-id>
+```
+
+### Validate Manifests & Profiles
+```bash
+wasmcp validate <manifest-or-profile-path>
+```
+Checks TOML/JSON Schema validity, scoped capability declarations, mutually exclusive `enabled_tools`/`disabled_tools`, and (v0.3) delegation DAG cycles / capability overlaps.
+
+### Runtime & Registry Diagnostics
+```bash
+wasmcp doctor [--workspace <dir>]
+```
+Verifies Wasmtime engine support, `registry.lock` SHA-256 component integrity, profile consistency, and presence of all required host config keys/secrets.
+
+## Planned Commands (Post-MVP)
+- `wasmcp serve --transport http --port 8080 --a2a-port 9999 --admin-port 9998`
+- `wasmcp test <component> [--shadow]` (sandboxed execution & tool shadowing)
+- `wasmcp replay <trace-id>` (deterministic trace replay for debugging)
+
+---
+
+# 18. Observability, Tracing & Debugging ("Glass Box")
+
+## 18.1 Structured Telemetry & Span Hierarchy (MVP)
+
+All runtime logs are emitted to `stderr` (preserving `stdout` exclusively for STDIO JSON-RPC framing) using a SemVer-versioned JSON schema aligned with OpenTelemetry tracing semantics:
+
+Log levels: `INFO`, `WARN`, `ERROR`
+
+Standardized event taxonomy:
+- `tool.invoke`
+- `tool.complete`
+- `policy.deny`
+- `guardrail.trigger`
+- `approval.requested`
+- `error.occurred`
+
+Example structured event:
+
+```json
+{
+  "schema_version": "1.0.0",
+  "timestamp": "2026-12-10T15:00:00Z",
+  "level": "INFO",
+  "event_type": "tool.complete",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "span_id": "00f067aa0ba902b7",
+  "parent_span_id": "b7ad6b7169203331",
+  "correlation_id": "req-91a4c",
+  "session_id": "sess-0194",
+  "agent_profile": "analyzer",
+  "component": "git",
+  "tool": "git_status",
+  "access_level": "read_only",
+  "duration_ms": 14,
+  "fuel_consumed": 42810,
+  "status": "ok"
+}
+```
+
+## 18.2 Anti-Hallucination & Privacy Controls
+
+- **Raw Execution Log Separation:** Tool inputs, outputs, and statuses are recorded independently of agent summaries so evaluators and operators can verify claimed actions against ground-truth execution logs.
+- **Automatic Redaction:** Secrets, Bearer tokens, and configurable PII patterns are redacted at the instrumentation layer before serialization.
+
+## 18.3 Metrics, KPIs & Debugging Workflows (Post-MVP)
+
+- **Core Metrics:** Tool call success/error/timeout rates, latency percentiles (`p50`/`p95`/`p99`), fuel & memory consumption, guardrail/HITL trigger counts, and circuit-breaker activations.
+- **OpenTelemetry Export:** OTLP export for Jaeger, Grafana Tempo, Datadog, or LangSmith correlation alongside parent LLM spans.
+- **Debugging Workflows:** Deterministic **trace replay**, comparative diffing of successful vs. failed tool chains, and **tool shadowing** for safe staging validation.
+
+---
+
+# 19. Deployment & Operations
+
+## 19.1 Local-First Deployment (MVP)
+- Single statically linked binary (`wasmcp`) plus local `~/.wasmcp/` component registry.
+- Zero external daemon dependencies; launched on demand by MCP hosts over STDIO.
+
+## 19.2 Production Multi-Agent Deployment Model (Post-MVP)
+
+Adapted from dual-cluster multi-agent production patterns:
+
+- **Control-Plane vs. Worker-Plane Separation:** Orchestrator/coordinator runtimes run in an isolated control plane, communicating over A2A/MCP with worker-plane `wasmcp` runtimes co-located with target environments—minimizing blast radius and keeping the control plane operational during worker outages.
+- **Single-Leader Execution:** Autonomous/proactive multi-agent loops run as single active replicas or use leader election to prevent duplicate operations and concurrent remediation races.
+- **Dual-Port Service Layout & Health Probes:**
+  - Protocol port (`MCP` / `A2A`) with `GET /.well-known/agent-card.json` serving as Kubernetes liveness and readiness probes.
+  - Isolated Admin API port for session lifecycle management (bound privately / restricted via `NetworkPolicy`).
+- **Service Discovery Tiers:** Static config (dev) -> Kubernetes DNS -> Service Mesh (Istio/Linkerd with mTLS) -> Dynamic capability registry (Consul).
+- **Hardened Runtime Baseline:** `runAsNonRoot: true`, `seccompProfile: RuntimeDefault`, Linux `capabilities.drop: ["ALL"]`, external secrets operators (Vault / cloud secret managers), and strict ingress/egress `NetworkPolicy`.
+
+---
+
+# 20. Packaging
+
+Artifacts:
+
+```text
+wasmcp
+filesystem.wasm
+git.wasm
+sqlite.wasm
+memory.wasm
+```
+
+Distribution:
+- GitHub Releases
+- Cargo Install
+- Homebrew Tap (future)
+- OCI Component Artifacts (future)
+
+---
+
+# 21. Success Criteria (MVP — v0.1)
+
+The MVP is considered complete when:
+
+- MCP-compatible clients can connect over STDIO and complete the JSON-RPC 2.0 lifecycle (`initialize`, `notifications/initialized`, `tools/list` with `inputSchema` & `ToolAnnotations`, `tools/call`, and `notifications/cancelled`)
+- WASM Components (`wasmcp-tool` / WASI Preview 2) can be dynamically installed, SHA-256 pinned, AOT-cached, and loaded with `get-tools()` as Single Source of Truth
+- Tool discovery respects active Agent Profiles (`enabled_tools` / `disabled_tools`, `max_access_level`) and project-local `.wasmcp.toml` configuration
+- Pre-execution validation rejects malformed or unrecognized ("zombie") parameters with structured non-fatal errors, and post-execution guardrails enforce `max_output_bytes` truncation
+- Scoped WASI capability restrictions, Epoch-Interrupted timeouts, memory caps, fuel limits, and tamper-resistant HITL approval tokens are enforced without crashing the host runtime
+- Host-side config/secret injection (`wasmcp:config/store`) works without exposing secrets to LLM inputs or logs
+- Structured, correlation-ID-tagged JSON logs are emitted to `stderr` with automatic redaction
+- Developer CLI workflows (`wasmcp call`, `wasmcp validate`, `wasmcp doctor`) function reliably
+- macOS (Apple Silicon) and Linux (`x86_64` / `ARM64`) support are verified
+- Built-in example tools (`filesystem.wasm`, `git.wasm`, `sqlite.wasm`) are operational and tested
+
+---
+
+# 22. Future Roadmap
+
+## Version 0.2 — Remote MCP, Guardrails, Bridge & State
+- Streamable HTTP MCP transport (`2025-11-25`), remote MCP server proxying, and MCP lifecycle notifications (`notifications/progress`, `notifications/tools/list_changed`)
+- **Legacy STDIO MCP Wrapper Bridge:** Optional adapter allowing existing Python/Node MCP servers to be wrapped behind `wasmcp` profiles, schema validation, `max_output_bytes`, HITL gates, and Glass-Box telemetry
+- Composable Wasm guardrail middleware (circuit breakers, rate limiting, PII/compliance filters, interactive HITL approval workflows)
+- `memory.wasm` built-in component and durable workflow checkpointing
+- Multi-language reference component (Go/TinyGo or TypeScript/`jco`) validating WIT portability
+- Optional instance pooling (complementing MVP AOT `.cwasm` caching for stateful/heavy components)
+- Improved Rust SDK with **tool shadowing** and fault-injection test harnesses
+- Optional MCP Resources and MCP Prompts support
+
+## Version 0.3 — Multi-Agent & A2A Protocol
+- Native **A2A Gateway** (`/.well-known/agent-card.json`, JSON-RPC 2.0, SSE streaming, push notifications)
+- Host-managed async A2A bridge and auto-exposed task lifecycle tools (`a2a_list_tasks`, `a2a_task_status`, `a2a_send_message`, `a2a_cancel_task`)
+- Unified `AgentTool` (local WASM sub-agents) and `A2ATool` (remote A2A skill proxies)
+- Declarative multi-agent topology manifests with static DAG cycle & capability-overlap validation
+- Isolated Admin API with Bearer auth and short-TTL scoped sessions
+- Component signing and remote component registry
+
+## Version 1.0 — Enterprise Multi-Agent Platform
+- Enterprise policy engine, RBAC, and multi-user tenancy
+- Control-plane / worker-plane Kubernetes deployment blueprints with leader election & mTLS
+- Full OpenTelemetry (OTLP) distributed tracing, KPI dashboards, and deterministic **trace replay**
+- Graceful degradation tiers and runtime kill switches
+- Runtime conflict detection with TTL-expiring exclusive resource leases
+- Hot-reload, tool dependency graph, registry federation, and OCI distribution support
+
+## Future Directions (Post-1.0)
+- **Multi-Modal Binary & Streaming Artifacts:** First-class WIT/A2A support for image, audio, video, and structured scientific/binary artifacts beyond `text/plain`.
+- **World-Model & Simulation Pre-Execution Hooks:** Pluggable simulation/dry-run environments allowing agents to test action consequences before committing real-world mutations.
+- **Collaborative & Adversarial Fan-Out Primitives:** Low-overhead WASM instance forking for parallel trajectory exploration and consensus/judge evaluation.
+- **Autonomous Agent Economics & Budget Primitives:** Native token/cost spend-caps, cryptographic agent identities, verifiable receipts, and integration with emerging agent payment protocols (e.g., **AP2**).

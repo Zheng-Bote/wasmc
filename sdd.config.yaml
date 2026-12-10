@@ -1,0 +1,61 @@
+version: 1
+profile: standard
+language: en
+# Pipeline profile (ADR 0009): "bmad" adds initiative and epics and enables SDD-080 to SDD-082.
+# pipeline: "bmad"
+
+# Base for `git diff <base>...HEAD` in pre-merge. Empty = auto-detect
+# ($GITHUB_BASE_REF, @{upstream} except a feature branch's own remote copy, main, master).
+base_ref: ""
+
+artifacts:
+  constitution: "constitution.md"
+  adr: "docs/adr"
+  prd: "docs/prd"
+  design: "docs/design"
+  plans: "docs/plans"
+  archive: "docs/archive"
+  # Documentation/exploration: does not trigger feature checks.
+  docs:
+    - "docs/notes"
+    - "docs/requirements.md"
+  # Architecture documentation following arc42 (sdd new --type arc42), updated on each release.
+  architecture: "docs/arc42.md"
+  # Macro-level initiative with requirements R-<n> (ADR 0009, only for pipeline: bmad).
+  initiative: "docs/initiative.md"
+
+tests:
+  # Rust integration and unit test files checked for AC-<n> traceability (SDD-022 / SDD-025).
+  include:
+    - "tests/**/*.rs"
+    - "crates/**/tests/**/*.rs"
+    - "components/**/tests/**/*.rs"
+    - "**/*_test.rs"
+    - "**/tests.rs"
+
+thresholds:
+  # Architectural layers of wasmcp as path globs (aligned with constitution.md).
+  layers:
+    - "wit/**"
+    - "crates/wasmcp-cli/**"
+    - "crates/wasmcp-mcp/**"
+    - "crates/wasmcp-policy/**"
+    - "crates/wasmcp-dispatcher/**"
+    - "crates/wasmcp-runtime/**"
+    - "crates/wasmcp-telemetry/**"
+    - "crates/wasmcp-sdk/**"
+    - "components/**"
+  # PRD and Tech Spec are required when touched_paths matches
+  # OR at least min_layers_touched architectural layers are modified.
+  feature_artifacts_required_when:
+    min_layers_touched: 2
+    touched_paths:
+      - "wit/**"
+
+exclude:
+  - target/**
+  - vendor/**
+  - node_modules/**
+  - .git/**
+  - "**/*.cwasm"
+  - "**/*.wasm"
