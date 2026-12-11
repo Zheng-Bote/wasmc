@@ -1,11 +1,12 @@
 ---
 feature: v03-a2a-gateway
-status: accepted
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
   - crates/wasmcp-mcp/**
   - crates/wasmcp-cli/**
+release: v0.3.0
 ---
 
 # Tech Spec — Native A2A Gateway & Host-Managed A2ATool Bridge (`v03-a2a-gateway`)

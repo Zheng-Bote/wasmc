@@ -1,7 +1,8 @@
 ---
 feature: v03-a2a-gateway
-status: accepted
+status: archived
 archive-after:
+release: v0.3.0
 ---
 
 # Plan — Native A2A Gateway & Host-Managed A2ATool Bridge (`v03-a2a-gateway`)

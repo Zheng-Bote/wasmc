@@ -1,6 +1,6 @@
 ---
 feature: v03-admin-api-and-signing
-status: accepted
+status: archived
 archive-after:
 touches:
   - Cargo.toml
@@ -9,6 +9,7 @@ touches:
   - crates/wasmcp-policy/**
   - crates/wasmcp-mcp/**
   - crates/wasmcp-cli/**
+release: v0.3.0
 ---
 
 # PRD — Isolated Admin & Session API + Ed25519 Component Signing (`v03-admin-api-and-signing`)

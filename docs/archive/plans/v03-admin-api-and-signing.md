@@ -1,7 +1,8 @@
 ---
 feature: v03-admin-api-and-signing
-status: accepted
+status: archived
 archive-after:
+release: v0.3.0
 ---
 
 # Plan — Isolated Admin & Session API + Ed25519 Component Signing (`v03-admin-api-and-signing`)

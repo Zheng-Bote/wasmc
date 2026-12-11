@@ -1,6 +1,6 @@
 ---
 feature: v03-agent-tool-and-topologies
-status: accepted
+status: archived
 archive-after:
 touches:
   - wit/**
@@ -10,6 +10,7 @@ touches:
   - crates/wasmcp-dispatcher/**
   - crates/wasmcp-cli/**
   - components/ref-agent/**
+release: v0.3.0
 ---
 
 # Tech Spec — `wasmcp:agent` WIT Contract, Local `AgentTool` & Multi-Agent Topologies (`v03-agent-tool-and-topologies`)
