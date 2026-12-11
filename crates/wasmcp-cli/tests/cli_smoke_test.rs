@@ -1161,3 +1161,76 @@ outbound = ["127.0.0.1:*"]
     assert!(saved.contains("127.0.0.1:*"));
     assert!(saved.contains("custom-llm.internal:443"));
 }
+
+// postgres-and-db-write-modes AC-1: CLI `wasmcp install --db-mode` overrides declared SQLite/PostgreSQL alias modes and rejects invalid modes or unknown aliases
+#[test]
+fn test_cli_install_db_mode_flag() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let manifest_dir = TempDir::new().expect("manifest dir");
+    let manifest_path = manifest_dir.path().join("pg-test.toml");
+    fs::write(
+        &manifest_path,
+        r#"
+id = "pg-test"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+
+[permissions.postgres]
+databases = [
+  { alias = "main", config_key = "postgres_url", mode = "read_only" }
+]
+"#,
+    )
+    .expect("write manifest");
+
+    // Unknown alias fails closed
+    let bad_alias = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+            "--db-mode",
+            "other=read_write",
+        ])
+        .output()
+        .expect("run install bad alias");
+    assert!(!bad_alias.status.success(), "unknown alias must fail");
+
+    // Invalid mode string fails closed
+    let bad_mode = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+            "--db-mode",
+            "main=admin",
+        ])
+        .output()
+        .expect("run install bad mode");
+    assert!(!bad_mode.status.success(), "invalid db mode must fail");
+
+    // Valid `--db-mode main=read_write` persists in installed manifest
+    let ok = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+            "--db-mode",
+            "main=read_write",
+        ])
+        .output()
+        .expect("run install db-mode");
+    assert!(
+        ok.status.success(),
+        "install --db-mode failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("db modes: main=read_write"));
+
+    let saved = fs::read_to_string(reg.path().join("manifests/pg-test.toml"))
+        .expect("read installed manifest");
+    assert!(saved.contains("read_write"));
+}

@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::RuntimeEngine;
 use crate::error::RuntimeError;
-use crate::manifest::{ComponentKind, ComponentManifest, ToolMetadata};
+use crate::manifest::{ComponentKind, ComponentManifest, PostgresMode, SqliteMode, ToolMetadata};
 use crate::signing::TrustedKeyStore;
 use crate::wasi::parse_outbound_allowlist;
 
@@ -20,6 +20,9 @@ pub struct InstallOptions {
     /// Additional explicit `host:port` (or loopback `host:*`) entries appended to
     /// `permissions.network.outbound` after strict `parse_outbound_allowlist` validation.
     pub extra_outbound: Vec<String>,
+    /// Explicit per-alias database access mode overrides (`alias -> read_only | read_write`)
+    /// applied to declared `[permissions.sqlite]` and `[permissions.postgres]` aliases.
+    pub db_modes: BTreeMap<String, SqliteMode>,
 }
 
 /// Computes the lowercase hex SHA-256 digest of `bytes`.
@@ -167,16 +170,40 @@ impl Registry {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .collect();
-        let effective_manifest_raw = if trimmed_extras.is_empty() {
+        let has_manifest_overrides = !trimmed_extras.is_empty() || !options.db_modes.is_empty();
+        let effective_manifest_raw = if !has_manifest_overrides {
             manifest_raw
         } else {
-            parse_outbound_allowlist(&trimmed_extras)?;
-            for entry in trimmed_extras {
-                if !manifest.permissions.network.outbound.contains(&entry) {
-                    manifest.permissions.network.outbound.push(entry);
+            if !trimmed_extras.is_empty() {
+                parse_outbound_allowlist(&trimmed_extras)?;
+                for entry in trimmed_extras {
+                    if !manifest.permissions.network.outbound.contains(&entry) {
+                        manifest.permissions.network.outbound.push(entry);
+                    }
+                }
+                parse_outbound_allowlist(&manifest.permissions.network.outbound)?;
+            }
+            for (alias, mode) in &options.db_modes {
+                let mut matched = false;
+                for db in &mut manifest.permissions.sqlite.databases {
+                    if db.alias == *alias {
+                        db.mode = *mode;
+                        matched = true;
+                    }
+                }
+                for db in &mut manifest.permissions.postgres.databases {
+                    if db.alias == *alias {
+                        db.mode = PostgresMode::from(*mode);
+                        matched = true;
+                    }
+                }
+                if !matched {
+                    return Err(RuntimeError::Manifest(format!(
+                        "cannot override db_mode for unknown database alias `{alias}` in component `{}`",
+                        manifest.id
+                    )));
                 }
             }
-            parse_outbound_allowlist(&manifest.permissions.network.outbound)?;
             manifest.validate()?;
             toml::to_string_pretty(&manifest).map_err(|e| {
                 RuntimeError::Serialization(format!("failed to serialize effective manifest: {e}"))

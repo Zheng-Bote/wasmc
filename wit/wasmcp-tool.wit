@@ -63,6 +63,13 @@ interface sqlite {
     execute: func(db-alias: string, sql: string, params-json: string) -> result<u64, string>;
 }
 
+/// Optional host-provided PostgreSQL capability (enforces read-only transactions,
+/// statement timeouts, parameterized queries, and host-managed connection URIs).
+interface postgres {
+    query: func(db-alias: string, sql: string, params-json: string) -> result<string, string>;
+    execute: func(db-alias: string, sql: string, params-json: string) -> result<u64, string>;
+}
+
 /// Optional host-provided HTTP client capability enforcing manifest egress allowlists,
 /// no-redirect SSRF protection, timeouts, response size limits, cancellation, and redaction.
 interface http {
@@ -115,6 +122,14 @@ world wasmcp-sqlite-tool {
     export tool;
 }
 
+/// Extended world for database-backed components using host-enforced PostgreSQL.
+world wasmcp-postgres-tool {
+    import config;
+    import logging;
+    import postgres;
+    export tool;
+}
+
 /// Extended world for HTTP-backed connector components using host-enforced egress allowlists.
 world wasmcp-http-tool {
     import config;
@@ -128,6 +143,7 @@ world wasmcp-host-tool {
     import config;
     import logging;
     import sqlite;
+    import postgres;
     import http;
     export tool;
 }

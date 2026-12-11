@@ -4,6 +4,7 @@ pub mod error;
 pub mod host;
 pub mod http;
 pub mod manifest;
+pub mod postgres;
 pub mod registry;
 pub mod signing;
 pub mod sqlite;
@@ -17,8 +18,9 @@ pub use error::RuntimeError;
 pub use http::{HostHttpClient, HostHttpRequest, HostHttpResponse, MAX_HTTP_RESPONSE_BYTES};
 pub use manifest::{
     AccessLevel, ComponentKind, ComponentManifest, ConfigSpec, FilesystemPermissions, Limits,
-    NetworkPermissions, Permissions, ProcessPermissions, SqliteDatabasePermission, SqliteMode,
-    SqlitePermissions, StatePermissions, ToolMetadata, ToolOverride,
+    NetworkPermissions, Permissions, PostgresDatabasePermission, PostgresMode, PostgresPermissions,
+    ProcessPermissions, SqliteDatabasePermission, SqliteMode, SqlitePermissions, StatePermissions,
+    ToolMetadata, ToolOverride,
 };
 pub use registry::{InstallOptions, LockedComponent, Registry, RegistryLock, compute_sha256_hex};
 pub use signing::{

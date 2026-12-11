@@ -123,6 +123,8 @@ pub struct Permissions {
     #[serde(default)]
     pub sqlite: SqlitePermissions,
     #[serde(default)]
+    pub postgres: PostgresPermissions,
+    #[serde(default)]
     pub state: StatePermissions,
     #[serde(default)]
     pub process: ProcessPermissions,
@@ -160,11 +162,46 @@ pub struct SqliteDatabasePermission {
 }
 
 /// SQLite connection open mode enforced by the host.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SqliteMode {
+    #[default]
     ReadOnly,
     ReadWrite,
+}
+
+/// Host-enforced PostgreSQL database alias declarations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostgresPermissions {
+    #[serde(default)]
+    pub databases: Vec<PostgresDatabasePermission>,
+}
+
+/// Single scoped PostgreSQL database access entry (host resolves URI via `config_key`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PostgresDatabasePermission {
+    pub alias: String,
+    pub config_key: String,
+    #[serde(default)]
+    pub mode: PostgresMode,
+}
+
+/// PostgreSQL transaction/write access mode enforced by the host.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PostgresMode {
+    #[default]
+    ReadOnly,
+    ReadWrite,
+}
+
+impl From<SqliteMode> for PostgresMode {
+    fn from(mode: SqliteMode) -> Self {
+        match mode {
+            SqliteMode::ReadOnly => Self::ReadOnly,
+            SqliteMode::ReadWrite => Self::ReadWrite,
+        }
+    }
 }
 
 /// Component-private persistent state directory access (`~/.wasmcp/state/<id>/`).
@@ -297,6 +334,19 @@ impl ComponentManifest {
             return Err(RuntimeError::Manifest(
                 "all resource limits must be greater than zero".to_owned(),
             ));
+        }
+        for db in &self.permissions.postgres.databases {
+            if db.alias.trim().is_empty() {
+                return Err(RuntimeError::Manifest(
+                    "postgres database alias must not be empty".to_owned(),
+                ));
+            }
+            if db.config_key.trim().is_empty() {
+                return Err(RuntimeError::Manifest(format!(
+                    "postgres database `{}` config_key must not be empty",
+                    db.alias
+                )));
+            }
         }
         for key in self
             .config
