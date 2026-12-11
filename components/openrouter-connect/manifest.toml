@@ -1,0 +1,32 @@
+id = "openrouter-connect"
+version = "0.3.0"
+component = "wasmcp_openrouter_connect.wasm"
+
+[permissions.filesystem]
+read = []
+write = []
+
+[permissions.network]
+outbound = ["openrouter.ai:443"]
+
+[permissions.state]
+enabled = false
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 30000
+max_memory_mb = 64
+max_fuel = 25_000_000
+max_output_bytes = 65536
+
+[config]
+required_keys = ["openrouter_api_key"]
+optional_keys = [
+  "openrouter_base_url",
+  "openrouter_default_model",
+  "openrouter_embed_model",
+  "openrouter_site_url",
+  "openrouter_app_name",
+]
