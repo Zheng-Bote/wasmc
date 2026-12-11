@@ -192,7 +192,7 @@ Verified automatically on every PR via `npm --prefix components/ref-ts ci && npm
 
 1. **Git Packfile Support in `components/git` (Low/Medium):** `git.wasm` reads loose Git objects and `packed-refs` purely in WASI Preview 2 without `mmap`; repositories heavily compacted into `.pack` files require pure-Rust packfile decoding in a future release.
 2. **Legacy STDIO Subprocess Trust Boundary (Documented Design):** Legacy Python/Node subprocesses run as OS processes rather than WASM sandboxes; mitigated by host-only `config.toml` opt-in, `env_clear()`, `kill_on_drop(true)`, redacted `stderr` drain, and full `wasmcp` policy/schema/HITL/circuit-breaker guardrails.
-3. **Enterprise & Distributed Scale (Planned v1.0):** Enterprise RBAC & multi-tenancy, Kubernetes control-plane/worker-plane blueprints with leader election & mTLS, OTLP distributed tracing + trace replay, TTL exclusive resource leases, hot-reload, and OCI component distribution are scoped for `v1.0`.
+3. **Enterprise & Standalone Multi-Agent Scale (Planned v1.0):** Enterprise RBAC & multi-tenancy, OTLP distributed tracing + deterministic trace replay, TTL exclusive resource leases, hot-reload, and OCI component distribution are scoped for `v1.0` (Kubernetes deployment blueprints are explicitly excluded from `v1.0`).
 
 # 12. Glossary {#section-glossary}
 

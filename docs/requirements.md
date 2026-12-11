@@ -111,7 +111,7 @@ The following capabilities are explicitly excluded from the v0.1 MVP:
 ## Future
 - Windows
 - BSD
-- OCI / Kubernetes deployment (Control-Plane & Worker-Plane topologies)
+- OCI component artifacts / container deployment (Kubernetes explicitly deferred beyond v1.0)
 
 ---
 
@@ -575,7 +575,7 @@ Adapted from the multi-agent security spectrum and production hardening guidelin
    - Confirmation occurs strictly **out-of-band** via the host/user (cannot be forged by the LLM), and re-execution verifies the exact parameter digest and TTL before proceeding.
 6. **Production & Cross-Cluster Security (Post-MVP):**
    - **Two-Layer Auth:** Bearer API keys (`Authorization: Bearer <key>`) authenticating clients + short-TTL opaque `session_token`s scoping execution context and credentials.
-   - **Transport & Network Hardening:** TLS/mTLS everywhere, localhost/private binding for Admin APIs, Kubernetes `NetworkPolicy` (ingress + egress filtering), non-root/seccomp containers, and multi-key rate limiting.
+   - **Transport & Network Hardening:** TLS/mTLS everywhere, localhost/private binding for Admin APIs, strict host firewall / egress allowlists, non-root runtime execution, and multi-key rate limiting.
 
 ---
 
@@ -927,10 +927,10 @@ Adapted from dual-cluster multi-agent production patterns:
 - **Control-Plane vs. Worker-Plane Separation:** Orchestrator/coordinator runtimes run in an isolated control plane, communicating over A2A/MCP with worker-plane `wasmcp` runtimes co-located with target environments—minimizing blast radius and keeping the control plane operational during worker outages.
 - **Single-Leader Execution:** Autonomous/proactive multi-agent loops run as single active replicas or use leader election to prevent duplicate operations and concurrent remediation races.
 - **Dual-Port Service Layout & Health Probes:**
-  - Protocol port (`MCP` / `A2A`) with `GET /.well-known/agent-card.json` serving as Kubernetes liveness and readiness probes.
-  - Isolated Admin API port for session lifecycle management (bound privately / restricted via `NetworkPolicy`).
-- **Service Discovery Tiers:** Static config (dev) -> Kubernetes DNS -> Service Mesh (Istio/Linkerd with mTLS) -> Dynamic capability registry (Consul).
-- **Hardened Runtime Baseline:** `runAsNonRoot: true`, `seccompProfile: RuntimeDefault`, Linux `capabilities.drop: ["ALL"]`, external secrets operators (Vault / cloud secret managers), and strict ingress/egress `NetworkPolicy`.
+  - Protocol port (`MCP` / `A2A`) with `GET /healthz` and `GET /.well-known/agent-card.json` serving as liveness and readiness probes.
+  - Isolated Admin API port for session lifecycle management (bound privately to localhost / internal interfaces).
+- **Service Discovery Tiers:** Static config (dev/standalone) -> DNS / reverse proxy with mTLS -> Dynamic capability registry.
+- **Hardened Runtime Baseline:** Non-root execution, OS-level secret/keychain integration or `0600` host configs, and strict outbound allowlists. *(Kubernetes-specific manifests/operators are explicitly out of scope for v1.0.)*
 
 ---
 
@@ -991,13 +991,13 @@ The MVP is considered complete when:
 - Isolated Admin API with Bearer auth and short-TTL scoped sessions
 - Component signing and remote component registry
 
-## Version 1.0 — Enterprise Multi-Agent Platform
+## Version 1.0 — Enterprise Multi-Agent Platform (Local / Standalone / Self-Hosted)
 - Enterprise policy engine, RBAC, and multi-user tenancy
-- Control-plane / worker-plane Kubernetes deployment blueprints with leader election & mTLS
-- Full OpenTelemetry (OTLP) distributed tracing, KPI dashboards, and deterministic **trace replay**
+- Full OpenTelemetry (OTLP) distributed tracing, KPI metrics, and deterministic **trace replay**
 - Graceful degradation tiers and runtime kill switches
 - Runtime conflict detection with TTL-expiring exclusive resource leases
-- Hot-reload, tool dependency graph, registry federation, and OCI distribution support
+- Hot-reload, tool dependency graph, registry federation, and OCI component distribution support
+- *(Explicitly excluded from v1.0: Kubernetes deployment blueprints / operators — deferred to Post-1.0)*
 
 ## Future Directions (Post-1.0)
 - **Multi-Modal Binary & Streaming Artifacts:** First-class WIT/A2A support for image, audio, video, and structured scientific/binary artifacts beyond `text/plain`.
