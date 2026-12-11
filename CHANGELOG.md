@@ -4,6 +4,21 @@ All notable changes to `wasmcp` (`wasmc`) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-11
+
+Host-enforced `wasmcp:http` WIT capability (`world wasmcp-http-tool`) and four built-in `wasm32-wasip2` agent & model connectors for **Antigravity**, **OpenCode**, **Anthropic Claude**, and **Ollama**.
+
+### Added
+
+- **Host-Enforced Outbound HTTP Capability (`wit/wasmcp-tool.wit`, `crates/wasmcp-runtime`):**
+  - Additive `interface http`, `world wasmcp-http-tool`, and host superset `world wasmcp-host-tool` preserving 100% backwards compatibility with existing `wasmcp-tool` and `wasmcp-sqlite-tool` components.
+  - `HostHttpClient` (`crates/wasmcp-runtime/src/http.rs`) enforcing `permissions.network.outbound` (exact `host:port` plus loopback-only `127.0.0.1:*` / `localhost:*` / `[::1]:*`), blocking redirects (`Policy::none()`) to prevent SSRF bypasses, enforcing invocation deadlines, cooperative cancellation (`CancellationHandle`), response-body size caps (`2 MiB`), and automatic secret redaction.
+- **Built-in Agent & Model Connector Components (`components/`):**
+  - **`components/agy-connect`:** Antigravity `ConversationService` Connect HTTP+JSON connector (`agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation` [`destructive`, HITL-gated]).
+  - **`components/opencode-connect`:** OpenCode V2 HTTP Server connector with host-injected HTTP Basic Auth (`opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_create_session`, `opencode_send_prompt`, `opencode_interrupt_session`, `opencode_delete_session` [`destructive`, HITL-gated]).
+  - **`components/claude-connect`:** Anthropic Claude API connector (`claude_list_models`, `claude_send_message`, `claude_count_tokens`) pinned to `api.anthropic.com:443` with host-injected `x-api-key` and `retryable` HTTP 429/5xx error classification.
+  - **`components/ollama-connect`:** Local/proxy Ollama REST API connector (`ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model` [`destructive`, HITL-gated]) defaulting to `http://127.0.0.1:11434`, supporting optional host-injected `ollama_api_key` Bearer auth with guest+host secret scrubbing, `stream: false`, `dry_run`, and `retryable` error classification.
+
 ## [0.2.0] - 2026-12-10
 
 Operational resilience guardrails, Streamable HTTP MCP (`2025-11-25`), Remote MCP proxying, Legacy STDIO MCP Wrapper Bridge, persistent `memory.wasm`, Wasmtime Instance Pooling, and a non-Rust TypeScript reference component validating cross-language WIT portability.

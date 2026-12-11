@@ -1,7 +1,8 @@
 ---
 feature: agent-connectors
-status: draft
+status: archived
 archive-after:
+release: v0.2.1
 ---
 
 # Plan — Host HTTP Capability & Agent Connectors (`agent-connectors`)

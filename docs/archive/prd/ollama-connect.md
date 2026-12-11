@@ -1,11 +1,12 @@
 ---
 feature: ollama-connect
-status: accepted
+status: archived
 archive-after:
 touches:
   - Cargo.toml
   - components/ollama-connect/**
   - crates/wasmcp-mcp/**
+release: v0.2.1
 ---
 
 # PRD — Built-in Ollama WASM Connector (`ollama-connect`)

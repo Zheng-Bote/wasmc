@@ -766,7 +766,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-sdk"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "schemars",
  "serde",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-sdk-macros"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "proc-macro2",
  "quote",
