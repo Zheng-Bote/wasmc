@@ -1,7 +1,8 @@
 ---
 feature: ollama-connect
-status: accepted
+status: archived
 archive-after:
+release: v0.2.1
 ---
 
 # Plan — Built-in Ollama WASM Connector (`ollama-connect`)

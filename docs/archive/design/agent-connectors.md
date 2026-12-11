@@ -1,6 +1,6 @@
 ---
 feature: agent-connectors
-status: draft
+status: archived
 archive-after:
 touches:
   - wit/**
@@ -11,6 +11,7 @@ touches:
   - components/agy-connect/**
   - components/opencode-connect/**
   - components/claude-connect/**
+release: v0.2.1
 ---
 
 # Tech Spec — Host HTTP Capability & Agent Connectors (`agent-connectors`)
