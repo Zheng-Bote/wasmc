@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -12,7 +13,7 @@ use wasmcp_dispatcher::{
 };
 use wasmcp_mcp::McpServer;
 use wasmcp_policy::{ApprovalStore, PolicyError, ProfileBundle};
-use wasmcp_runtime::{Registry, RuntimeEngine};
+use wasmcp_runtime::{InstallOptions, Registry, RuntimeEngine, SqliteMode};
 use wasmcp_telemetry::BufferSink;
 
 fn block_on<F: Future>(fut: F) -> F::Output {
@@ -87,10 +88,14 @@ fn install_all_builtins(registry: &Registry, engine: &RuntimeEngine) {
         &root.join("components/git/manifest.toml"),
     ))
     .expect("install git");
-    block_on(registry.install(
+    block_on(registry.install_with_options(
         engine,
         sqlite_wasm(),
         &root.join("components/sqlite/manifest.toml"),
+        &InstallOptions {
+            db_modes: BTreeMap::from([("main".to_owned(), SqliteMode::ReadWrite)]),
+            ..InstallOptions::default()
+        },
     ))
     .expect("install sqlite");
 }
@@ -378,10 +383,14 @@ fn test_builtin_sqlite_component() {
             .expect("engine"),
     );
     let root = workspace_root();
-    block_on(registry.install(
+    block_on(registry.install_with_options(
         &engine,
         sqlite_wasm(),
         &root.join("components/sqlite/manifest.toml"),
+        &InstallOptions {
+            db_modes: BTreeMap::from([("main".to_owned(), SqliteMode::ReadWrite)]),
+            ..InstallOptions::default()
+        },
     ))
     .expect("install sqlite");
 

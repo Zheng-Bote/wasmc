@@ -12,10 +12,13 @@ use crate::bindings::agent_bindings::wasmcp::agent::{
     config as agent_wit_config, logging as agent_wit_logging, types as agent_wit_types,
 };
 use crate::bindings::wasmcp::tool::{
-    config as wit_config, http as wit_http, logging as wit_logging, sqlite as wit_sqlite,
-    types as wit_types,
+    config as wit_config, http as wit_http, logging as wit_logging, postgres as wit_postgres,
+    sqlite as wit_sqlite, types as wit_types,
 };
 use crate::http::{HostHttpClient, HostHttpRequest};
+use crate::postgres::{
+    ScopedPostgresDb, execute_mutation as execute_pg_mutation, execute_query as execute_pg_query,
+};
 use crate::sqlite::{ScopedSqliteDb, execute_mutation, execute_query};
 use crate::wasi::OutboundAllowEntry;
 
@@ -74,6 +77,7 @@ pub struct HostState {
     pub(crate) limits: TrackingLimiter,
     scoped_config: HashMap<String, String>,
     sqlite_dbs: HashMap<String, ScopedSqliteDb>,
+    postgres_dbs: HashMap<String, ScopedPostgresDb>,
     http_client: Arc<HostHttpClient>,
     outbound_allowlist: Vec<OutboundAllowEntry>,
     redactor: Redactor,
@@ -104,6 +108,7 @@ pub struct HostStateConfig {
     pub max_memory_bytes: usize,
     pub scoped_config: HashMap<String, String>,
     pub sqlite_dbs: HashMap<String, ScopedSqliteDb>,
+    pub postgres_dbs: HashMap<String, ScopedPostgresDb>,
     pub http_client: Arc<HostHttpClient>,
     pub outbound_allowlist: Vec<OutboundAllowEntry>,
     pub redactor: Redactor,
@@ -134,6 +139,7 @@ impl HostState {
             limits,
             scoped_config: cfg.scoped_config,
             sqlite_dbs: cfg.sqlite_dbs,
+            postgres_dbs: cfg.postgres_dbs,
             http_client: cfg.http_client,
             outbound_allowlist: cfg.outbound_allowlist,
             redactor: cfg.redactor,
@@ -261,6 +267,52 @@ impl wit_sqlite::Host for HostState {
             self.deadline,
             Arc::clone(&self.cancel_flag),
         )
+    }
+}
+
+impl wit_postgres::Host for HostState {
+    async fn query(
+        &mut self,
+        db_alias: String,
+        sql: String,
+        params_json: String,
+    ) -> Result<String, String> {
+        let Some(db) = self.postgres_dbs.get(&db_alias) else {
+            return Err(format!(
+                "unknown or unpermitted postgres db alias `{db_alias}`"
+            ));
+        };
+        execute_pg_query(
+            db,
+            &sql,
+            &params_json,
+            self.deadline,
+            Arc::clone(&self.cancel_flag),
+            &self.redactor,
+        )
+        .await
+    }
+
+    async fn execute(
+        &mut self,
+        db_alias: String,
+        sql: String,
+        params_json: String,
+    ) -> Result<u64, String> {
+        let Some(db) = self.postgres_dbs.get(&db_alias) else {
+            return Err(format!(
+                "unknown or unpermitted postgres db alias `{db_alias}`"
+            ));
+        };
+        execute_pg_mutation(
+            db,
+            &sql,
+            &params_json,
+            self.deadline,
+            Arc::clone(&self.cancel_flag),
+            &self.redactor,
+        )
+        .await
     }
 }
 

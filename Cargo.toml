@@ -15,6 +15,7 @@ exclude = [
     "components/filesystem",
     "components/git",
     "components/sqlite",
+    "components/postgres",
     "components/memory",
     "components/agy-connect",
     "components/opencode-connect",
@@ -48,6 +49,10 @@ wasmcp-sdk-macros = { path = "crates/wasmcp-sdk/macros" }
 wasmtime = { version = "51.0.1", features = ["component-model", "async"] }
 wasmtime-wasi = "51.0.1"
 rusqlite = { version = "0.44.0", features = ["bundled", "hooks"] }
+tokio-postgres = { version = "0.7", features = ["with-serde_json-1"] }
+tokio-postgres-rustls = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "time", "sync", "macros", "io-util", "io-std", "net", "process"] }
 axum = { version = "0.8.9", default-features = false, features = ["json", "tokio", "http1"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }

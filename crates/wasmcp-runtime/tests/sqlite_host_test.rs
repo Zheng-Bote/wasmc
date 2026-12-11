@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 use tempfile::TempDir;
 use wasmcp_runtime::sqlite::{execute_mutation, execute_query, resolve_sqlite_databases};
 use wasmcp_runtime::{
-    CancellationHandle, ExecutionRequest, InvocationContext, Registry, RuntimeEngine, RuntimeError,
-    SqliteDatabasePermission, SqliteMode, SqlitePermissions,
+    CancellationHandle, ExecutionRequest, InstallOptions, InvocationContext, Registry,
+    RuntimeEngine, RuntimeError, SqliteDatabasePermission, SqliteMode, SqlitePermissions,
 };
 use wasmcp_telemetry::BufferSink;
 
@@ -85,13 +85,17 @@ fn test_runtime_loads_both_tool_and_sqlite_worlds() {
     .expect("install wasmcp-tool filesystem component");
     assert_eq!(fs_locked.tools.len(), 3);
 
-    let sql_locked = block_on(registry.install(
+    let sql_locked = block_on(registry.install_with_options(
         &engine,
         sqlite_component_wasm(),
         &root.join("components/sqlite/manifest.toml"),
+        &InstallOptions {
+            db_modes: BTreeMap::from([("main".to_owned(), SqliteMode::ReadWrite)]),
+            ..InstallOptions::default()
+        },
     ))
     .expect("install wasmcp-sqlite-tool component");
-    assert_eq!(sql_locked.tools.len(), 3);
+    assert_eq!(sql_locked.tools.len(), 7);
 
     let ctx = || InvocationContext {
         trace_id: "trace-dual".to_owned(),

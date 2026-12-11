@@ -6,14 +6,22 @@ All built-in tool components, HTTP connectors, and reference components under `c
 
 ## Component & Connector Catalog
 
-### Core Local Tool Components (4)
+### Core Local & Database Components (5)
 
 | Component | README | WIT World | Capabilities | Tools | Description |
 |---|---|---|---|---|---|
 | `filesystem` | [`filesystem/README.md`](./filesystem/README.md) | `wasmcp-tool` | `$WORKSPACE` read/write | 3 (`read_file`, `list_directory`, `write_file`) | Sandboxed workspace filesystem access with symlink-escape protection |
 | `git` | [`git/README.md`](./git/README.md) | `wasmcp-tool` | `$WORKSPACE` read-only | 3 (`git_status`, `git_log`, `git_diff`) | Pure-Rust `gitoxide` repository inspection without spawning `git` |
 | `memory` | [`memory/README.md`](./memory/README.md) | `wasmcp-tool` | Isolated state (`~/.wasmcp/state/memory/`) | 6 (`get_session_id`, `list_sessions`, `load_session`, `retrieve_memory`, `save_memory`, `delete_session`) | Persistent session key-value memory with HITL-gated deletion & active-session guard |
-| `sqlite` | [`sqlite/README.md`](./sqlite/README.md) | `wasmcp-sqlite-tool` | Host-enforced SQLite aliases | 3 (`tables`, `query`, `execute`) | Native read-only / parameterized SQLite execution via `wasmcp:sqlite` |
+| `sqlite` | [`sqlite/README.md`](./sqlite/README.md) | `wasmcp-sqlite-tool` | Host-enforced SQLite (`read_only` default; `--db-mode main=read_write`) | 7 (`tables`, `describe_table`, `query`, `insert`, `update`, `delete`, `execute`) | Native read-only / opt-in write SQLite via `wasmcp:sqlite` |
+| `postgres` | [`postgres/README.md`](./postgres/README.md) | `wasmcp-postgres-tool` | Host-enforced PostgreSQL (`read_only` default; `--db-mode main=read_write`, local TCP + Cloud TLS) | 7 (`pg_tables`, `pg_describe_table`, `pg_query`, `pg_insert`, `pg_update`, `pg_delete`, `pg_execute`) | Native `BEGIN TRANSACTION READ ONLY` / opt-in write PostgreSQL via `wasmcp:postgres` |
+
+> **Opt-in Database Write Rights:** Both `sqlite` and `postgres` default to `mode = "read_only"` (Deny-by-Default). Enable `INSERT`/`UPDATE`/`DELETE`/DDL explicitly at install time:
+> ```bash
+> wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_postgres.wasm \
+>   --manifest components/postgres/manifest.toml \
+>   --db-mode main=read_write
+> ```
 
 ### Cloud & Local HTTP Connectors (5)
 
@@ -53,6 +61,7 @@ All WIT contracts live in [`wit/wasmcp-tool.wit`](../wit/wasmcp-tool.wit) and [`
 - **`wasmcp-tool`** — Pure compute, scoped workspace filesystem, or isolated persistent state (`wasmcp:config` + `wasmcp:logging`).
 - **`wasmcp-http-tool`** — Cloud/Local HTTP connectors (`wasmcp:http` host-enforced allowlist, no redirects, timeout + size caps).
 - **`wasmcp-sqlite-tool`** — Database tools delegating SQL execution to host `wasmcp:sqlite`.
+- **`wasmcp-postgres-tool`** — Database tools delegating SQL execution (local TCP & Cloud TLS) to host `wasmcp:postgres`.
 - **`wasmcp-agent`** — Local sub-agent components (`kind = "agent"` in `manifest.toml`).
 
 ### 2. Scaffold a Standalone Rust Component
@@ -76,6 +85,7 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 wasmcp-sdk = { path = "../../crates/wasmcp-sdk" }

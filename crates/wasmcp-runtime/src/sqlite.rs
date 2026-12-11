@@ -232,11 +232,17 @@ fn configure_connection(
     conn.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
         // Always block ATTACH/DETACH so guest SQL cannot open files outside $WORKSPACE.
         AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
-        // On read-only queries, only permit SELECT / Read / Function / Recursive CTEs.
+        // On read-only queries, only permit SELECT / Read / Function / Recursive CTEs
+        // plus read-only schema introspection via `pragma_table_info`.
         AuthAction::Select
         | AuthAction::Read { .. }
         | AuthAction::Function { .. }
         | AuthAction::Recursive => Authorization::Allow,
+        AuthAction::Pragma { pragma_name, .. }
+            if pragma_name.eq_ignore_ascii_case("table_info") =>
+        {
+            Authorization::Allow
+        }
         _ if read_only => Authorization::Deny,
         _ => Authorization::Allow,
     }))

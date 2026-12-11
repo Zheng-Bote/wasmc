@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "wasmcp-postgres"
+version = "0.3.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasmcp-sdk = { path = "../../crates/wasmcp-sdk" }
+wit-bindgen = "0.61"

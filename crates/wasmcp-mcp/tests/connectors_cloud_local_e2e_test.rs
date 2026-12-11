@@ -304,6 +304,7 @@ fn test_install_with_options_allow_outbound_validation() {
                 &manifest_path,
                 &InstallOptions {
                     extra_outbound: vec!["*:443".to_owned()],
+                    ..InstallOptions::default()
                 },
             )
             .await
@@ -321,6 +322,7 @@ fn test_install_with_options_allow_outbound_validation() {
                 &manifest_path,
                 &InstallOptions {
                     extra_outbound: vec!["opencode.example.com:*".to_owned()],
+                    ..InstallOptions::default()
                 },
             )
             .await
@@ -342,6 +344,7 @@ fn test_install_with_options_allow_outbound_validation() {
                         "127.0.0.1:*".to_owned(),
                         "opencode.example.com:443".to_owned(),
                     ],
+                    ..InstallOptions::default()
                 },
             )
             .await

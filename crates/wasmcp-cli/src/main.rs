@@ -149,6 +149,9 @@ enum Commands {
         /// Additional explicit `host:port` (or loopback `host:*`) outbound allowlist entries for self-hosted/cloud connectors (repeatable).
         #[arg(long = "allow-outbound", value_name = "HOST:PORT")]
         allow_outbound: Vec<String>,
+        /// Override database access mode for a declared SQLite or PostgreSQL alias (`<alias>=read_only` or `<alias>=read_write`, repeatable).
+        #[arg(long = "db-mode", value_name = "ALIAS=MODE")]
+        db_mode: Vec<String>,
     },
     /// Remove an installed component from the registry.
     Remove {
@@ -521,11 +524,36 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             component,
             manifest,
             allow_outbound,
+            db_mode,
         } => {
             let manifest_path = match manifest {
                 Some(p) => p,
                 None => component.with_extension("toml"),
             };
+            let mut db_modes = std::collections::BTreeMap::new();
+            for spec in &db_mode {
+                let Some((alias, mode_str)) = spec.split_once('=') else {
+                    return Err(format!(
+                        "invalid --db-mode `{spec}`: expected `<alias>=read_only` or `<alias>=read_write`"
+                    ));
+                };
+                let alias = alias.trim();
+                if alias.is_empty() {
+                    return Err(format!(
+                        "invalid --db-mode `{spec}`: alias must not be empty"
+                    ));
+                }
+                let parsed_mode = match mode_str.trim().to_ascii_lowercase().as_str() {
+                    "read_only" => wasmcp_runtime::SqliteMode::ReadOnly,
+                    "read_write" => wasmcp_runtime::SqliteMode::ReadWrite,
+                    other => {
+                        return Err(format!(
+                            "invalid --db-mode `{spec}`: unsupported mode `{other}` (expected `read_only` or `read_write`)"
+                        ));
+                    }
+                };
+                db_modes.insert(alias.to_owned(), parsed_mode);
+            }
             let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
             let engine = RuntimeEngine::new(telemetry).map_err(|e| e.to_string())?;
             let locked = registry
@@ -535,11 +563,19 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     &manifest_path,
                     &wasmcp_runtime::InstallOptions {
                         extra_outbound: allow_outbound.clone(),
+                        db_modes,
                     },
                 )
                 .await
                 .map_err(|e| e.to_string())?;
-            if allow_outbound.is_empty() {
+            let mut extras = Vec::new();
+            if !allow_outbound.is_empty() {
+                extras.push(format!("extra outbound: {}", allow_outbound.join(", ")));
+            }
+            if !db_mode.is_empty() {
+                extras.push(format!("db modes: {}", db_mode.join(", ")));
+            }
+            if extras.is_empty() {
                 println!(
                     "installed component `{}` v{} (sha256: {}, {} tools)",
                     locked.id,
@@ -549,12 +585,12 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 );
             } else {
                 println!(
-                    "installed component `{}` v{} (sha256: {}, {} tools, extra outbound: {})",
+                    "installed component `{}` v{} (sha256: {}, {} tools, {})",
                     locked.id,
                     locked.version,
                     locked.sha256,
                     locked.tools.len(),
-                    allow_outbound.join(", ")
+                    extras.join("; ")
                 );
             }
             Ok(())

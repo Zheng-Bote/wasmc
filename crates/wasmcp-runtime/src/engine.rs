@@ -26,6 +26,7 @@ use crate::error::RuntimeError;
 use crate::host::{AbortReason, HostState, HostStateConfig};
 use crate::http::HostHttpClient;
 use crate::manifest::{AccessLevel, ComponentKind, ComponentManifest, ToolMetadata};
+use crate::postgres::resolve_postgres_databases;
 use crate::registry::{LockedComponent, Registry};
 use crate::sqlite::resolve_sqlite_databases;
 use crate::wasi::{
@@ -347,6 +348,7 @@ impl RuntimeEngine {
                 max_memory_bytes: INSTALL_INSPECT_MEMORY_BYTES,
                 scoped_config: HashMap::new(),
                 sqlite_dbs: HashMap::new(),
+                postgres_dbs: HashMap::new(),
                 http_client: Arc::clone(&self.http_client),
                 outbound_allowlist: Vec::new(),
                 redactor: Redactor::new(),
@@ -404,6 +406,7 @@ impl RuntimeEngine {
                 max_memory_bytes: INSTALL_INSPECT_MEMORY_BYTES,
                 scoped_config: HashMap::new(),
                 sqlite_dbs: HashMap::new(),
+                postgres_dbs: HashMap::new(),
                 http_client: Arc::clone(&self.http_client),
                 outbound_allowlist: Vec::new(),
                 redactor: Redactor::new(),
@@ -491,10 +494,15 @@ impl RuntimeEngine {
         let component = self.load_verified_component(req.registry, &locked)?;
 
         let limits = manifest.effective_limits(&req.tool_name);
-        let (scoped_config, redactor) =
+        let (scoped_config, mut redactor) =
             build_scoped_config_and_redactor(&manifest, &req.host_config)?;
         let sqlite_dbs =
             resolve_sqlite_databases(&manifest.permissions.sqlite, req.workspace_dir.as_deref())?;
+        let postgres_dbs = resolve_postgres_databases(
+            &manifest.permissions.postgres,
+            &req.host_config,
+            &mut redactor,
+        )?;
         let outbound_allowlist = parse_outbound_allowlist(&manifest.permissions.network.outbound)?;
 
         let state_dir = if manifest.permissions.state.enabled {
@@ -546,6 +554,7 @@ impl RuntimeEngine {
                 max_memory_bytes: limits.max_memory_mb.saturating_mul(1024 * 1024),
                 scoped_config,
                 sqlite_dbs,
+                postgres_dbs,
                 http_client: Arc::clone(&self.http_client),
                 outbound_allowlist,
                 redactor: redactor.clone(),
