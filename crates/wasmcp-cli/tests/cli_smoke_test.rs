@@ -1102,3 +1102,62 @@ public_key = "{pub_hex}"
     let _ = child.kill();
     let _ = child.wait();
 }
+
+// connectors-cloud-local AC-1: CLI `wasmcp install --allow-outbound` persists explicit remote host:port and rejects wildcards
+#[test]
+fn test_cli_install_allow_outbound_flag() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let manifest_dir = TempDir::new().expect("manifest dir");
+    let manifest_path = manifest_dir.path().join("test-tool.toml");
+    fs::write(
+        &manifest_path,
+        r#"
+id = "test-tool"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+
+[permissions.network]
+outbound = ["127.0.0.1:*"]
+"#,
+    )
+    .expect("write manifest");
+
+    // Host wildcard must fail closed
+    let bad = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+            "--allow-outbound",
+            "*:443",
+        ])
+        .output()
+        .expect("run install wildcard");
+    assert!(!bad.status.success(), "wildcard host must be rejected");
+
+    // Explicit host:port succeeds and is persisted in the installed manifest
+    let ok = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+            "--allow-outbound",
+            "custom-llm.internal:443",
+        ])
+        .output()
+        .expect("run install allow-outbound");
+    assert!(
+        ok.status.success(),
+        "install --allow-outbound failed: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&ok.stdout);
+    assert!(stdout.contains("extra outbound: custom-llm.internal:443"));
+
+    let saved = fs::read_to_string(reg.path().join("manifests/test-tool.toml"))
+        .expect("read installed manifest");
+    assert!(saved.contains("127.0.0.1:*"));
+    assert!(saved.contains("custom-llm.internal:443"));
+}

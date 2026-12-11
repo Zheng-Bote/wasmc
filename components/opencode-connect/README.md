@@ -1,16 +1,16 @@
 # `opencode-connect` Connector (`wasmcp_opencode_connect.wasm`)
 
-Sandboxed **OpenCode V2 HTTP Server** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Delegates session and prompt operations to a local OpenCode server via host-enforced `wasmcp:http` with optional HTTP Basic Authentication injected solely from host config.
+Sandboxed **OpenCode V2 HTTP Server** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** (`http://127.0.0.1:4096`, default, optional Basic or Bearer auth) and **Cloud / Self-Hosted Remote** OpenCode servers (via `wasmcp install --allow-outbound <host:port>` with fail-closed Bearer `opencode_api_key` or Basic `opencode_password` authentication). Credentials are injected exclusively through `wasmcp:config` and scrubbed in both guest errors and host telemetry.
 
 ## Capabilities & Limits (`manifest.toml`)
 
 - **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
-- **Outbound Network Allowlist:** `["127.0.0.1:*", "localhost:*"]` (loopback only; redirects blocked via `Policy::none()`)
+- **Outbound Network Allowlist:** `["127.0.0.1:*", "localhost:*"]` (loopback default; redirects blocked via `Policy::none()`; add cloud/self-hosted hosts with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 20000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
-  - **Required:** `opencode_url`
-  - **Optional:** `opencode_password`, `opencode_username` *(defaults to `"opencode"` when password is set)*
+  - **Required:** none for local default (`http://127.0.0.1:4096`); in `cloud` mode or for any non-loopback `opencode_url`, `opencode_url` and at least one of `opencode_api_key` or `opencode_password` are enforced fail-closed
+  - **Optional:** `opencode_mode` *(`"local"` default or `"cloud"`)*, `opencode_url` *(default `http://127.0.0.1:4096` in local)*, `opencode_api_key` *(Bearer token, preferred if set)*, `opencode_password` *(HTTP Basic Auth)*, `opencode_username` *(defaults to `"opencode"` when password is set)*
 
 ## Exported Tools
 
@@ -36,23 +36,37 @@ wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_opencode_conn
 
 ## Configuration Examples
 
-### Host Configuration (`~/.wasmcp/config.toml`)
+### Local Mode (`~/.wasmcp/config.toml`)
+
+Works out-of-the-box against a local `opencode serve` on `http://127.0.0.1:4096` (optional Basic or Bearer auth):
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)
 [components.opencode-connect]
+opencode_mode = "local"
 opencode_url = "http://127.0.0.1:4096"
-# Optional: when set, Basic Auth (`Authorization: Basic ...`) is injected by the connector
+# Optional: Basic Auth (`Authorization: Basic ...`) when password is set:
 opencode_username = "opencode"
 opencode_password = "replace-with-opencode-server-password"
 ```
 
-### Without Authentication (Local Development Server)
+### Cloud / Self-Hosted Remote Mode (`--allow-outbound`)
+
+Authorize your explicit remote OpenCode `host:port` at install time with `--allow-outbound` and configure Bearer (`opencode_api_key`) or Basic auth (enforced fail-closed):
+
+```bash
+wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_opencode_connect.wasm \
+  --manifest components/opencode-connect/manifest.toml \
+  --allow-outbound opencode.example.com:443
+```
 
 ```toml
-# ~/.wasmcp/config.toml
+# ~/.wasmcp/config.toml (chmod 600)
 [components.opencode-connect]
-opencode_url = "http://127.0.0.1:4096"
+opencode_mode = "cloud"
+opencode_url = "https://opencode.example.com"
+# Preferred for cloud/reverse-proxy deployments (`Authorization: Bearer ...`):
+opencode_api_key = "replace-with-opencode-bearer-token"
 ```
 
 ### Agent Profile Example (`~/.wasmcp/profiles/opencode-roles.toml`)

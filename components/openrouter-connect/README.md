@@ -1,16 +1,16 @@
 # `openrouter-connect` Connector (`wasmcp_openrouter_connect.wasm`)
 
-Sandboxed **OpenRouter API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Exposes OpenRouter's multi-model catalog (300+ models), key/credit inspection, per-generation cost lookup, embeddings, and non-streaming chat completions with egress strictly pinned to `openrouter.ai:443`, host-only credential injection (`wasmcp:config`), guest + host secret scrubbing, and `retryable` HTTP `429`/`5xx` classification.
+Sandboxed **OpenRouter API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Cloud** (`https://openrouter.ai/api/v1`, default, fail-closed Bearer auth) and **Local** OpenAI-/OpenRouter-compatible servers (e.g. Ollama `/v1`, LM Studio, vLLM, LiteLLM on `127.0.0.1` / `localhost`, optional API key on loopback), plus custom enterprise gateways via `wasmcp install --allow-outbound`. Exposes model catalog search, key/credit inspection, per-generation cost lookup, embeddings, and non-streaming chat completions with guest + host secret scrubbing and `retryable` HTTP `429`/`5xx` classification.
 
 ## Capabilities & Limits (`manifest.toml`)
 
 - **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
-- **Outbound Network Allowlist:** `["openrouter.ai:443"]` (redirects blocked via `Policy::none()`)
+- **Outbound Network Allowlist:** `["openrouter.ai:443", "127.0.0.1:*", "localhost:*"]` (redirects blocked via `Policy::none()`; add custom gateways with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 30000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
-  - **Required:** `openrouter_api_key`
-  - **Optional:** `openrouter_base_url` *(default `https://openrouter.ai/api/v1`)*, `openrouter_default_model`, `openrouter_embed_model`, `openrouter_site_url` *(sent as `HTTP-Referer`)*, `openrouter_app_name` *(sent as `X-Title`, default `"wasmcp"`)*
+  - **Required:** `openrouter_api_key` is enforced fail-closed in `cloud` mode (default) or for any non-loopback `openrouter_base_url`; optional for `local` loopback endpoints
+  - **Optional:** `openrouter_mode` *(`"cloud"` default or `"local"`)*, `openrouter_api_key`, `openrouter_base_url` *(default `https://openrouter.ai/api/v1` in cloud, `http://127.0.0.1:11434/v1` in local)*, `openrouter_default_model`, `openrouter_embed_model`, `openrouter_site_url` *(sent as `HTTP-Referer`)*, `openrouter_app_name` *(sent as `X-Title`, default `"wasmcp"`)*
 
 ## Exported Tools
 
@@ -34,13 +34,14 @@ wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_openrouter_co
 
 ## Configuration Examples
 
-### Host Configuration (`~/.wasmcp/config.toml`)
+### Cloud Mode — OpenRouter Cloud (`~/.wasmcp/config.toml`)
 
 Protect `~/.wasmcp/config.toml` with `chmod 600 ~/.wasmcp/config.toml`.
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)
 [components.openrouter-connect]
+openrouter_mode = "cloud"
 openrouter_api_key = "sk-or-v1-replace-with-your-key"
 # Optional fallback models when omitted from tool arguments:
 openrouter_default_model = "google/gemini-2.5-flash"
@@ -50,19 +51,34 @@ openrouter_site_url = "https://example.local/wasmcp"
 openrouter_app_name = "wasmcp"
 ```
 
-### Custom Enterprise Proxy / Gateway Override
+### Local Mode — Local OpenAI-Compatible Server (Ollama `/v1`, LM Studio, vLLM, LiteLLM)
 
-If routing through an internal proxy, allowlist its `host:port` in a copy of `manifest.toml` before installing and override `openrouter_base_url`:
+Loopback (`127.0.0.1:*`, `localhost:*`) is allowed in the default manifest and `openrouter_api_key` is optional on loopback:
 
 ```toml
-# manifest.toml excerpt
-[permissions.network]
-outbound = ["openrouter-proxy.internal:443"]
+# ~/.wasmcp/config.toml (chmod 600)
+[components.openrouter-connect]
+openrouter_mode = "local"
+# Defaults to http://127.0.0.1:11434/v1 when omitted; override for LM Studio (1234) or LiteLLM (4000):
+openrouter_base_url = "http://127.0.0.1:1234/v1"
+openrouter_default_model = "qwen3-coder:30b"
+# Optional: set openrouter_api_key if your local gateway requires Bearer auth
+```
+
+### Self-Hosted Enterprise Proxy / Gateway Override
+
+Authorize the gateway `host:port` at install time with `--allow-outbound` and set `openrouter_base_url`:
+
+```bash
+wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_openrouter_connect.wasm \
+  --manifest components/openrouter-connect/manifest.toml \
+  --allow-outbound openrouter-proxy.internal:443
 ```
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)
 [components.openrouter-connect]
+openrouter_mode = "cloud"
 openrouter_api_key = "sk-or-v1-replace-with-your-key"
 openrouter_base_url = "https://openrouter-proxy.internal/api/v1"
 ```

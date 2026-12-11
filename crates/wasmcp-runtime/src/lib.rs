@@ -20,7 +20,7 @@ pub use manifest::{
     NetworkPermissions, Permissions, ProcessPermissions, SqliteDatabasePermission, SqliteMode,
     SqlitePermissions, StatePermissions, ToolMetadata, ToolOverride,
 };
-pub use registry::{LockedComponent, Registry, RegistryLock, compute_sha256_hex};
+pub use registry::{InstallOptions, LockedComponent, Registry, RegistryLock, compute_sha256_hex};
 pub use signing::{
     SigningKeyPair, TRUSTED_KEYS_FILENAME, TrustedKeyEntry, TrustedKeyStore,
     canonical_signing_payload, verify_component_signature,

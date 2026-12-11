@@ -9,9 +9,18 @@ use crate::engine::RuntimeEngine;
 use crate::error::RuntimeError;
 use crate::manifest::{ComponentKind, ComponentManifest, ToolMetadata};
 use crate::signing::TrustedKeyStore;
+use crate::wasi::parse_outbound_allowlist;
 
 /// Current `registry.lock` schema version.
 pub const REGISTRY_LOCK_VERSION: u32 = 1;
+
+/// Optional install-time overrides applied while preserving deny-by-default manifest validation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InstallOptions {
+    /// Additional explicit `host:port` (or loopback `host:*`) entries appended to
+    /// `permissions.network.outbound` after strict `parse_outbound_allowlist` validation.
+    pub extra_outbound: Vec<String>,
+}
 
 /// Computes the lowercase hex SHA-256 digest of `bytes`.
 #[must_use]
@@ -131,13 +140,48 @@ impl Registry {
         wasm_path: &Path,
         manifest_path: &Path,
     ) -> Result<LockedComponent, RuntimeError> {
+        self.install_with_options(engine, wasm_path, manifest_path, &InstallOptions::default())
+            .await
+    }
+
+    /// Installs a WASM component with optional validated install-time [`InstallOptions`]
+    /// (such as explicit `--allow-outbound <host:port>` entries for self-hosted/cloud connectors).
+    pub async fn install_with_options(
+        &self,
+        engine: &RuntimeEngine,
+        wasm_path: &Path,
+        manifest_path: &Path,
+        options: &InstallOptions,
+    ) -> Result<LockedComponent, RuntimeError> {
         let manifest_raw = fs::read_to_string(manifest_path).map_err(|e| {
             RuntimeError::Manifest(format!(
                 "failed to read manifest `{}`: {e}",
                 manifest_path.display()
             ))
         })?;
-        let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+        let mut manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+
+        let trimmed_extras: Vec<String> = options
+            .extra_outbound
+            .iter()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let effective_manifest_raw = if trimmed_extras.is_empty() {
+            manifest_raw
+        } else {
+            parse_outbound_allowlist(&trimmed_extras)?;
+            for entry in trimmed_extras {
+                if !manifest.permissions.network.outbound.contains(&entry) {
+                    manifest.permissions.network.outbound.push(entry);
+                }
+            }
+            parse_outbound_allowlist(&manifest.permissions.network.outbound)?;
+            manifest.validate()?;
+            toml::to_string_pretty(&manifest).map_err(|e| {
+                RuntimeError::Serialization(format!("failed to serialize effective manifest: {e}"))
+            })?
+        };
 
         let wasm_bytes = fs::read(wasm_path).map_err(|e| {
             RuntimeError::Load(format!(
@@ -197,7 +241,7 @@ impl Registry {
         let cwasm_rel = format!("cache/{}-{}.cwasm", manifest.id, &sha256[..16]);
 
         fs::write(self.root.join(&wasm_rel), &wasm_bytes)?;
-        fs::write(self.root.join(&manifest_rel), &manifest_raw)?;
+        fs::write(self.root.join(&manifest_rel), &effective_manifest_raw)?;
         fs::write(self.root.join(&cwasm_rel), &cwasm_bytes)?;
 
         let entry = LockedComponent {

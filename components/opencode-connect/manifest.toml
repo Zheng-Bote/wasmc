@@ -22,5 +22,5 @@ max_fuel = 25_000_000
 max_output_bytes = 65536
 
 [config]
-required_keys = ["opencode_url"]
-optional_keys = ["opencode_password", "opencode_username"]
+required_keys = []
+optional_keys = ["opencode_mode", "opencode_url", "opencode_api_key", "opencode_username", "opencode_password"]

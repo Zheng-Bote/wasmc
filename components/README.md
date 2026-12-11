@@ -1,0 +1,242 @@
+# `wasmcp` Built-in Components & Connectors
+
+All built-in tool components, HTTP connectors, and reference components under `components/` compile to **WASI Preview 2** (`wasm32-wasip2`) and target the host-enforced WIT contracts in [`wit/`](../wit/). Every component is isolated per invocation (`Fresh Store`), pinned by SHA-256 in `~/.wasmcp/registry.lock`, and declares deny-by-default capabilities in its `manifest.toml`.
+
+---
+
+## Component & Connector Catalog
+
+### Core Local Tool Components (4)
+
+| Component | README | WIT World | Capabilities | Tools | Description |
+|---|---|---|---|---|---|
+| `filesystem` | [`filesystem/README.md`](./filesystem/README.md) | `wasmcp-tool` | `$WORKSPACE` read/write | 3 (`read_file`, `list_directory`, `write_file`) | Sandboxed workspace filesystem access with symlink-escape protection |
+| `git` | [`git/README.md`](./git/README.md) | `wasmcp-tool` | `$WORKSPACE` read-only | 3 (`git_status`, `git_log`, `git_diff`) | Pure-Rust `gitoxide` repository inspection without spawning `git` |
+| `memory` | [`memory/README.md`](./memory/README.md) | `wasmcp-tool` | Isolated state (`~/.wasmcp/state/memory/`) | 6 (`get_session_id`, `list_sessions`, `load_session`, `retrieve_memory`, `save_memory`, `delete_session`) | Persistent session key-value memory with HITL-gated deletion & active-session guard |
+| `sqlite` | [`sqlite/README.md`](./sqlite/README.md) | `wasmcp-sqlite-tool` | Host-enforced SQLite aliases | 3 (`tables`, `query`, `execute`) | Native read-only / parameterized SQLite execution via `wasmcp:sqlite` |
+
+### Cloud & Local HTTP Connectors (5)
+
+All five connectors target `world wasmcp-http-tool` (zero filesystem, state, or subprocess privileges; redirects blocked via `Policy::none()`), support **both Local and Cloud / Self-Hosted Remote** deployments via `<prefix>_mode = "local" | "cloud"`, enforce **fail-closed authentication** on Cloud/non-loopback targets, and scrub credentials in both guest errors and host telemetry.
+
+| Connector | README | Default Egress Allowlist | Local & Cloud Modes | Tools | Description |
+|---|---|---|---|---|---|
+| `ollama-connect` | [`ollama-connect/README.md`](./ollama-connect/README.md) | `127.0.0.1:*`, `localhost:*`, `ollama.com:443` | `ollama_mode`: `local` (`127.0.0.1:11434`, 0-config) / `cloud` (`https://ollama.com`, Bearer) | 7 (`ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model`) | Local Ollama daemon, Ollama Cloud, or self-hosted Ollama proxy |
+| `claude-connect` | [`claude-connect/README.md`](./claude-connect/README.md) | `api.anthropic.com:443`, `127.0.0.1:*`, `localhost:*` | `claude_mode`: `cloud` (`api.anthropic.com`, `x-api-key`) / `local` (Anthropic-compat proxy / Ollama) | 3 (`claude_list_models`, `claude_count_tokens`, `claude_send_message`) | Anthropic Claude Cloud API or local Anthropic-compatible gateway |
+| `openrouter-connect` | [`openrouter-connect/README.md`](./openrouter-connect/README.md) | `openrouter.ai:443`, `127.0.0.1:*`, `localhost:*` | `openrouter_mode`: `cloud` (`openrouter.ai/api/v1`, Bearer) / `local` (OpenAI-compat `/v1`) | 5 (`openrouter_list_models`, `openrouter_get_key_info`, `openrouter_get_generation`, `openrouter_embeddings`, `openrouter_chat`) | OpenRouter 300+ cloud models or local OpenAI-compatible server (Ollama `/v1`, LM Studio, vLLM, LiteLLM) |
+| `opencode-connect` | [`opencode-connect/README.md`](./opencode-connect/README.md) | `127.0.0.1:*`, `localhost:*` *(+ `--allow-outbound`)* | `opencode_mode`: `local` (`127.0.0.1:4096`) / `cloud` (self-hosted HTTPS, Bearer or Basic) | 7 (`opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_create_session`, `opencode_send_prompt`, `opencode_interrupt_session`, `opencode_delete_session`) | Local or remote OpenCode V2 HTTP server |
+| `agy-connect` | [`agy-connect/README.md`](./agy-connect/README.md) | `127.0.0.1:*`, `localhost:*` *(+ `--allow-outbound`)* | `agy_mode`: `local` (`http://` + CSRF/Bearer) / `cloud` (`https://` + Bearer/CSRF) | 5 (`agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation`) | Local or remote Antigravity `ConversationService` Connect endpoint |
+
+> **Self-Hosted / Enterprise Remote Endpoints:** Authorize any explicit `host:port` at install time without hand-editing manifests:
+> ```bash
+> wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_opencode_connect.wasm \
+>   --manifest components/opencode-connect/manifest.toml \
+>   --allow-outbound opencode.example.com:443
+> ```
+> Wildcard remote hosts (`*:443`) and non-loopback wildcard ports (`example.com:*`) are strictly rejected to preserve deny-by-default isolation.
+
+### Reference Components (2)
+
+| Component | README | WIT World | Language | Tools | Description |
+|---|---|---|---|---|---|
+| `ref-agent` | [`ref-agent/README.md`](./ref-agent/README.md) | `wasmcp-agent` (`kind = "agent"`) | Rust | 1 (`triage_subagent`) | Reference local WASM `AgentTool` sub-agent component |
+| `ref-ts` | [`ref-ts/README.md`](./ref-ts/README.md) | `wasmcp-tool` | TypeScript (`componentize-js`) | 2 (`ts_inspect_text`, `ts_format_note`) | Non-Rust multi-language WIT portability reference |
+
+---
+
+## Creating Your Own Component or Connector
+
+### 1. Choose the Right WIT World
+
+All WIT contracts live in [`wit/wasmcp-tool.wit`](../wit/wasmcp-tool.wit) and [`wit/wasmcp-agent.wit`](../wit/wasmcp-agent.wit):
+
+- **`wasmcp-tool`** — Pure compute, scoped workspace filesystem, or isolated persistent state (`wasmcp:config` + `wasmcp:logging`).
+- **`wasmcp-http-tool`** — Cloud/Local HTTP connectors (`wasmcp:http` host-enforced allowlist, no redirects, timeout + size caps).
+- **`wasmcp-sqlite-tool`** — Database tools delegating SQL execution to host `wasmcp:sqlite`.
+- **`wasmcp-agent`** — Local sub-agent components (`kind = "agent"` in `manifest.toml`).
+
+### 2. Scaffold a Standalone Rust Component
+
+Built-in components are standalone crates excluded from the root Rust workspace (so `wasm32-wasip2` targets stay decoupled from host targets):
+
+```bash
+mkdir -p components/my-connector/src
+```
+
+1. **Add `"components/my-connector"`** to `[workspace].exclude` in the root [`Cargo.toml`](../Cargo.toml).
+2. **Create `components/my-connector/Cargo.toml`**:
+
+```toml
+[package]
+name = "wasmcp-my-connector"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+wasmcp-sdk = { path = "../../crates/wasmcp-sdk" }
+wit-bindgen = "0.61"
+```
+
+3. **Create `components/my-connector/manifest.toml`** (Deny-by-Default):
+
+```toml
+id = "my-connector"
+version = "0.1.0"
+component = "wasmcp_my_connector.wasm"
+
+[permissions.filesystem]
+read = []
+write = []
+
+[permissions.network]
+# Pin explicit cloud host:port plus loopback for local mode:
+outbound = ["api.example.com:443", "127.0.0.1:*", "localhost:*"]
+
+[permissions.state]
+enabled = false
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 20000
+max_memory_mb = 64
+max_fuel = 25_000_000
+max_output_bytes = 65536
+
+[config]
+required_keys = []
+optional_keys = ["my_mode", "my_base_url", "my_api_key"]
+```
+
+### 3. Implement Tools with `wasmcp-sdk` (`src/lib.rs`)
+
+Use `#[wasmcp_tool(...)]` so `get-tools()` serves as the **Single Source of Truth** for tool names, JSON Schemas (`inputSchema` / `outputSchema`), and safety hints (`access`, `idempotent`, `open_world`, `supports_dry_run`, `requires_approval`):
+
+```rust
+use serde_json::Value;
+use wasmcp_sdk::{
+    AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
+    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, wasmcp_tool,
+};
+
+wit_bindgen::generate!({
+    path: "../../wit/wasmcp-tool.wit",
+    world: "wasmcp-http-tool", // or "wasmcp-tool"
+});
+
+use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
+use wasmcp::tool::config;
+use wasmcp::tool::http::{self, HttpHeader, HttpRequest};
+use wasmcp::tool::logging::{self, Level as LogLevel};
+use wasmcp::tool::types::AccessLevel;
+
+#[derive(Deserialize, JsonSchema)]
+struct PingInput {
+    /// Optional message echoed back by the target service.
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct PingOutput {
+    ok: bool,
+    dry_run: bool,
+    reply: Value,
+}
+
+#[wasmcp_tool(
+    description = "Send a sandboxed request to MyService (supports dry-run)",
+    access = "mutating",
+    idempotent = false,
+    open_world = true,
+    supports_dry_run = true
+)]
+fn my_ping(ctx: &SdkInvocationContext, input: PingInput) -> Result<PingOutput, SdkToolError> {
+    if ctx.dry_run {
+        return Ok(PingOutput {
+            ok: true,
+            dry_run: true,
+            reply: serde_json::json!({ "preview": input.message }),
+        });
+    }
+    let base = config::get("my_base_url")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://api.example.com".to_owned());
+    let api_key = config::get("my_api_key").filter(|s| !s.trim().is_empty());
+
+    // Fail-closed auth on non-loopback/cloud targets
+    if api_key.is_none() && !base.starts_with("http://127.0.0.1") && !base.starts_with("http://localhost") {
+        return Err(SdkToolError::permanent("MISSING_CONFIG", "missing `my_api_key` for cloud endpoint"));
+    }
+
+    logging::log(LogLevel::Info, "my-connector GET /ping");
+    let mut headers = vec![HttpHeader { name: "accept".into(), value: "application/json".into() }];
+    if let Some(ref key) = api_key {
+        headers.push(HttpHeader { name: "authorization".into(), value: format!("Bearer {key}") });
+    }
+
+    let resp = http::send(&HttpRequest {
+        method: "GET".into(),
+        url: format!("{base}/ping"),
+        headers,
+        body: None,
+        timeout_ms: None,
+    })
+    .map_err(|e| SdkToolError::retryable("MY_HTTP_ERROR", e))?;
+
+    if resp.status == 429 || resp.status >= 500 {
+        return Err(SdkToolError::retryable("MY_UPSTREAM_TRANSIENT", format!("HTTP {}", resp.status)));
+    }
+    if resp.status >= 400 {
+        return Err(SdkToolError::permanent("MY_UPSTREAM_ERROR", format!("HTTP {}", resp.status)));
+    }
+
+    let reply = serde_json::from_str(&resp.body)
+        .map_err(|e| SdkToolError::permanent("MY_INVALID_RESPONSE", e.to_string()))?;
+    Ok(PingOutput { ok: true, dry_run: false, reply })
+}
+```
+
+> Wire `impl Guest for MyComponent` (`get_tools` + `call_tool` + `export!(MyComponent);`) following [`components/openrouter-connect/src/lib.rs`](./openrouter-connect/src/lib.rs) or [`components/ollama-connect/src/lib.rs`](./ollama-connect/src/lib.rs).
+
+### 4. Security & Connector Best Practices
+
+- **Never put secrets in tool schemas or arguments:** Read all API keys/tokens exclusively from `wasmcp:config` (`~/.wasmcp/config.toml` with `chmod 600`).
+- **Scrub secrets in guest errors (defense-in-depth):** Replace any configured secret in upstream HTTP error bodies with `[REDACTED]` before returning `ToolError` (complementing host telemetry redaction).
+- **Support both Local & Cloud modes:** Declare a `<prefix>_mode` (`"local"` | `"cloud"`) key, allow zero-auth on loopback (`127.0.0.1`, `localhost`, `[::1]`) when appropriate, and fail closed with permanent `MISSING_CONFIG` on non-loopback/cloud endpoints.
+- **Classify errors accurately:** Return `SdkToolError::retryable(...)` for network timeouts and HTTP `429`/`5xx`; return `SdkToolError::permanent(...)` for input validation, missing config, and HTTP `4xx`.
+- **Mark safety hints honestly:** Set `access = "destructive"` and `requires_approval = true` for irreversible operations (enabling host HITL confirmation) and `supports_dry_run = true` on mutating tools.
+
+### 5. Build, Lint, Install, and Test
+
+```bash
+# Ensure wasm32-wasip2 target is installed once
+rustup target add wasm32-wasip2
+
+# Lint and build your component
+cargo clippy --manifest-path components/my-connector/Cargo.toml \
+  --target wasm32-wasip2 --target-dir target/wasm-components --all-targets -- -D warnings
+
+cargo build --release --manifest-path components/my-connector/Cargo.toml \
+  --target wasm32-wasip2 --target-dir target/wasm-components
+
+# Validate manifest and install (optionally authorizing a self-hosted remote host)
+wasmcp validate components/my-connector/manifest.toml
+wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_my_connector.wasm \
+  --manifest components/my-connector/manifest.toml \
+  --allow-outbound my-service.internal:443
+
+# Verify registry integrity, config keys, and execute a dry-run call
+wasmcp doctor
+wasmcp call my_ping --input '{"message":"hello"}' --dry-run
+```
+
+### 6. Non-Rust Components (TypeScript / Python / Go / C)
+
+Because `wasmcp` uses **WIT** as its sole component ABI, you can author components in any language compiling to WASI Preview 2 (`wasm32-wasip2`). See [`components/ref-ts/README.md`](./ref-ts/README.md) for a complete TypeScript example built with `@bytecodealliance/componentize-js`.
