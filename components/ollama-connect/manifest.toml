@@ -1,0 +1,26 @@
+id = "ollama-connect"
+version = "0.2.0"
+component = "wasmcp_ollama_connect.wasm"
+
+[permissions.filesystem]
+read = []
+write = []
+
+[permissions.network]
+outbound = ["127.0.0.1:*", "localhost:*"]
+
+[permissions.state]
+enabled = false
+
+[permissions.process]
+execute = false
+
+[limits]
+timeout_ms = 60000
+max_memory_mb = 64
+max_fuel = 25_000_000
+max_output_bytes = 65536
+
+[config]
+required_keys = []
+optional_keys = ["ollama_base_url", "ollama_api_key", "ollama_default_model", "ollama_embed_model"]
