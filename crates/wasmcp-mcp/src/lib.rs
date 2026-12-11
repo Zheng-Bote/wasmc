@@ -1,3 +1,4 @@
+pub mod a2a;
 pub mod http;
 
 use std::io;
@@ -11,6 +12,7 @@ use tokio::task::JoinSet;
 use wasmcp_dispatcher::{DispatchRequest, Dispatcher, DispatcherError};
 use wasmcp_runtime::AccessLevel;
 
+pub use a2a::{A2aGateway, A2aGatewayConfig, ERR_A2A_TASK_NOT_FOUND};
 pub use http::{StreamableHttpConfig, StreamableHttpServer};
 
 /// Latest supported MCP protocol version advertised during negotiation.

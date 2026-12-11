@@ -10,7 +10,7 @@ use serde_json::Value;
 use wasmcp_dispatcher::{
     DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
 };
-use wasmcp_mcp::{McpServer, StreamableHttpServer};
+use wasmcp_mcp::{A2aGateway, A2aGatewayConfig, McpServer, StreamableHttpServer};
 use wasmcp_policy::{AgentProfile, ApprovalStore, ProfileBundle, WorkspaceConfig};
 use wasmcp_runtime::{ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine};
 use wasmcp_telemetry::{StderrSink, TelemetrySink};
@@ -71,6 +71,21 @@ enum Commands {
         /// Explicit MCP session identifier propagated to tool invocations (STDIO transport).
         #[arg(long)]
         session_id: Option<String>,
+        /// Optional TCP port enabling the native A2A Protocol Gateway (`/.well-known/agent-card.json` + JSON-RPC 2.0 / SSE).
+        #[arg(long)]
+        a2a_port: Option<u16>,
+        /// Host IP address to bind when `--a2a-port` is enabled.
+        #[arg(long, default_value = "127.0.0.1")]
+        a2a_host: String,
+        /// Agent name advertised in the A2A Agent Card.
+        #[arg(long, default_value = "wasmcp")]
+        agent_name: String,
+        /// Agent description advertised in the A2A Agent Card.
+        #[arg(long, default_value = "wasmcp multi-agent WebAssembly runtime")]
+        agent_description: String,
+        /// Optional Bearer token required for A2A `POST /` requests.
+        #[arg(long, env = "WASMCP_A2A_BEARER_TOKEN")]
+        a2a_bearer_token: Option<String>,
     },
     /// Invoke a tool directly through policy, schema validation, and sandboxed runtime.
     Call {
@@ -243,6 +258,11 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             pooling,
             pool_size,
             session_id,
+            a2a_port,
+            a2a_host,
+            agent_name,
+            agent_description,
+            a2a_bearer_token,
         } => {
             let guardrails = GuardrailConfig {
                 read_only_mode,
@@ -261,8 +281,37 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 )
                 .await?,
             );
-            match transport {
-                TransportMode::Stdio => {
+
+            let a2a_listener = match a2a_port {
+                Some(p) => {
+                    let ip: IpAddr = a2a_host
+                        .parse()
+                        .map_err(|e| format!("invalid --a2a-host IP address `{a2a_host}`: {e}"))?;
+                    let addr = SocketAddr::new(ip, p);
+                    let listener = tokio::net::TcpListener::bind(addr)
+                        .await
+                        .map_err(|e| format!("failed to bind A2A `{addr}`: {e}"))?;
+                    let bound = listener.local_addr().unwrap_or(addr);
+                    eprintln!(
+                        "wasmcp: A2A Gateway listening on http://{bound}/.well-known/agent-card.json"
+                    );
+                    let gateway = A2aGateway::with_config(
+                        Arc::clone(&dispatcher),
+                        A2aGatewayConfig {
+                            name: agent_name,
+                            description: agent_description,
+                            public_url: format!("http://{bound}/"),
+                            allowed_origins: Vec::new(),
+                            bearer_token: a2a_bearer_token,
+                        },
+                    );
+                    Some((gateway, listener))
+                }
+                None => None,
+            };
+
+            match (transport, a2a_listener) {
+                (TransportMode::Stdio, None) => {
                     let server = match session_id {
                         Some(id) => McpServer::with_session_id(dispatcher, id),
                         None => McpServer::new(dispatcher),
@@ -272,7 +321,21 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                         .await
                         .map_err(|e| format!("MCP STDIO server error: {e}"))?;
                 }
-                TransportMode::Http => {
+                (TransportMode::Stdio, Some((gateway, a2a_l))) => {
+                    let server = match session_id {
+                        Some(id) => McpServer::with_session_id(dispatcher, id),
+                        None => McpServer::new(dispatcher),
+                    };
+                    let a2a_handle =
+                        tokio::spawn(async move { gateway.serve_listener(a2a_l).await });
+                    let mcp_res = server
+                        .serve_stdio()
+                        .await
+                        .map_err(|e| format!("MCP STDIO server error: {e}"));
+                    a2a_handle.abort();
+                    mcp_res?;
+                }
+                (TransportMode::Http, a2a_opt) => {
                     let ip: IpAddr = host
                         .parse()
                         .map_err(|e| format!("invalid --host IP address `{host}`: {e}"))?;
@@ -283,10 +346,29 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     let bound = listener.local_addr().unwrap_or(addr);
                     eprintln!("wasmcp: Streamable HTTP MCP server listening on http://{bound}/mcp");
                     let server = StreamableHttpServer::new(dispatcher);
-                    server
-                        .serve_listener(listener)
-                        .await
-                        .map_err(|e| format!("MCP Streamable HTTP server error: {e}"))?;
+                    match a2a_opt {
+                        None => {
+                            server
+                                .serve_listener(listener)
+                                .await
+                                .map_err(|e| format!("MCP Streamable HTTP server error: {e}"))?;
+                        }
+                        Some((gateway, a2a_l)) => {
+                            let mcp_fut = async {
+                                server
+                                    .serve_listener(listener)
+                                    .await
+                                    .map_err(|e| format!("MCP Streamable HTTP server error: {e}"))
+                            };
+                            let a2a_fut = async {
+                                gateway
+                                    .serve_listener(a2a_l)
+                                    .await
+                                    .map_err(|e| format!("A2A Gateway server error: {e}"))
+                            };
+                            tokio::try_join!(mcp_fut, a2a_fut)?;
+                        }
+                    }
                 }
             }
             Ok(())

@@ -658,3 +658,131 @@ fn test_cli_pooling_flags_doctor_and_call() {
         serde_json::from_str(String::from_utf8_lossy(&call.stdout).trim()).expect("json");
     assert_eq!(body["session_id"], "pool-sess-7");
 }
+
+// v03-a2a-gateway AC-5, AC-6: CLI serve --transport http --a2a-port runs MCP Streamable HTTP and A2A Gateway concurrently
+#[test]
+fn test_cli_serve_dual_protocol_mcp_and_a2a_gateway() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf();
+    let manifest_path = root.join("components/memory/manifest.toml");
+
+    let install_out = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("install memory");
+    assert!(install_out.status.success());
+
+    let mcp_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind mcp port")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let a2a_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind a2a port")
+        .local_addr()
+        .expect("addr")
+        .port();
+
+    let mut child = wasmcp_cmd(reg.path())
+        .args([
+            "serve",
+            "--transport",
+            "http",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &mcp_port.to_string(),
+            "--a2a-host",
+            "127.0.0.1",
+            "--a2a-port",
+            &a2a_port.to_string(),
+            "--agent-name",
+            "dual-proto-agent",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn dual-protocol wasmcp serve");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+
+    rt.block_on(async {
+        let client = reqwest::Client::new();
+        let health_url = format!("http://127.0.0.1:{mcp_port}/healthz");
+        let card_url = format!("http://127.0.0.1:{a2a_port}/.well-known/agent-card.json");
+        let a2a_rpc_url = format!("http://127.0.0.1:{a2a_port}/");
+
+        let mut ready = false;
+        for _ in 0..40 {
+            let mcp_ok = client
+                .get(&health_url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            let a2a_ok = client
+                .get(&card_url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            if mcp_ok && a2a_ok {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(ready, "dual-protocol MCP + A2A endpoints did not come up");
+
+        let card: Value = client
+            .get(&card_url)
+            .send()
+            .await
+            .expect("get card")
+            .json()
+            .await
+            .expect("card json");
+        assert_eq!(card["name"], "dual-proto-agent");
+        assert_eq!(card["skills"].as_array().expect("skills").len(), 6);
+
+        let rpc: Value = client
+            .post(&a2a_rpc_url)
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "message/send",
+                "params": {
+                    "metadata": { "skill": "get_session_id" },
+                    "message": {
+                        "role": "user",
+                        "contextId": "cli-dual-ctx-1",
+                        "parts": [{ "kind": "text", "text": "{}" }]
+                    }
+                }
+            }))
+            .send()
+            .await
+            .expect("a2a message/send")
+            .json()
+            .await
+            .expect("rpc json");
+        assert_eq!(rpc["result"]["status"]["state"], "completed");
+        assert_eq!(
+            rpc["result"]["artifacts"][0]["parts"][1]["data"]["session_id"],
+            "cli-dual-ctx-1"
+        );
+    });
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

@@ -172,6 +172,7 @@ fn run_typescript_e2e_on_engine(engine_cfg: EngineConfig) {
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
+                remote_a2a: BTreeMap::new(),
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig::default(),
