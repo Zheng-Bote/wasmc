@@ -10,11 +10,17 @@ use serde_json::Value;
 use wasmcp_dispatcher::{
     DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
 };
-use wasmcp_mcp::{A2aGateway, A2aGatewayConfig, McpServer, StreamableHttpServer};
-use wasmcp_policy::{
-    AgentProfile, ApprovalStore, ProfileBundle, TopologyManifest, WorkspaceConfig,
+use wasmcp_mcp::{
+    A2aGateway, A2aGatewayConfig, AdminConfig, AdminServer, McpServer, StreamableHttpConfig,
+    StreamableHttpServer,
 };
-use wasmcp_runtime::{ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine};
+use wasmcp_policy::{
+    AgentProfile, ApprovalStore, ProfileBundle, SessionStore, TopologyManifest, WorkspaceConfig,
+};
+use wasmcp_runtime::{
+    ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine, SigningKeyPair,
+    compute_sha256_hex,
+};
 use wasmcp_telemetry::{StderrSink, TelemetrySink};
 
 #[derive(Debug, Parser)]
@@ -88,6 +94,18 @@ enum Commands {
         /// Optional Bearer token required for A2A `POST /` requests.
         #[arg(long, env = "WASMCP_A2A_BEARER_TOKEN")]
         a2a_bearer_token: Option<String>,
+        /// Optional isolated TCP port enabling the Admin & Session API (`POST/GET/DELETE /sessions`).
+        #[arg(long)]
+        admin_port: Option<u16>,
+        /// Host IP address to bind when `--admin-port` is enabled (defaults to localhost).
+        #[arg(long, default_value = "127.0.0.1")]
+        admin_host: String,
+        /// Mandatory Bearer API key protecting Admin API endpoints when `--admin-port` is enabled.
+        #[arg(long, env = "WASMCP_ADMIN_BEARER_TOKEN")]
+        admin_bearer_token: Option<String>,
+        /// Require valid short-TTL scoped `session_token`s on HTTP MCP & A2A endpoints.
+        #[arg(long)]
+        require_session_token: bool,
     },
     /// Invoke a tool directly through policy, schema validation, and sandboxed runtime.
     Call {
@@ -165,6 +183,26 @@ enum Commands {
         #[arg(long)]
         pool_size: Option<u32>,
     },
+    /// Generate a fresh Ed25519 signing keypair (`signing.key` with 0600 perms + `signing.pub`).
+    Keygen {
+        /// Output directory where `signing.key` and `signing.pub` will be written.
+        #[arg(long, default_value = ".")]
+        out: PathBuf,
+    },
+    /// Sign a compiled `.wasm` component with an Ed25519 private key over `"wasmcp-v1:<id>:<version>:<sha256>"`.
+    Sign {
+        /// Path to the compiled `.wasm` component binary.
+        component: PathBuf,
+        /// Path to the component capability manifest (`*.toml`). Defaults to `<component_stem>.toml`.
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Path to the 64-char hex Ed25519 private key file (`signing.key`).
+        #[arg(long)]
+        key: PathBuf,
+        /// Update `sha256`, `signer_public_key`, and `signature` fields directly in `manifest.toml`.
+        #[arg(long)]
+        in_place: bool,
+    },
 }
 
 fn default_registry_path(override_path: Option<PathBuf>) -> PathBuf {
@@ -195,6 +233,7 @@ async fn build_dispatcher(
     workspace_dir: Option<&Path>,
     guardrails: GuardrailConfig,
     engine_cfg: EngineConfig,
+    approval_store: Arc<ApprovalStore>,
     telemetry: Arc<dyn TelemetrySink>,
 ) -> Result<Dispatcher, String> {
     let registry = Registry::open(registry_root).map_err(|e| e.to_string())?;
@@ -236,7 +275,7 @@ async fn build_dispatcher(
         workspace_dir: workspace_dir.map(Path::to_path_buf),
         workspace_config,
         host_config,
-        approval_store: Arc::new(ApprovalStore::new()),
+        approval_store,
         guardrails,
         telemetry,
     })
@@ -265,6 +304,10 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             agent_name,
             agent_description,
             a2a_bearer_token,
+            admin_port,
+            admin_host,
+            admin_bearer_token,
+            require_session_token,
         } => {
             let guardrails = GuardrailConfig {
                 read_only_mode,
@@ -272,6 +315,8 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 ..GuardrailConfig::default()
             };
             let engine_cfg = build_engine_config(pooling, pool_size);
+            let approval_store = Arc::new(ApprovalStore::new());
+            let session_store = Arc::new(SessionStore::new());
             let dispatcher = Arc::new(
                 build_dispatcher(
                     &registry_root,
@@ -279,10 +324,47 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     workspace.as_deref(),
                     guardrails,
                     engine_cfg,
+                    Arc::clone(&approval_store),
                     telemetry,
                 )
                 .await?,
             );
+
+            let enforced_sessions = if require_session_token {
+                Some(Arc::clone(&session_store))
+            } else {
+                None
+            };
+
+            let admin_listener = match admin_port {
+                Some(p) => {
+                    let bearer = admin_bearer_token
+                        .filter(|t| !t.trim().is_empty())
+                        .ok_or_else(|| {
+                            "--admin-port requires --admin-bearer-token (or WASMCP_ADMIN_BEARER_TOKEN)"
+                                .to_owned()
+                        })?;
+                    let ip: IpAddr = admin_host.parse().map_err(|e| {
+                        format!("invalid --admin-host IP address `{admin_host}`: {e}")
+                    })?;
+                    let addr = SocketAddr::new(ip, p);
+                    let listener = tokio::net::TcpListener::bind(addr)
+                        .await
+                        .map_err(|e| format!("failed to bind Admin API `{addr}`: {e}"))?;
+                    let bound = listener.local_addr().unwrap_or(addr);
+                    eprintln!("wasmcp: Admin API listening on http://{bound}/sessions");
+                    let admin = AdminServer::new(
+                        AdminConfig {
+                            bearer_token: bearer,
+                            allowed_origins: Vec::new(),
+                        },
+                        Arc::clone(&session_store),
+                        Arc::clone(&approval_store),
+                    )?;
+                    Some((admin, listener))
+                }
+                None => None,
+            };
 
             let a2a_listener = match a2a_port {
                 Some(p) => {
@@ -305,6 +387,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                             public_url: format!("http://{bound}/"),
                             allowed_origins: Vec::new(),
                             bearer_token: a2a_bearer_token,
+                            session_store: enforced_sessions.clone(),
                         },
                     );
                     Some((gateway, listener))
@@ -312,32 +395,33 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 None => None,
             };
 
-            match (transport, a2a_listener) {
-                (TransportMode::Stdio, None) => {
+            match transport {
+                TransportMode::Stdio => {
                     let server = match session_id {
                         Some(id) => McpServer::with_session_id(dispatcher, id),
                         None => McpServer::new(dispatcher),
                     };
-                    server
-                        .serve_stdio()
-                        .await
-                        .map_err(|e| format!("MCP STDIO server error: {e}"))?;
-                }
-                (TransportMode::Stdio, Some((gateway, a2a_l))) => {
-                    let server = match session_id {
-                        Some(id) => McpServer::with_session_id(dispatcher, id),
-                        None => McpServer::new(dispatcher),
-                    };
-                    let a2a_handle =
-                        tokio::spawn(async move { gateway.serve_listener(a2a_l).await });
+                    let mut bg_handles = Vec::new();
+                    if let Some((gateway, a2a_l)) = a2a_listener {
+                        bg_handles.push(tokio::spawn(async move {
+                            let _ = gateway.serve_listener(a2a_l).await;
+                        }));
+                    }
+                    if let Some((admin, admin_l)) = admin_listener {
+                        bg_handles.push(tokio::spawn(async move {
+                            let _ = admin.serve_listener(admin_l).await;
+                        }));
+                    }
                     let mcp_res = server
                         .serve_stdio()
                         .await
                         .map_err(|e| format!("MCP STDIO server error: {e}"));
-                    a2a_handle.abort();
+                    for handle in bg_handles {
+                        handle.abort();
+                    }
                     mcp_res?;
                 }
-                (TransportMode::Http, a2a_opt) => {
+                TransportMode::Http => {
                     let ip: IpAddr = host
                         .parse()
                         .map_err(|e| format!("invalid --host IP address `{host}`: {e}"))?;
@@ -347,30 +431,39 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                         .map_err(|e| format!("failed to bind `{addr}`: {e}"))?;
                     let bound = listener.local_addr().unwrap_or(addr);
                     eprintln!("wasmcp: Streamable HTTP MCP server listening on http://{bound}/mcp");
-                    let server = StreamableHttpServer::new(dispatcher);
-                    match a2a_opt {
-                        None => {
-                            server
-                                .serve_listener(listener)
+                    let server = StreamableHttpServer::with_config(
+                        dispatcher,
+                        StreamableHttpConfig {
+                            allowed_origins: Vec::new(),
+                            session_store: enforced_sessions,
+                        },
+                    );
+
+                    let mcp_fut = async move {
+                        server
+                            .serve_listener(listener)
+                            .await
+                            .map_err(|e| format!("MCP Streamable HTTP server error: {e}"))
+                    };
+                    let a2a_fut = async move {
+                        match a2a_listener {
+                            Some((gateway, a2a_l)) => gateway
+                                .serve_listener(a2a_l)
                                 .await
-                                .map_err(|e| format!("MCP Streamable HTTP server error: {e}"))?;
+                                .map_err(|e| format!("A2A Gateway server error: {e}")),
+                            None => std::future::pending::<Result<(), String>>().await,
                         }
-                        Some((gateway, a2a_l)) => {
-                            let mcp_fut = async {
-                                server
-                                    .serve_listener(listener)
-                                    .await
-                                    .map_err(|e| format!("MCP Streamable HTTP server error: {e}"))
-                            };
-                            let a2a_fut = async {
-                                gateway
-                                    .serve_listener(a2a_l)
-                                    .await
-                                    .map_err(|e| format!("A2A Gateway server error: {e}"))
-                            };
-                            tokio::try_join!(mcp_fut, a2a_fut)?;
+                    };
+                    let admin_fut = async move {
+                        match admin_listener {
+                            Some((admin, admin_l)) => admin
+                                .serve_listener(admin_l)
+                                .await
+                                .map_err(|e| format!("Admin API server error: {e}")),
+                            None => std::future::pending::<Result<(), String>>().await,
                         }
-                    }
+                    };
+                    tokio::try_join!(mcp_fut, a2a_fut, admin_fut)?;
                 }
             }
             Ok(())
@@ -401,6 +494,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 workspace.as_deref(),
                 guardrails,
                 engine_cfg,
+                Arc::new(ApprovalStore::new()),
                 telemetry,
             )
             .await?;
@@ -459,6 +553,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 workspace.as_deref(),
                 GuardrailConfig::default(),
                 EngineConfig::default(),
+                Arc::new(ApprovalStore::new()),
                 telemetry,
             )
             .await?;
@@ -642,10 +737,81 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             }
             println!("profiles: ok ({} profiles verified)", profiles.len());
             println!(
-                "bridges:  ok ({} remote_mcp, {} legacy_stdio configured)",
+                "bridges:  ok ({} remote_mcp, {} legacy_stdio configured; {} remote_a2a)",
                 host_config.remote_mcp.len(),
-                host_config.legacy_stdio.len()
+                host_config.legacy_stdio.len(),
+                host_config.remote_a2a.len()
             );
+            Ok(())
+        }
+        Commands::Keygen { out } => {
+            fs::create_dir_all(&out)
+                .map_err(|e| format!("failed to create key output dir `{}`: {e}", out.display()))?;
+            let pair = SigningKeyPair::generate().map_err(|e| e.to_string())?;
+            let key_path = out.join("signing.key");
+            let pub_path = out.join("signing.pub");
+            fs::write(&key_path, format!("{}\n", pair.secret_key_hex()))
+                .map_err(|e| format!("failed to write `{}`: {e}", key_path.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).map_err(|e| {
+                    format!(
+                        "failed to set 0600 permissions on `{}`: {e}",
+                        key_path.display()
+                    )
+                })?;
+            }
+            fs::write(&pub_path, format!("{}\n", pair.public_key_hex()))
+                .map_err(|e| format!("failed to write `{}`: {e}", pub_path.display()))?;
+            println!("generated Ed25519 keypair:");
+            println!("  private_key: {}", key_path.display());
+            println!("  public_key:  {}", pub_path.display());
+            println!("  public_hex:  {}", pair.public_key_hex());
+            Ok(())
+        }
+        Commands::Sign {
+            component,
+            manifest,
+            key,
+            in_place,
+        } => {
+            let manifest_path = manifest.unwrap_or_else(|| component.with_extension("toml"));
+            let manifest_raw = fs::read_to_string(&manifest_path).map_err(|e| {
+                format!("failed to read manifest `{}`: {e}", manifest_path.display())
+            })?;
+            let mut parsed =
+                ComponentManifest::parse_toml(&manifest_raw).map_err(|e| e.to_string())?;
+
+            let wasm_bytes = fs::read(&component)
+                .map_err(|e| format!("failed to read component `{}`: {e}", component.display()))?;
+            let sha256 = compute_sha256_hex(&wasm_bytes);
+
+            let key_raw = fs::read_to_string(&key)
+                .map_err(|e| format!("failed to read private key `{}`: {e}", key.display()))?;
+            let pair = SigningKeyPair::from_secret_hex(&key_raw).map_err(|e| e.to_string())?;
+            let public_key = pair.public_key_hex();
+            let signature = pair.sign_component(&parsed.id, &parsed.version, &sha256);
+
+            if in_place {
+                parsed.sha256 = Some(sha256.clone());
+                parsed.signer_public_key = Some(public_key.clone());
+                parsed.signature = Some(signature.clone());
+                let updated = toml::to_string_pretty(&parsed)
+                    .map_err(|e| format!("failed to serialize signed manifest: {e}"))?;
+                fs::write(&manifest_path, updated)
+                    .map_err(|e| format!("failed to write `{}`: {e}", manifest_path.display()))?;
+                println!(
+                    "signed manifest `{}` for `{}` v{} (sha256={sha256})",
+                    manifest_path.display(),
+                    parsed.id,
+                    parsed.version
+                );
+            } else {
+                println!("sha256 = \"{sha256}\"");
+                println!("signer_public_key = \"{public_key}\"");
+                println!("signature = \"{signature}\"");
+            }
             Ok(())
         }
     }

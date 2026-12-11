@@ -8,6 +8,8 @@ repository.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+ed25519-dalek.workspace = true
+getrandom.workspace = true
 hex.workspace = true
 jsonschema.workspace = true
 reqwest.workspace = true

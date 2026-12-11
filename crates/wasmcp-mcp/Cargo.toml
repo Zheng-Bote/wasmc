@@ -16,12 +16,12 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 wasmcp-dispatcher.workspace = true
+wasmcp-policy.workspace = true
 wasmcp-runtime.workspace = true
 
 [dev-dependencies]
 reqwest.workspace = true
 tempfile.workspace = true
-wasmcp-policy.workspace = true
 wasmcp-telemetry.workspace = true
 
 [lints]

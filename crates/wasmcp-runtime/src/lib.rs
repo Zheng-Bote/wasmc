@@ -5,6 +5,7 @@ pub mod host;
 pub mod http;
 pub mod manifest;
 pub mod registry;
+pub mod signing;
 pub mod sqlite;
 pub mod wasi;
 
@@ -20,3 +21,7 @@ pub use manifest::{
     SqlitePermissions, StatePermissions, ToolMetadata, ToolOverride,
 };
 pub use registry::{LockedComponent, Registry, RegistryLock, compute_sha256_hex};
+pub use signing::{
+    SigningKeyPair, TRUSTED_KEYS_FILENAME, TrustedKeyEntry, TrustedKeyStore,
+    canonical_signing_payload, verify_component_signature,
+};

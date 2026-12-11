@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 use wasmcp_dispatcher::{DispatchRequest, Dispatcher, MCP_SESSION_ID_HEADER};
+use wasmcp_policy::SessionStore;
+
+use crate::admin::extract_and_validate_session;
 
 use crate::{
     DEFAULT_PROTOCOL_VERSION, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
@@ -32,6 +35,8 @@ use crate::{
 pub struct StreamableHttpConfig {
     /// Additional allowed `Origin` headers beyond localhost (`localhost`, `127.0.0.1`, `[::1]`).
     pub allowed_origins: Vec<String>,
+    /// Optional scoped `SessionStore` enabling two-layer session-token authentication on `/mcp`.
+    pub session_store: Option<Arc<SessionStore>>,
 }
 
 #[derive(Debug)]
@@ -207,6 +212,14 @@ async fn handle_post_mcp(
     if let Some(resp) = check_origin(&headers, &state.config) {
         return resp;
     }
+    let validated_scoped_session = if let Some(store) = &state.config.session_store {
+        match extract_and_validate_session(&headers, store, true) {
+            Ok(summary) => Some(summary),
+            Err(resp) => return resp,
+        }
+    } else {
+        None
+    };
 
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -271,7 +284,10 @@ async fn handle_post_mcp(
             .get("protocolVersion")
             .and_then(Value::as_str)
             .unwrap_or(DEFAULT_PROTOCOL_VERSION);
-        let session_id = generate_session_id();
+        let session_id = validated_scoped_session
+            .as_ref()
+            .map(|s| s.session_id.clone())
+            .unwrap_or_else(generate_session_id);
         let session = Arc::new(HttpSession::new(session_id.clone()));
         state
             .sessions
@@ -391,7 +407,12 @@ async fn handle_post_mcp(
                 .and_then(Value::as_str)
                 .filter(|s| !s.trim().is_empty())
                 .map(ToOwned::to_owned)
-                .or_else(|| session.as_ref().map(|s| s.id.clone()));
+                .or_else(|| session.as_ref().map(|s| s.id.clone()))
+                .or_else(|| {
+                    validated_scoped_session
+                        .as_ref()
+                        .map(|s| s.session_id.clone())
+                });
             let progress_token = extract_progress_token(&params);
             let request_key = normalize_request_id(&req_id);
 
@@ -501,6 +522,11 @@ async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap)
     if let Some(resp) = check_origin(&headers, &state.config) {
         return resp;
     }
+    if let Some(store) = &state.config.session_store
+        && let Err(resp) = extract_and_validate_session(&headers, store, true)
+    {
+        return resp;
+    }
 
     let Some(sid) = headers
         .get(MCP_SESSION_ID_HEADER)
@@ -556,6 +582,11 @@ async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap)
 
 async fn handle_delete_mcp(State(state): State<Arc<HttpState>>, headers: HeaderMap) -> Response {
     if let Some(resp) = check_origin(&headers, &state.config) {
+        return resp;
+    }
+    if let Some(store) = &state.config.session_store
+        && let Err(resp) = extract_and_validate_session(&headers, store, true)
+    {
         return resp;
     }
 
