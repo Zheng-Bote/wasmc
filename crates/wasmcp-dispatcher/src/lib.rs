@@ -1,3 +1,4 @@
+pub mod a2a;
 pub mod legacy_stdio;
 pub mod remote_mcp;
 
@@ -25,6 +26,11 @@ use wasmcp_runtime::{
 };
 use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink};
 
+pub use a2a::{
+    A2aBridge, A2aCallResult, A2aClient, A2aClientError, A2aSendRequest, A2aTaskRecord,
+    A2aTaskTracker, AGENT_CARD_PATH, AgentCapabilities, AgentCard, AgentSkill, DiscoveredA2aSkill,
+    RemoteA2aServerConfig, a2a_lifecycle_tool_specs,
+};
 pub use legacy_stdio::{
     DiscoveredLegacyTool, LegacyCallResult, LegacyStdioClient, LegacyStdioServerConfig,
 };
@@ -33,7 +39,7 @@ pub use remote_mcp::{
     RemoteMcpClient, RemoteMcpServerConfig,
 };
 
-/// Host-managed component configuration, secrets, remote MCP, and legacy STDIO bridges (`~/.wasmcp/config.toml`).
+/// Host-managed component configuration, secrets, remote MCP, legacy STDIO bridges, and remote A2A peers (`~/.wasmcp/config.toml`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostConfigFile {
     #[serde(default)]
@@ -42,6 +48,8 @@ pub struct HostConfigFile {
     pub remote_mcp: BTreeMap<String, RemoteMcpServerConfig>,
     #[serde(default)]
     pub legacy_stdio: BTreeMap<String, LegacyStdioServerConfig>,
+    #[serde(default)]
+    pub remote_a2a: BTreeMap<String, RemoteA2aServerConfig>,
 }
 
 impl HostConfigFile {
@@ -57,6 +65,9 @@ impl HostConfigFile {
         }
         for (name, legacy) in &parsed.legacy_stdio {
             legacy.validate(name)?;
+        }
+        for (name, a2a_cfg) in &parsed.remote_a2a {
+            a2a_cfg.validate(name)?;
         }
         Ok(parsed)
     }
@@ -88,6 +99,9 @@ pub enum DispatcherError {
 
     #[error(transparent)]
     Runtime(#[from] RuntimeError),
+
+    #[error("A2A error: {message}")]
+    A2a { message: String, retryable: bool },
 }
 
 impl DispatcherError {
@@ -98,6 +112,7 @@ impl DispatcherError {
             Self::UnknownTool(_) => "UnknownToolError",
             Self::Policy(e) => e.category(),
             Self::Runtime(e) => e.category(),
+            Self::A2a { .. } => "A2AError",
         }
     }
 
@@ -147,6 +162,11 @@ impl DispatcherError {
                 "timeout_ms": timeout_ms,
                 "retryable": true,
             }),
+            Self::A2a { message, retryable } => serde_json::json!({
+                "error_category": "A2AError",
+                "message": message,
+                "retryable": retryable,
+            }),
             other => serde_json::json!({
                 "error_category": other.category(),
                 "message": other.to_string(),
@@ -171,6 +191,13 @@ pub enum ToolSource {
         server_name: String,
         remote_tool_name: String,
     },
+    /// Remote A2A agent skill proxied as an `A2ATool` entry.
+    RemoteA2a {
+        server_name: String,
+        skill_id: String,
+    },
+    /// Host-managed A2A task lifecycle tool (`a2a_list_tasks`, `a2a_task_status`, `a2a_send_message`, `a2a_cancel_task`).
+    A2aLifecycle,
 }
 
 /// Catalog entry binding a tool's authoritative metadata to its owning component/server and limits.
@@ -187,6 +214,11 @@ enum ToolBackend {
     LocalWasm,
     RemoteMcp(Arc<RemoteMcpClient>),
     LegacyStdio(Arc<LegacyStdioClient>),
+    RemoteA2a {
+        client: Arc<A2aClient>,
+        bridge: Arc<A2aBridge>,
+    },
+    A2aLifecycle(Arc<A2aBridge>),
 }
 
 #[derive(Debug, Clone)]
@@ -311,11 +343,16 @@ struct DiscoveredLegacyBatch {
     tools: Vec<DiscoveredLegacyTool>,
 }
 
+struct DiscoveredA2aBatch {
+    client: Arc<A2aClient>,
+    skills: Vec<DiscoveredA2aSkill>,
+}
+
 impl Dispatcher {
     /// Builds a synchronous local-only `Dispatcher` from the local `Registry`, checking
     /// namespace collisions and validating the active `AgentProfile` and guardrail configs.
     pub fn new(cfg: DispatcherConfig) -> Result<Self, DispatcherError> {
-        Self::build_with_external(cfg, Vec::new(), Vec::new())
+        Self::build_with_external(cfg, Vec::new(), Vec::new(), Vec::new(), BTreeMap::new())
     }
 
     /// Builds a unified `Dispatcher` discovering local WASM components, configured remote
@@ -365,6 +402,38 @@ impl Dispatcher {
                     Err(err_msg) => Err((name_clone, err_msg)),
                 }
             });
+        }
+
+        let mut a2a_clients: BTreeMap<String, Arc<A2aClient>> = BTreeMap::new();
+        let mut a2a_set: JoinSet<Result<DiscoveredA2aBatch, (String, String)>> = JoinSet::new();
+
+        for (server_name, server_cfg) in &cfg.host_config.remote_a2a {
+            let name_clone = server_name.clone();
+            let cfg_clone = server_cfg.clone();
+            match A2aClient::new(name_clone.clone(), cfg_clone) {
+                Ok(client) => {
+                    let client = Arc::new(client);
+                    a2a_clients.insert(name_clone.clone(), Arc::clone(&client));
+                    a2a_set.spawn(async move {
+                        match client.discover().await {
+                            Ok(skills) => Ok(DiscoveredA2aBatch { client, skills }),
+                            Err(err_msg) => Err((name_clone, err_msg)),
+                        }
+                    });
+                }
+                Err(e) => {
+                    let mut ev = TelemetryEvent::new(
+                        LogLevel::Warn,
+                        EventType::ErrorOccurred,
+                        random_hex(16),
+                        random_hex(8),
+                        "a2a_discovery_skipped",
+                    );
+                    ev.component = Some(format!("a2a:{name_clone}"));
+                    ev.message = Some(e.to_string());
+                    cfg.telemetry.emit(&ev);
+                }
+            }
         }
 
         let mut remote_batches = Vec::new();
@@ -427,16 +496,55 @@ impl Dispatcher {
             }
         }
 
+        let mut a2a_batches = Vec::new();
+        while let Some(res) = a2a_set.join_next().await {
+            match res {
+                Ok(Ok(batch)) => a2a_batches.push(batch),
+                Ok(Err((server_name, reason))) => {
+                    let mut ev = TelemetryEvent::new(
+                        LogLevel::Warn,
+                        EventType::ErrorOccurred,
+                        random_hex(16),
+                        random_hex(8),
+                        "a2a_discovery_skipped",
+                    );
+                    ev.component = Some(format!("a2a:{server_name}"));
+                    ev.message = Some(reason);
+                    cfg.telemetry.emit(&ev);
+                }
+                Err(join_err) => {
+                    let mut ev = TelemetryEvent::new(
+                        LogLevel::Warn,
+                        EventType::ErrorOccurred,
+                        random_hex(16),
+                        random_hex(8),
+                        "a2a_discovery_skipped",
+                    );
+                    ev.message = Some(format!("A2A discovery task error: {join_err}"));
+                    cfg.telemetry.emit(&ev);
+                }
+            }
+        }
+
         // Sort deterministically by server name for reproducible catalog ordering.
         remote_batches.sort_by(|a, b| a.client.name().cmp(b.client.name()));
         legacy_batches.sort_by(|a, b| a.client.name().cmp(b.client.name()));
-        Self::build_with_external(cfg, remote_batches, legacy_batches)
+        a2a_batches.sort_by(|a, b| a.client.name().cmp(b.client.name()));
+        Self::build_with_external(
+            cfg,
+            remote_batches,
+            legacy_batches,
+            a2a_batches,
+            a2a_clients,
+        )
     }
 
     fn build_with_external(
         cfg: DispatcherConfig,
         remote_batches: Vec<DiscoveredRemoteBatch>,
         legacy_batches: Vec<DiscoveredLegacyBatch>,
+        a2a_batches: Vec<DiscoveredA2aBatch>,
+        a2a_clients: BTreeMap<String, Arc<A2aClient>>,
     ) -> Result<Self, DispatcherError> {
         let circuit_breakers = match cfg.guardrails.circuit_breaker {
             Some(cb_cfg) => Some(CircuitBreakerRegistry::new(cb_cfg)?),
@@ -570,6 +678,83 @@ impl Dispatcher {
                             },
                         },
                         backend: ToolBackend::LegacyStdio(Arc::clone(&batch.client)),
+                    },
+                );
+            }
+        }
+
+        if !a2a_clients.is_empty() {
+            let bridge = Arc::new(A2aBridge::new(a2a_clients));
+
+            for batch in a2a_batches {
+                let server_name = batch.client.name().to_owned();
+                let comp_id = format!("a2a:{server_name}");
+                let base_limits = Limits {
+                    timeout_ms: batch.client.config().call_timeout_ms,
+                    max_output_bytes: batch.client.config().max_output_bytes,
+                    ..Limits::default()
+                };
+                let effective_limits = merge_limits(
+                    &base_limits,
+                    cfg.workspace_config
+                        .as_ref()
+                        .and_then(|wc| wc.limits.as_ref()),
+                );
+
+                for discovered in batch.skills {
+                    let tool = discovered.metadata;
+                    if let Some(existing) = full_catalog.get(&tool.name) {
+                        return Err(DispatcherError::Policy(PolicyError::Manifest(format!(
+                            "tool namespace collision: `{}` is exported by both `{}` and `{}`",
+                            tool.name, existing.registered.component_id, comp_id
+                        ))));
+                    }
+                    all_metadata.push(tool.clone());
+                    full_catalog.insert(
+                        tool.name.clone(),
+                        CatalogEntry {
+                            registered: RegisteredTool {
+                                component_id: comp_id.clone(),
+                                metadata: tool,
+                                effective_limits: effective_limits.clone(),
+                                source: ToolSource::RemoteA2a {
+                                    server_name: server_name.clone(),
+                                    skill_id: discovered.skill_id,
+                                },
+                            },
+                            backend: ToolBackend::RemoteA2a {
+                                client: Arc::clone(&batch.client),
+                                bridge: Arc::clone(&bridge),
+                            },
+                        },
+                    );
+                }
+            }
+
+            let lifecycle_limits = merge_limits(
+                &Limits::default(),
+                cfg.workspace_config
+                    .as_ref()
+                    .and_then(|wc| wc.limits.as_ref()),
+            );
+            for tool in a2a_lifecycle_tool_specs() {
+                if let Some(existing) = full_catalog.get(&tool.name) {
+                    return Err(DispatcherError::Policy(PolicyError::Manifest(format!(
+                        "tool namespace collision: `{}` is exported by both `{}` and `a2a:bridge`",
+                        tool.name, existing.registered.component_id
+                    ))));
+                }
+                all_metadata.push(tool.clone());
+                full_catalog.insert(
+                    tool.name.clone(),
+                    CatalogEntry {
+                        registered: RegisteredTool {
+                            component_id: "a2a:bridge".to_owned(),
+                            metadata: tool,
+                            effective_limits: lifecycle_limits.clone(),
+                            source: ToolSource::A2aLifecycle,
+                        },
+                        backend: ToolBackend::A2aLifecycle(Arc::clone(&bridge)),
                     },
                 );
             }
@@ -939,8 +1124,8 @@ impl Dispatcher {
             guard.insert(req_id.clone(), cancel.clone());
         }
 
-        // 9. Dispatch to Local WASM Component, Remote Streamable HTTP MCP, or Legacy STDIO Bridge.
-        let exec_res: Result<(String, u64, u64), RuntimeError> =
+        // 9. Dispatch to Local WASM Component, Remote MCP, Legacy STDIO Bridge, or Remote A2A Bridge.
+        let exec_res: Result<(String, u64, u64), DispatcherError> =
             match (&entry.source, &catalog_entry.backend) {
                 (
                     ToolSource::RemoteMcp {
@@ -1010,6 +1195,7 @@ impl Dispatcher {
                         }
                     }
                     res.map(|ok| (ok.output_json, ok.duration_ms, 0))
+                        .map_err(DispatcherError::Runtime)
                 }
                 (
                     ToolSource::LegacyStdio {
@@ -1078,6 +1264,191 @@ impl Dispatcher {
                         }
                     }
                     res.map(|ok| (ok.output_json, ok.duration_ms, 0))
+                        .map_err(DispatcherError::Runtime)
+                }
+                (
+                    ToolSource::RemoteA2a { skill_id, .. },
+                    ToolBackend::RemoteA2a { client, bridge },
+                ) => {
+                    let redactor = client.redactor();
+                    let mut invoke_ev = TelemetryEvent::new(
+                        LogLevel::Info,
+                        EventType::ToolInvoke,
+                        &trace_id,
+                        &span_id,
+                        "started",
+                    );
+                    invoke_ev.parent_span_id = req.parent_span_id.clone();
+                    invoke_ev.correlation_id = req.request_id.clone();
+                    invoke_ev.session_id = req.session_id.clone();
+                    invoke_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                    invoke_ev.component = Some(entry.component_id.clone());
+                    invoke_ev.tool = Some(entry.metadata.name.clone());
+                    invoke_ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
+                    self.telemetry.emit_with_redactor(&invoke_ev, &redactor);
+
+                    let message = req
+                        .arguments
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let task_id = req.arguments.get("task_id").and_then(Value::as_str);
+                    let extra_args = req.arguments.get("arguments");
+
+                    let res = if effective_dry_run {
+                        let preview = serde_json::json!({
+                            "dry_run": true,
+                            "server": client.name(),
+                            "skill": skill_id,
+                            "task_id": task_id,
+                            "message": message,
+                            "arguments": extra_args,
+                        });
+                        Ok(A2aCallResult {
+                            output_json: serde_json::to_string(&preview)
+                                .unwrap_or_else(|_| "{}".to_owned()),
+                            duration_ms: 0,
+                        })
+                    } else {
+                        let corr = req.request_id.as_deref().unwrap_or(&span_id);
+                        client
+                            .send_message(
+                                A2aSendRequest {
+                                    skill_id: Some(skill_id),
+                                    message,
+                                    task_id,
+                                    arguments: extra_args,
+                                    request_id: corr,
+                                },
+                                &cancel,
+                                bridge.tracker(),
+                            )
+                            .await
+                    };
+
+                    match &res {
+                        Ok(ok) => {
+                            let mut done_ev = TelemetryEvent::new(
+                                LogLevel::Info,
+                                EventType::ToolComplete,
+                                &trace_id,
+                                &span_id,
+                                "ok",
+                            );
+                            done_ev.parent_span_id = req.parent_span_id.clone();
+                            done_ev.correlation_id = req.request_id.clone();
+                            done_ev.session_id = req.session_id.clone();
+                            done_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                            done_ev.component = Some(entry.component_id.clone());
+                            done_ev.tool = Some(entry.metadata.name.clone());
+                            done_ev.access_level =
+                                Some(entry.metadata.access_level.as_str().to_owned());
+                            done_ev.duration_ms = Some(ok.duration_ms);
+                            self.telemetry.emit_with_redactor(&done_ev, &redactor);
+                        }
+                        Err(err) => {
+                            let mut err_ev = TelemetryEvent::new(
+                                LogLevel::Error,
+                                EventType::ErrorOccurred,
+                                &trace_id,
+                                &span_id,
+                                "A2AError",
+                            );
+                            err_ev.parent_span_id = req.parent_span_id.clone();
+                            err_ev.correlation_id = req.request_id.clone();
+                            err_ev.session_id = req.session_id.clone();
+                            err_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                            err_ev.component = Some(entry.component_id.clone());
+                            err_ev.tool = Some(entry.metadata.name.clone());
+                            err_ev.access_level =
+                                Some(entry.metadata.access_level.as_str().to_owned());
+                            err_ev.message = Some(err.message.clone());
+                            self.telemetry.emit_with_redactor(&err_ev, &redactor);
+                        }
+                    }
+
+                    res.map(|ok| (ok.output_json, ok.duration_ms, 0))
+                        .map_err(|e| DispatcherError::A2a {
+                            message: e.message,
+                            retryable: e.retryable,
+                        })
+                }
+                (ToolSource::A2aLifecycle, ToolBackend::A2aLifecycle(bridge)) => {
+                    let target_server = req.arguments.get("server").and_then(Value::as_str);
+                    let redactor = bridge.redactor_for(target_server);
+                    let mut invoke_ev = TelemetryEvent::new(
+                        LogLevel::Info,
+                        EventType::ToolInvoke,
+                        &trace_id,
+                        &span_id,
+                        "started",
+                    );
+                    invoke_ev.parent_span_id = req.parent_span_id.clone();
+                    invoke_ev.correlation_id = req.request_id.clone();
+                    invoke_ev.session_id = req.session_id.clone();
+                    invoke_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                    invoke_ev.component = Some(entry.component_id.clone());
+                    invoke_ev.tool = Some(entry.metadata.name.clone());
+                    invoke_ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
+                    self.telemetry.emit_with_redactor(&invoke_ev, &redactor);
+
+                    let corr = req.request_id.as_deref().unwrap_or(&span_id);
+                    let res = bridge
+                        .call_lifecycle_tool(
+                            &entry.metadata.name,
+                            &req.arguments,
+                            effective_dry_run,
+                            corr,
+                            &cancel,
+                        )
+                        .await;
+
+                    match &res {
+                        Ok(ok) => {
+                            let mut done_ev = TelemetryEvent::new(
+                                LogLevel::Info,
+                                EventType::ToolComplete,
+                                &trace_id,
+                                &span_id,
+                                "ok",
+                            );
+                            done_ev.parent_span_id = req.parent_span_id.clone();
+                            done_ev.correlation_id = req.request_id.clone();
+                            done_ev.session_id = req.session_id.clone();
+                            done_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                            done_ev.component = Some(entry.component_id.clone());
+                            done_ev.tool = Some(entry.metadata.name.clone());
+                            done_ev.access_level =
+                                Some(entry.metadata.access_level.as_str().to_owned());
+                            done_ev.duration_ms = Some(ok.duration_ms);
+                            self.telemetry.emit_with_redactor(&done_ev, &redactor);
+                        }
+                        Err(err) => {
+                            let mut err_ev = TelemetryEvent::new(
+                                LogLevel::Error,
+                                EventType::ErrorOccurred,
+                                &trace_id,
+                                &span_id,
+                                "A2AError",
+                            );
+                            err_ev.parent_span_id = req.parent_span_id.clone();
+                            err_ev.correlation_id = req.request_id.clone();
+                            err_ev.session_id = req.session_id.clone();
+                            err_ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                            err_ev.component = Some(entry.component_id.clone());
+                            err_ev.tool = Some(entry.metadata.name.clone());
+                            err_ev.access_level =
+                                Some(entry.metadata.access_level.as_str().to_owned());
+                            err_ev.message = Some(err.message.clone());
+                            self.telemetry.emit_with_redactor(&err_ev, &redactor);
+                        }
+                    }
+
+                    res.map(|ok| (ok.output_json, ok.duration_ms, 0))
+                        .map_err(|e| DispatcherError::A2a {
+                            message: e.message,
+                            retryable: e.retryable,
+                        })
                 }
                 _ => {
                     // Merge per-component host config (`config.toml` + `.wasmcp.toml`).
@@ -1122,6 +1493,7 @@ impl Dispatcher {
                         })
                         .await
                         .map(|ok| (ok.output_json, ok.duration_ms, ok.fuel_consumed))
+                        .map_err(DispatcherError::Runtime)
                 }
             };
 
@@ -1136,10 +1508,15 @@ impl Dispatcher {
             match &exec_res {
                 Ok(_) => cb.record_success(&entry.metadata.name),
                 Err(
-                    RuntimeError::Invocation {
+                    DispatcherError::Runtime(
+                        RuntimeError::Invocation {
+                            retryable: false, ..
+                        }
+                        | RuntimeError::Cancelled(_),
+                    )
+                    | DispatcherError::A2a {
                         retryable: false, ..
-                    }
-                    | RuntimeError::Cancelled(_),
+                    },
                 ) => {
                     cb.cancel_probe(&entry.metadata.name);
                 }
