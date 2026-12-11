@@ -1,16 +1,16 @@
 # `ollama-connect` Connector (`wasmcp_ollama_connect.wasm`)
 
-Sandboxed **Ollama REST API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Works out-of-the-box with zero required config keys against a local Ollama daemon (`http://127.0.0.1:11434`), supports optional Bearer authentication for protected proxies, enforces `stream: false`, protects model deletion behind HITL approval, and scrubs optional API keys in both guest errors and host telemetry.
+Sandboxed **Ollama REST API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** Ollama daemons (`http://127.0.0.1:11434`, zero required config) and **Ollama Cloud** (`https://ollama.com` with fail-closed Bearer auth) as well as self-hosted remote instances via `wasmcp install --allow-outbound`. Enforces `stream: false`, protects model deletion behind HITL approval, and scrubs API keys in both guest errors and host telemetry.
 
 ## Capabilities & Limits (`manifest.toml`)
 
 - **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
-- **Outbound Network Allowlist:** `["127.0.0.1:*", "localhost:*"]` (loopback only; redirects blocked via `Policy::none()`)
+- **Outbound Network Allowlist:** `["127.0.0.1:*", "localhost:*", "ollama.com:443"]` (redirects blocked via `Policy::none()`; add custom remote hosts with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 60000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
-  - **Required:** none (`required_keys = []`)
-  - **Optional:** `ollama_base_url` *(default `http://127.0.0.1:11434`)*, `ollama_api_key` *(optional Bearer token)*, `ollama_default_model`, `ollama_embed_model`
+  - **Required:** none for local loopback (`ollama_api_key` is enforced fail-closed in `cloud` mode or for any non-loopback `ollama_base_url`)
+  - **Optional:** `ollama_mode` *(`"local"` default or `"cloud"`)*, `ollama_base_url` *(default `http://127.0.0.1:11434` in local, `https://ollama.com` in cloud)*, `ollama_api_key` *(Bearer token)*, `ollama_default_model`, `ollama_embed_model`
 
 ## Exported Tools
 
@@ -36,36 +36,48 @@ wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_ollama_connec
 
 ## Configuration Examples
 
-### Zero-Config Local Default
+### Local Mode (`~/.wasmcp/config.toml`)
 
-No `~/.wasmcp/config.toml` entry is required when Ollama runs on `http://127.0.0.1:11434` and you pass `"model"` in tool calls.
-
-### Recommended Host Configuration (`~/.wasmcp/config.toml`)
+No `~/.wasmcp/config.toml` entry is required when Ollama runs on `http://127.0.0.1:11434` and you pass `"model"` in tool calls. Recommended local configuration:
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)
 [components.ollama-connect]
+ollama_mode = "local"
 ollama_base_url = "http://127.0.0.1:11434"
 # Fallback models used when `model` is omitted from tool calls:
 ollama_default_model = "qwen3-coder:30b"
 ollama_embed_model = "nomic-embed-text:latest"
-# Optional Bearer token for authenticated reverse proxies / gateways:
+# Optional Bearer token if local Ollama sits behind an authenticated proxy:
 # ollama_api_key = "replace-with-proxy-bearer-token"
 ```
 
-### Remote LAN / Reverse-Proxy Ollama Server
+### Cloud Mode — Ollama Cloud (`https://ollama.com`)
 
-To allow a non-loopback host, update `[permissions.network].outbound` in a custom `manifest.toml` before installing:
+`ollama.com:443` is already allowed in the default manifest. Set `ollama_mode = "cloud"` and provide `ollama_api_key` (enforced fail-closed):
 
 ```toml
-# manifest.toml excerpt
-[permissions.network]
-outbound = ["ollama.internal:11434"]
+# ~/.wasmcp/config.toml (chmod 600)
+[components.ollama-connect]
+ollama_mode = "cloud"
+ollama_api_key = "replace-with-ollama-cloud-api-key"
+ollama_default_model = "qwen3-coder:480b-cloud"
+```
+
+### Self-Hosted Remote / Reverse-Proxy Ollama Server
+
+Authorize your explicit `host:port` at install time with `--allow-outbound` (no manual manifest editing required):
+
+```bash
+wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_ollama_connect.wasm \
+  --manifest components/ollama-connect/manifest.toml \
+  --allow-outbound ollama.internal:11434
 ```
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)
 [components.ollama-connect]
+ollama_mode = "cloud"
 ollama_base_url = "https://ollama.internal:11434"
 ollama_api_key = "replace-with-bearer-token"
 ollama_default_model = "llama3.2:latest"

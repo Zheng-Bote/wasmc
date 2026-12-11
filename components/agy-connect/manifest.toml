@@ -22,5 +22,5 @@ max_fuel = 25_000_000
 max_output_bytes = 65536
 
 [config]
-required_keys = ["agy_address", "agy_csrf_token"]
-optional_keys = ["agy_default_model", "agy_project_id"]
+required_keys = []
+optional_keys = ["agy_mode", "agy_address", "agy_csrf_token", "agy_api_key", "agy_default_model", "agy_project_id"]

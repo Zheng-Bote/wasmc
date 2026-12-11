@@ -1,16 +1,16 @@
 # `claude-connect` Connector (`wasmcp_claude_connect.wasm`)
 
-Sandboxed **Anthropic Claude API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Egress is strictly pinned to `api.anthropic.com:443` by default, credentials (`x-api-key`) are injected exclusively through `wasmcp:config` (never exposed in tool schemas or logs), and transient HTTP `429`/`529`/`5xx` upstream responses are automatically classified as `retryable: true`.
+Sandboxed **Anthropic Claude API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Cloud** (`https://api.anthropic.com`, default, fail-closed `x-api-key` auth) and **Local** Anthropic-compatible servers/proxies (e.g. Ollama Anthropic-compatible API, LiteLLM proxy on `127.0.0.1` / `localhost`, optional API key on loopback), plus custom enterprise gateways via `wasmcp install --allow-outbound`. Credentials are scrubbed in both guest errors and host telemetry, and HTTP `429`/`529`/`5xx` upstream responses are automatically classified as `retryable: true`.
 
 ## Capabilities & Limits (`manifest.toml`)
 
 - **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
-- **Outbound Network Allowlist:** `["api.anthropic.com:443"]` (redirects blocked via `Policy::none()`)
+- **Outbound Network Allowlist:** `["api.anthropic.com:443", "127.0.0.1:*", "localhost:*"]` (redirects blocked via `Policy::none()`; add custom gateways with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 30000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
-  - **Required:** `anthropic_api_key`
-  - **Optional:** `anthropic_base_url` *(default `https://api.anthropic.com`)*, `anthropic_version` *(default `2023-06-01`)*, `claude_default_model` *(default `claude-sonnet-4-20250514`)*
+  - **Required:** `anthropic_api_key` is enforced fail-closed in `cloud` mode (default) or for any non-loopback `anthropic_base_url`; optional for `local` loopback endpoints
+  - **Optional:** `claude_mode` *(`"cloud"` default or `"local"`)*, `anthropic_api_key`, `anthropic_base_url` *(default `https://api.anthropic.com` in cloud, `http://127.0.0.1:11434` in local)*, `anthropic_version` *(default `2023-06-01`)*, `claude_default_model` *(default `claude-sonnet-4-20250514`)*
 
 ## Exported Tools
 
@@ -32,32 +32,48 @@ wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_claude_connec
 
 ## Configuration Examples
 
-### Host Configuration (`~/.wasmcp/config.toml`)
+### Cloud Mode — Anthropic API (`~/.wasmcp/config.toml`)
 
 Protect `~/.wasmcp/config.toml` with `chmod 600 ~/.wasmcp/config.toml`.
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)
 [components.claude-connect]
+claude_mode = "cloud"
 anthropic_api_key = "sk-ant-replace-with-your-key"
 # Optional overrides:
 claude_default_model = "claude-sonnet-4-20250514"
 anthropic_version = "2023-06-01"
 ```
 
-### Custom Enterprise Proxy / Gateway Override
+### Local Mode — Local Anthropic-Compatible Proxy / Ollama
 
-If routing through an internal TLS gateway, add the gateway `host:port` to a copy of `manifest.toml` under `[permissions.network].outbound` before installing, and set `anthropic_base_url`:
+Loopback (`127.0.0.1:*`, `localhost:*`) is allowed in the default manifest and `anthropic_api_key` is optional on loopback:
 
 ```toml
-# manifest.toml excerpt
-[permissions.network]
-outbound = ["anthropic-proxy.internal:443"]
+# ~/.wasmcp/config.toml (chmod 600)
+[components.claude-connect]
+claude_mode = "local"
+# Defaults to http://127.0.0.1:11434 when omitted; override for LiteLLM/vLLM/local proxy:
+anthropic_base_url = "http://127.0.0.1:4000"
+claude_default_model = "qwen3-coder:30b"
+# Optional: set anthropic_api_key if your local proxy requires x-api-key
+```
+
+### Self-Hosted Enterprise Proxy / Gateway Override
+
+Authorize the gateway `host:port` at install time with `--allow-outbound` and configure `anthropic_base_url`:
+
+```bash
+wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_claude_connect.wasm \
+  --manifest components/claude-connect/manifest.toml \
+  --allow-outbound anthropic-proxy.internal:443
 ```
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)
 [components.claude-connect]
+claude_mode = "cloud"
 anthropic_api_key = "sk-ant-replace-with-your-key"
 anthropic_base_url = "https://anthropic-proxy.internal"
 ```
