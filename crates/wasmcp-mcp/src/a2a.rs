@@ -21,7 +21,9 @@ use tokio::sync::mpsc;
 use wasmcp_dispatcher::{
     AGENT_CARD_PATH, AgentCapabilities, AgentCard, AgentSkill, DispatchRequest, Dispatcher,
 };
+use wasmcp_policy::SessionStore;
 
+use crate::admin::extract_and_validate_session;
 use crate::http::is_origin_allowed;
 use crate::{
     ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE, jsonrpc_error,
@@ -44,6 +46,8 @@ pub struct A2aGatewayConfig {
     pub allowed_origins: Vec<String>,
     /// Optional Bearer token required on `POST /` (never logged or included in `Debug`).
     pub bearer_token: Option<String>,
+    /// Optional scoped `SessionStore` enabling two-layer session-token authentication on `POST /`.
+    pub session_store: Option<Arc<SessionStore>>,
 }
 
 impl Default for A2aGatewayConfig {
@@ -54,6 +58,7 @@ impl Default for A2aGatewayConfig {
             public_url: "http://127.0.0.1:9999/".to_owned(),
             allowed_origins: Vec::new(),
             bearer_token: None,
+            session_store: None,
         }
     }
 }
@@ -252,6 +257,19 @@ async fn handle_post_rpc(
     if let Some(resp) = check_bearer_auth(&headers, &state.config) {
         return resp;
     }
+    let validated_session = if let Some(store) = &state.config.session_store {
+        let allow_bearer_fallback = state
+            .config
+            .bearer_token
+            .as_deref()
+            .is_none_or(|t| t.trim().is_empty());
+        match extract_and_validate_session(&headers, store, allow_bearer_fallback) {
+            Ok(summary) => Some(summary),
+            Err(resp) => return resp,
+        }
+    } else {
+        None
+    };
 
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -308,8 +326,12 @@ async fn handle_post_rpc(
     let params = obj.get("params").cloned().unwrap_or_else(|| json!({}));
 
     match method {
-        "message/send" | "tasks/send" => handle_message_send(state, id, params).await,
-        "message/stream" | "tasks/sendSubscribe" => handle_message_stream(state, id, params).await,
+        "message/send" | "tasks/send" => {
+            handle_message_send(state, id, params, validated_session.map(|s| s.session_id)).await
+        }
+        "message/stream" | "tasks/sendSubscribe" => {
+            handle_message_stream(state, id, params, validated_session.map(|s| s.session_id)).await
+        }
         "tasks/get" => handle_tasks_get(&state, id, &params),
         "tasks/list" => handle_tasks_list(&state, id, &params),
         "tasks/cancel" => handle_tasks_cancel(&state, id, &params),
@@ -562,8 +584,13 @@ async fn execute_task(
     (task, emitted_artifact)
 }
 
-async fn handle_message_send(state: Arc<A2aState>, id: Value, params: Value) -> Response {
-    let parsed = match parse_message_params(&state, &params) {
+async fn handle_message_send(
+    state: Arc<A2aState>,
+    id: Value,
+    params: Value,
+    scoped_session_id: Option<String>,
+) -> Response {
+    let mut parsed = match parse_message_params(&state, &params) {
         Ok(p) => p,
         Err(msg) => {
             return (
@@ -573,6 +600,9 @@ async fn handle_message_send(state: Arc<A2aState>, id: Value, params: Value) -> 
                 .into_response();
         }
     };
+    if let Some(sid) = scoped_session_id {
+        parsed.context_id = sid;
+    }
 
     let (task, _) = execute_task(state, parsed).await;
     (
@@ -585,8 +615,13 @@ async fn handle_message_send(state: Arc<A2aState>, id: Value, params: Value) -> 
         .into_response()
 }
 
-async fn handle_message_stream(state: Arc<A2aState>, id: Value, params: Value) -> Response {
-    let parsed = match parse_message_params(&state, &params) {
+async fn handle_message_stream(
+    state: Arc<A2aState>,
+    id: Value,
+    params: Value,
+    scoped_session_id: Option<String>,
+) -> Response {
+    let mut parsed = match parse_message_params(&state, &params) {
         Ok(p) => p,
         Err(msg) => {
             return (
@@ -596,6 +631,9 @@ async fn handle_message_stream(state: Arc<A2aState>, id: Value, params: Value) -
                 .into_response();
         }
     };
+    if let Some(sid) = scoped_session_id {
+        parsed.context_id = sid;
+    }
 
     let (tx, rx) = mpsc::channel::<Value>(16);
     let task_id = parsed.task_id.clone();

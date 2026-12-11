@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::engine::RuntimeEngine;
 use crate::error::RuntimeError;
 use crate::manifest::{ComponentKind, ComponentManifest, ToolMetadata};
+use crate::signing::TrustedKeyStore;
 
 /// Current `registry.lock` schema version.
 pub const REGISTRY_LOCK_VERSION: u32 = 1;
@@ -45,6 +46,10 @@ pub struct LockedComponent {
     #[serde(default)]
     pub kind: ComponentKind,
     pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
     pub wasm_file: String,
     pub manifest_file: String,
     pub cwasm_file: String,
@@ -151,6 +156,15 @@ impl Registry {
             )));
         }
 
+        let trusted_keys = TrustedKeyStore::load_optional(&self.root)?;
+        trusted_keys.verify_policy(
+            &manifest.id,
+            &manifest.version,
+            &sha256,
+            manifest.signer_public_key.as_deref(),
+            manifest.signature.as_deref(),
+        )?;
+
         // Compile component & extract tool/agent metadata inside zero-capability sandbox.
         let component = engine.compile_component(&wasm_bytes)?;
         let raw_tools = match manifest.kind {
@@ -191,6 +205,8 @@ impl Registry {
             version: manifest.version.clone(),
             kind: manifest.kind,
             sha256,
+            signer_public_key: manifest.signer_public_key.clone(),
+            signature: manifest.signature.clone(),
             wasm_file: wasm_rel,
             manifest_file: manifest_rel,
             cwasm_file: cwasm_rel,
@@ -268,6 +284,21 @@ impl Registry {
         })?;
         let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
         let _ = manifest.apply_tool_overrides(&locked.tools)?;
+
+        let trusted_keys = TrustedKeyStore::load_optional(&self.root)?;
+        trusted_keys.verify_policy(
+            &locked.id,
+            &locked.version,
+            &actual_sha,
+            locked
+                .signer_public_key
+                .as_deref()
+                .or(manifest.signer_public_key.as_deref()),
+            locked
+                .signature
+                .as_deref()
+                .or(manifest.signature.as_deref()),
+        )?;
 
         Ok((locked, manifest))
     }

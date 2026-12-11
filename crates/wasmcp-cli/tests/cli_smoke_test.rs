@@ -892,3 +892,213 @@ write_resources = ["$WORKSPACE/db"]
     assert!(!overlap_out.status.success());
     assert!(String::from_utf8_lossy(&overlap_out.stderr).contains("capability overlap"));
 }
+
+// v03-admin-api-and-signing AC-5, AC-6: CLI keygen, sign --in-place, trusted_keys require_signed install, and serve --admin-port --require-session-token end-to-end
+#[test]
+fn test_cli_signing_workflow_and_admin_two_layer_auth_serve() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let work = TempDir::new().expect("work tempdir");
+
+    // 1. `wasmcp keygen --out <dir>` generates 0600 signing.key + signing.pub
+    let keygen = wasmcp_cmd(reg.path())
+        .args(["keygen", "--out", work.path().to_str().expect("utf8")])
+        .output()
+        .expect("run keygen");
+    assert!(
+        keygen.status.success(),
+        "keygen failed: {}",
+        String::from_utf8_lossy(&keygen.stderr)
+    );
+    let key_path = work.path().join("signing.key");
+    let pub_path = work.path().join("signing.pub");
+    assert!(key_path.exists());
+    assert!(pub_path.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&key_path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "signing.key must have 0600 permissions");
+    }
+    let pub_hex = fs::read_to_string(&pub_path)
+        .expect("read pub")
+        .trim()
+        .to_owned();
+
+    // Configure strict `trusted_keys.toml` (`require_signed = true`)
+    fs::write(
+        reg.path().join("trusted_keys.toml"),
+        format!(
+            r#"
+require_signed = true
+
+[keys.cli_signer]
+public_key = "{pub_hex}"
+"#
+        ),
+    )
+    .expect("write trusted_keys.toml");
+
+    // Copy memory manifest into work dir
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf();
+    let manifest_copy = work.path().join("memory.toml");
+    fs::copy(root.join("components/memory/manifest.toml"), &manifest_copy)
+        .expect("copy memory manifest");
+
+    // 2. Installing unsigned manifest fails under require_signed = true
+    let unsigned_install = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_copy.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("unsigned install");
+    assert!(!unsigned_install.status.success());
+
+    // 3. `wasmcp sign --in-place` signs manifest, then `wasmcp install` succeeds
+    let sign = wasmcp_cmd(reg.path())
+        .args([
+            "sign",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_copy.to_str().expect("utf8"),
+            "--key",
+            key_path.to_str().expect("utf8"),
+            "--in-place",
+        ])
+        .output()
+        .expect("run sign");
+    assert!(
+        sign.status.success(),
+        "sign failed: {}",
+        String::from_utf8_lossy(&sign.stderr)
+    );
+
+    let signed_install = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_copy.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("signed install");
+    assert!(
+        signed_install.status.success(),
+        "signed install failed: {}",
+        String::from_utf8_lossy(&signed_install.stderr)
+    );
+
+    // 4. `wasmcp serve --transport http --port <p1> --admin-port <p2> --admin-bearer-token <tok> --require-session-token`
+    let mcp_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind mcp")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let admin_port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind admin")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let admin_token = "cli-admin-bearer-secret-42";
+
+    let mut child = wasmcp_cmd(reg.path())
+        .args([
+            "serve",
+            "--transport",
+            "http",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &mcp_port.to_string(),
+            "--admin-host",
+            "127.0.0.1",
+            "--admin-port",
+            &admin_port.to_string(),
+            "--admin-bearer-token",
+            admin_token,
+            "--require-session-token",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve with admin api");
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("tokio rt");
+
+    rt.block_on(async {
+        let client = reqwest::Client::new();
+        let mcp_url = format!("http://127.0.0.1:{mcp_port}/mcp");
+        let admin_health = format!("http://127.0.0.1:{admin_port}/healthz");
+        let admin_sessions = format!("http://127.0.0.1:{admin_port}/sessions");
+
+        let mut ready = false;
+        for _ in 0..40 {
+            let ok = client
+                .get(&admin_health)
+                .bearer_auth(admin_token)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            if ok {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(ready, "Admin API did not come up");
+
+        // Unauthenticated MCP call rejected with 401
+        let unauth = client
+            .post(&mcp_url)
+            .json(&serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+            .send()
+            .await
+            .expect("unauth mcp");
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        // Mint session via Admin API
+        let issued: Value = client
+            .post(&admin_sessions)
+            .bearer_auth(admin_token)
+            .json(&serde_json::json!({ "ttl_secs": 120, "label": "cli-e2e" }))
+            .send()
+            .await
+            .expect("mint")
+            .json()
+            .await
+            .expect("json");
+        let sid = issued["session_id"].as_str().expect("sid").to_owned();
+        let tok = issued["session_token"].as_str().expect("tok").to_owned();
+
+        // Authenticated MCP call succeeds and propagates session_id
+        let ok_call: Value = client
+            .post(&mcp_url)
+            .header("x-wasmcp-session-token", &tok)
+            .json(&serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "get_session_id", "arguments": {} }
+            }))
+            .send()
+            .await
+            .expect("auth mcp")
+            .json()
+            .await
+            .expect("json");
+        assert_eq!(ok_call["result"]["isError"], false);
+        assert_eq!(ok_call["result"]["structuredContent"]["session_id"], sid);
+    });
+
+    let _ = child.kill();
+    let _ = child.wait();
+}

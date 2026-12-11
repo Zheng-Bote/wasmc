@@ -97,6 +97,12 @@ pub struct ComponentManifest {
     pub kind: ComponentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// Optional 64-char hex Ed25519 verifying key that signed `"wasmcp-v1:<id>:<version>:<sha256>"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signer_public_key: Option<String>,
+    /// Optional 128-char hex Ed25519 signature over `"wasmcp-v1:<id>:<version>:<sha256>"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
     #[serde(default)]
     pub permissions: Permissions,
     #[serde(default)]

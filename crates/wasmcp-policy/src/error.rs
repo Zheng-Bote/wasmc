@@ -28,6 +28,10 @@ pub enum PolicyError {
     /// Tool invocation exceeded configured per-tool rate limit quota.
     #[error("rate limit exceeded for tool `{tool}` (retry after {retry_after_ms}ms)")]
     RateLimited { tool: String, retry_after_ms: u64 },
+
+    /// Missing, expired, or revoked scoped session token.
+    #[error("session error: {0}")]
+    Session(String),
 }
 
 impl PolicyError {
@@ -41,6 +45,7 @@ impl PolicyError {
             Self::ApprovalRequired(_) => "ApprovalRequiredError",
             Self::CircuitOpen { .. } => "CircuitOpenError",
             Self::RateLimited { .. } => "ResourceLimitError",
+            Self::Session(_) => "SessionError",
         }
     }
 }

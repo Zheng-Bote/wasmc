@@ -4,6 +4,7 @@ pub mod hitl;
 pub mod output;
 pub mod profile;
 pub mod rate_limit;
+pub mod session;
 pub mod shadow;
 pub mod topology;
 pub mod validation;
@@ -15,6 +16,9 @@ pub use hitl::{ApprovalChallenge, ApprovalStore, DEFAULT_APPROVAL_TTL, canonical
 pub use output::{TruncatedOutput, truncate_output};
 pub use profile::{AgentProfile, ProfileBundle};
 pub use rate_limit::{RateLimitConfig, RateLimiterRegistry};
+pub use session::{
+    DEFAULT_SESSION_TTL, IssuedSession, MAX_SESSION_TTL, SessionStore, SessionSummary,
+};
 pub use shadow::{ShadowRecord, ShadowRecorder};
 pub use topology::{
     AgentNodeSpec, TopologyHeader, TopologyManifest, TopologyPattern, TopologyReport,
