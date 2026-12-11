@@ -15,13 +15,58 @@ use wasmcp::tool::http::{self, HttpHeader, HttpRequest};
 use wasmcp::tool::logging::{self, Level as LogLevel};
 use wasmcp::tool::types::AccessLevel;
 
-const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
+const DEFAULT_LOCAL_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434";
+const DEFAULT_CLOUD_OLLAMA_BASE_URL: &str = "https://ollama.com";
 
-fn ollama_base_url() -> String {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectorMode {
+    Local,
+    Cloud,
+}
+
+fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, SdkToolError> {
+    match config::get(key)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .as_deref()
+    {
+        None => Ok(default_mode),
+        Some("local") => Ok(ConnectorMode::Local),
+        Some("cloud") => Ok(ConnectorMode::Cloud),
+        Some(other) => Err(SdkToolError::permanent(
+            "INVALID_CONFIG",
+            format!("invalid `{key}` value `{other}` (expected `local` or `cloud`)"),
+        )),
+    }
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+fn ollama_base_url(mode: ConnectorMode) -> String {
     config::get("ollama_base_url")
         .map(|s| s.trim().trim_end_matches('/').to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_OLLAMA_BASE_URL.to_owned())
+        .unwrap_or_else(|| match mode {
+            ConnectorMode::Local => DEFAULT_LOCAL_OLLAMA_BASE_URL.to_owned(),
+            ConnectorMode::Cloud => DEFAULT_CLOUD_OLLAMA_BASE_URL.to_owned(),
+        })
 }
 
 fn scrub_secret(text: &str, secret: Option<&str>) -> String {
@@ -32,18 +77,26 @@ fn scrub_secret(text: &str, secret: Option<&str>) -> String {
 }
 
 fn ollama_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value, SdkToolError> {
-    let base = ollama_base_url();
+    let mode = parse_mode("ollama_mode", ConnectorMode::Local)?;
+    let base = ollama_base_url(mode);
     let url = format!("{base}{path}");
     logging::log(LogLevel::Info, &format!("ollama-connect {method} {path}"));
+
+    let api_key = config::get("ollama_api_key")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if api_key.is_none() && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
+        return Err(SdkToolError::permanent(
+            "MISSING_CONFIG",
+            "missing host config key `ollama_api_key` required for cloud/remote Ollama endpoints",
+        ));
+    }
 
     let mut headers = vec![HttpHeader {
         name: "accept".to_owned(),
         value: "application/json".to_owned(),
     }];
 
-    let api_key = config::get("ollama_api_key")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
     if let Some(ref key) = api_key {
         headers.push(HttpHeader {
             name: "authorization".to_owned(),

@@ -7,7 +7,7 @@ read = []
 write = []
 
 [permissions.network]
-outbound = ["openrouter.ai:443"]
+outbound = ["openrouter.ai:443", "127.0.0.1:*", "localhost:*"]
 
 [permissions.state]
 enabled = false
@@ -22,8 +22,10 @@ max_fuel = 25_000_000
 max_output_bytes = 65536
 
 [config]
-required_keys = ["openrouter_api_key"]
+required_keys = []
 optional_keys = [
+  "openrouter_mode",
+  "openrouter_api_key",
   "openrouter_base_url",
   "openrouter_default_model",
   "openrouter_embed_model",

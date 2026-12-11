@@ -32,27 +32,72 @@ fn validate_id(raw: &str, field: &str) -> Result<String, SdkToolError> {
     Ok(trimmed.to_owned())
 }
 
-fn agy_base_url() -> Result<String, SdkToolError> {
-    let raw = config::get("agy_address").ok_or_else(|| {
-        SdkToolError::permanent("MISSING_CONFIG", "missing host config key `agy_address`")
-    })?;
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        Ok(trimmed.to_owned())
-    } else {
-        Ok(format!("http://{trimmed}"))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectorMode {
+    Local,
+    Cloud,
+}
+
+fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, SdkToolError> {
+    match config::get(key)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .as_deref()
+    {
+        None => Ok(default_mode),
+        Some("local") => Ok(ConnectorMode::Local),
+        Some("cloud") => Ok(ConnectorMode::Cloud),
+        Some(other) => Err(SdkToolError::permanent(
+            "INVALID_CONFIG",
+            format!("invalid `{key}` value `{other}` (expected `local` or `cloud`)"),
+        )),
     }
 }
 
-fn agy_csrf_token() -> Result<String, SdkToolError> {
-    config::get("agy_csrf_token").ok_or_else(|| {
-        SdkToolError::permanent("MISSING_CONFIG", "missing host config key `agy_csrf_token`")
-    })
+fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret, "[REDACTED]");
+        }
+    }
+    out
+}
+
+fn agy_base_url(mode: ConnectorMode) -> Result<String, SdkToolError> {
+    let raw = config::get("agy_address")
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            SdkToolError::permanent("MISSING_CONFIG", "missing host config key `agy_address`")
+        })?;
+    if raw.starts_with("http://") || raw.starts_with("https://") {
+        Ok(raw)
+    } else {
+        match mode {
+            ConnectorMode::Local => Ok(format!("http://{raw}")),
+            ConnectorMode::Cloud => Ok(format!("https://{raw}")),
+        }
+    }
 }
 
 fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, SdkToolError> {
-    let base = agy_base_url()?;
-    let csrf = agy_csrf_token()?;
+    let mode = parse_mode("agy_mode", ConnectorMode::Local)?;
+    let base = agy_base_url(mode)?;
+    let csrf = config::get("agy_csrf_token")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let api_key = config::get("agy_api_key")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    if csrf.is_none() && api_key.is_none() {
+        return Err(SdkToolError::permanent(
+            "MISSING_CONFIG",
+            "missing host config key `agy_csrf_token` or `agy_api_key`",
+        ));
+    }
+
     let url = format!("{base}/product.v1.ConversationService/{method}");
 
     logging::log(
@@ -64,43 +109,58 @@ fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, Sdk
         SdkToolError::permanent("SERIALIZATION_ERROR", format!("JSON encode error: {e}"))
     })?;
 
+    let mut headers = vec![
+        HttpHeader {
+            name: "content-type".to_owned(),
+            value: "application/json".to_owned(),
+        },
+        HttpHeader {
+            name: "connect-protocol-version".to_owned(),
+            value: "1".to_owned(),
+        },
+    ];
+    let mut secrets: Vec<&str> = Vec::new();
+    if let Some(ref c) = csrf {
+        secrets.push(c.as_str());
+        headers.push(HttpHeader {
+            name: "x-antigravity-csrf-token".to_owned(),
+            value: c.clone(),
+        });
+    }
+    if let Some(ref k) = api_key {
+        secrets.push(k.as_str());
+        headers.push(HttpHeader {
+            name: "authorization".to_owned(),
+            value: format!("Bearer {k}"),
+        });
+    }
+
     let resp = http::send(&HttpRequest {
         method: "POST".to_owned(),
         url,
-        headers: vec![
-            HttpHeader {
-                name: "content-type".to_owned(),
-                value: "application/json".to_owned(),
-            },
-            HttpHeader {
-                name: "connect-protocol-version".to_owned(),
-                value: "1".to_owned(),
-            },
-            HttpHeader {
-                name: "x-antigravity-csrf-token".to_owned(),
-                value: csrf,
-            },
-        ],
+        headers,
         body: Some(body),
         timeout_ms: None,
     })
-    .map_err(|e| SdkToolError::retryable("AGY_HTTP_ERROR", e))?;
+    .map_err(|e| SdkToolError::retryable("AGY_HTTP_ERROR", scrub_secrets(&e, &secrets)))?;
 
     if resp.status == 429 || resp.status >= 500 {
+        let safe_body = scrub_secrets(&resp.body, &secrets);
         return Err(SdkToolError::retryable(
             "AGY_UPSTREAM_TRANSIENT",
             format!(
-                "Antigravity server returned HTTP {}: {}",
-                resp.status, resp.body
+                "Antigravity server returned HTTP {}: {safe_body}",
+                resp.status
             ),
         ));
     }
     if resp.status >= 400 {
+        let safe_body = scrub_secrets(&resp.body, &secrets);
         return Err(SdkToolError::permanent(
             "AGY_UPSTREAM_ERROR",
             format!(
-                "Antigravity server returned HTTP {}: {}",
-                resp.status, resp.body
+                "Antigravity server returned HTTP {}: {safe_body}",
+                resp.status
             ),
         ));
     }

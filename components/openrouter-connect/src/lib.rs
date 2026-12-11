@@ -15,14 +15,55 @@ use wasmcp::tool::http::{self, HttpHeader, HttpRequest};
 use wasmcp::tool::logging::{self, Level as LogLevel};
 use wasmcp::tool::types::AccessLevel;
 
-const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+const DEFAULT_CLOUD_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+const DEFAULT_LOCAL_OPENROUTER_BASE_URL: &str = "http://127.0.0.1:11434/v1";
 const DEFAULT_OPENROUTER_APP_NAME: &str = "wasmcp";
 
-fn scrub_secret(text: &str, secret: &str) -> String {
-    if secret.is_empty() {
-        text.to_owned()
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectorMode {
+    Local,
+    Cloud,
+}
+
+fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, SdkToolError> {
+    match config::get(key)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .as_deref()
+    {
+        None => Ok(default_mode),
+        Some("local") => Ok(ConnectorMode::Local),
+        Some("cloud") => Ok(ConnectorMode::Cloud),
+        Some(other) => Err(SdkToolError::permanent(
+            "INVALID_CONFIG",
+            format!("invalid `{key}` value `{other}` (expected `local` or `cloud`)"),
+        )),
+    }
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
     } else {
-        text.replace(secret, "[REDACTED]")
+        host_port.split(':').next().unwrap_or("")
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+fn scrub_secret(text: &str, secret: Option<&str>) -> String {
+    match secret.filter(|s| !s.is_empty()) {
+        Some(s) => text.replace(s, "[REDACTED]"),
+        None => text.to_owned(),
     }
 }
 
@@ -31,19 +72,23 @@ fn openrouter_request(
     path: &str,
     body: Option<&Value>,
 ) -> Result<Value, SdkToolError> {
-    let api_key = config::get("openrouter_api_key")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            SdkToolError::permanent(
-                "MISSING_CONFIG",
-                "missing host config key `openrouter_api_key`",
-            )
-        })?;
+    let mode = parse_mode("openrouter_mode", ConnectorMode::Cloud)?;
     let base = config::get("openrouter_base_url")
         .map(|s| s.trim().trim_end_matches('/').to_owned())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| DEFAULT_OPENROUTER_BASE_URL.to_owned());
+        .unwrap_or_else(|| match mode {
+            ConnectorMode::Cloud => DEFAULT_CLOUD_OPENROUTER_BASE_URL.to_owned(),
+            ConnectorMode::Local => DEFAULT_LOCAL_OPENROUTER_BASE_URL.to_owned(),
+        });
+    let api_key = config::get("openrouter_api_key")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    if api_key.is_none() && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
+        return Err(SdkToolError::permanent(
+            "MISSING_CONFIG",
+            "missing host config key `openrouter_api_key` required for cloud/remote OpenRouter endpoints",
+        ));
+    }
     let app_name = config::get("openrouter_app_name")
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
@@ -57,10 +102,6 @@ fn openrouter_request(
 
     let mut headers = vec![
         HttpHeader {
-            name: "authorization".to_owned(),
-            value: format!("Bearer {api_key}"),
-        },
-        HttpHeader {
             name: "accept".to_owned(),
             value: "application/json".to_owned(),
         },
@@ -69,6 +110,12 @@ fn openrouter_request(
             value: app_name,
         },
     ];
+    if let Some(ref key) = api_key {
+        headers.push(HttpHeader {
+            name: "authorization".to_owned(),
+            value: format!("Bearer {key}"),
+        });
+    }
     if let Some(site_url) = config::get("openrouter_site_url")
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
@@ -99,17 +146,22 @@ fn openrouter_request(
         body: encoded_body,
         timeout_ms: None,
     })
-    .map_err(|e| SdkToolError::retryable("OPENROUTER_HTTP_ERROR", scrub_secret(&e, &api_key)))?;
+    .map_err(|e| {
+        SdkToolError::retryable(
+            "OPENROUTER_HTTP_ERROR",
+            scrub_secret(&e, api_key.as_deref()),
+        )
+    })?;
 
     if resp.status == 429 || resp.status >= 500 {
-        let safe_body = scrub_secret(&resp.body, &api_key);
+        let safe_body = scrub_secret(&resp.body, api_key.as_deref());
         return Err(SdkToolError::retryable(
             "OPENROUTER_UPSTREAM_TRANSIENT",
             format!("OpenRouter API returned HTTP {}: {safe_body}", resp.status),
         ));
     }
     if resp.status >= 400 {
-        let safe_body = scrub_secret(&resp.body, &api_key);
+        let safe_body = scrub_secret(&resp.body, api_key.as_deref());
         return Err(SdkToolError::permanent(
             "OPENROUTER_UPSTREAM_ERROR",
             format!("OpenRouter API returned HTTP {}: {safe_body}", resp.status),

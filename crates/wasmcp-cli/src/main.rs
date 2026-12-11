@@ -146,6 +146,9 @@ enum Commands {
         /// Path to the component capability manifest (`*.toml`). Defaults to `<component_stem>.toml`.
         #[arg(long)]
         manifest: Option<PathBuf>,
+        /// Additional explicit `host:port` (or loopback `host:*`) outbound allowlist entries for self-hosted/cloud connectors (repeatable).
+        #[arg(long = "allow-outbound", value_name = "HOST:PORT")]
+        allow_outbound: Vec<String>,
     },
     /// Remove an installed component from the registry.
     Remove {
@@ -517,6 +520,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
         Commands::Install {
             component,
             manifest,
+            allow_outbound,
         } => {
             let manifest_path = match manifest {
                 Some(p) => p,
@@ -525,16 +529,34 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
             let engine = RuntimeEngine::new(telemetry).map_err(|e| e.to_string())?;
             let locked = registry
-                .install(&engine, &component, &manifest_path)
+                .install_with_options(
+                    &engine,
+                    &component,
+                    &manifest_path,
+                    &wasmcp_runtime::InstallOptions {
+                        extra_outbound: allow_outbound.clone(),
+                    },
+                )
                 .await
                 .map_err(|e| e.to_string())?;
-            println!(
-                "installed component `{}` v{} (sha256: {}, {} tools)",
-                locked.id,
-                locked.version,
-                locked.sha256,
-                locked.tools.len()
-            );
+            if allow_outbound.is_empty() {
+                println!(
+                    "installed component `{}` v{} (sha256: {}, {} tools)",
+                    locked.id,
+                    locked.version,
+                    locked.sha256,
+                    locked.tools.len()
+                );
+            } else {
+                println!(
+                    "installed component `{}` v{} (sha256: {}, {} tools, extra outbound: {})",
+                    locked.id,
+                    locked.version,
+                    locked.sha256,
+                    locked.tools.len(),
+                    allow_outbound.join(", ")
+                );
+            }
             Ok(())
         }
         Commands::Remove { component_id } => {

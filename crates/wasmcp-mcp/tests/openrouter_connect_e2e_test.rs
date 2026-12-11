@@ -453,11 +453,19 @@ fn test_openrouter_connect_manifest_and_install() {
         assert!(!manifest.permissions.process.execute);
         assert_eq!(
             manifest.permissions.network.outbound,
-            vec!["openrouter.ai:443".to_owned()]
+            vec![
+                "openrouter.ai:443".to_owned(),
+                "127.0.0.1:*".to_owned(),
+                "localhost:*".to_owned(),
+            ]
         );
-        assert_eq!(
-            manifest.config.required_keys,
-            vec!["openrouter_api_key".to_owned()]
+        assert!(manifest.config.required_keys.is_empty());
+        assert!(
+            manifest
+                .config
+                .optional_keys
+                .iter()
+                .any(|k| k == "openrouter_api_key")
         );
 
         let reg_dir = TempDir::new().expect("reg dir");
