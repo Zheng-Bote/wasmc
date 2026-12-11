@@ -908,7 +908,8 @@ Example structured event:
 
 ## 18.3 Metrics, KPIs & Debugging Workflows (Post-MVP)
 
-- **Core Metrics:** Tool call success/error/timeout rates, latency percentiles (`p50`/`p95`/`p99`), fuel & memory consumption, guardrail/HITL trigger counts, and circuit-breaker activations.
+- **Core Metrics:** Tool call success/error/timeout rates, latency percentiles (`p50`/`p95`/`p99`), fuel & memory consumption, guardrail/HITL trigger counts, `task_success_rate`, `human_override_rate`, `tokens_per_task`, `total_cost_usd` (with optional `max_cost_per_task_usd` task budget caps), and circuit-breaker activations.
+- **Tamper-Evident Audit Chain:** Optional append-only hash-chained audit log (`prev_hash` / SHA-256 `self_hash` from `GENESIS`) with offline verification (`wasmcp audit verify`) covering policy decisions, trust transitions, HITL outcomes, and tool invocations.
 - **OpenTelemetry Export:** OTLP export for Jaeger, Grafana Tempo, Datadog, or LangSmith correlation alongside parent LLM spans.
 - **Debugging Workflows:** Deterministic **trace replay**, comparative diffing of successful vs. failed tool chains, and **tool shadowing** for safe staging validation.
 
@@ -992,12 +993,12 @@ The MVP is considered complete when:
 - Component signing and remote component registry
 
 ## Version 1.0 — Enterprise Multi-Agent Platform (Local / Standalone / Self-Hosted)
-- Enterprise policy engine, RBAC, and multi-user tenancy
-- Full OpenTelemetry (OTLP) distributed tracing, KPI metrics, and deterministic **trace replay**
+- Enterprise policy engine (declarative `allow`/`deny`/`escalate` rules with `matched_rule_name` + `reason`, optional progressive trust & asymmetric auto-demotion preserving permanent HITL sovereignty boundaries), RBAC, and multi-user tenancy
+- Full OpenTelemetry (OTLP) distributed tracing, tamper-evident hash-chained audit logs (`wasmcp audit verify`), KPI metrics (`task_success_rate`, `human_override_rate`, `tokens_per_task`, per-task cost budgets), and deterministic **trace replay**
 - Graceful degradation tiers and runtime kill switches
 - Runtime conflict detection with TTL-expiring exclusive resource leases
 - Hot-reload, tool dependency graph, registry federation, and OCI component distribution support
-- *(Explicitly excluded from v1.0: Kubernetes deployment blueprints / operators — deferred to Post-1.0)*
+- *(Explicitly excluded from v1.0: Kubernetes deployment blueprints / operators — deferred to Post-1.0; detailed concept checklist in [`docs/notes/v10-concept-checklist.md`](notes/v10-concept-checklist.md))*
 
 ## Future Directions (Post-1.0)
 - **Multi-Modal Binary & Streaming Artifacts:** First-class WIT/A2A support for image, audio, video, and structured scientific/binary artifacts beyond `text/plain`.
