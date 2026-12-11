@@ -1,7 +1,8 @@
 ---
 feature: v03-agent-tool-and-topologies
-status: accepted
+status: archived
 archive-after:
+release: v0.3.0
 ---
 
 # Plan — `wasmcp:agent` WIT Contract, Local `AgentTool` & Multi-Agent Topologies (`v03-agent-tool-and-topologies`)

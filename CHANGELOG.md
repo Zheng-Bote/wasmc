@@ -4,6 +4,31 @@ All notable changes to `wasmcp` (`wasmc`) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-11
+
+Full Multi-Agent & A2A Protocol release: native **A2A Protocol Gateway** (`/.well-known/agent-card.json`, JSON-RPC 2.0 + SSE streaming), host-managed **`A2ATool` bridge & task lifecycle tools**, additive **`wasmcp:agent@0.2.0` WIT contract & local `AgentTool` sub-agent components**, **declarative multi-agent topology static analysis** (DAG cycles & capability overlaps), isolated **Admin & Session API** (two-layer Bearer + short-TTL `session_token` auth), and pure-Rust **Ed25519 component signing & trusted-key verification**.
+
+### Added
+
+- **Native A2A Protocol Gateway (`crates/wasmcp-mcp/src/a2a.rs`, `crates/wasmcp-cli`):**
+  - `GET /.well-known/agent-card.json` dynamically reflecting active Agent Profiles and runtime Read-Only Kill Switch.
+  - `POST /` JSON-RPC 2.0 + SSE streaming supporting `message/send`, `message/stream` (plus `tasks/send`, `tasks/sendSubscribe`), `tasks/get`, `tasks/list`, and cooperative `tasks/cancel` (wired to `Dispatcher::cancel_request`), mapping HITL `ApprovalRequiredError` to `state: "input-required"`, with localhost `Origin` DNS-rebinding protection (`403`) and optional Bearer auth (`401`).
+  - Dual-protocol CLI `wasmcp serve --a2a-port <port> [--a2a-host ...] [--agent-name ...] [--agent-description ...] [--a2a-bearer-token ...]`.
+- **Host-Managed Async A2A Bridge & `A2ATool` (`crates/wasmcp-dispatcher/src/a2a.rs`):**
+  - Declarative `[remote_a2a.<name>]` in `~/.wasmcp/config.toml` with discovery timeout resilience (`a2a_discovery_skipped` redacted `WARN` telemetry), `A2AError` error category, per-skill `A2ATool` proxies (`<prefix>_<skill_id>`), and four auto-exposed host task lifecycle tools (`a2a_list_tasks`, `a2a_task_status`, `a2a_send_message`, `a2a_cancel_task`) governed by the full guardrail pipeline.
+- **Local Sub-Agent WASM Components (`wit/wasmcp-agent.wit`, `crates/wasmcp-runtime`, `crates/wasmcp-dispatcher`, `components/ref-agent`):**
+  - Additive `package wasmcp:agent@0.2.0` (`world wasmcp-agent`) independent of `wit/wasmcp-tool.wit`.
+  - `ComponentKind` (`Tool` default / `Agent`), `RuntimeEngine::inspect_agent_zero_cap`, `RuntimeEngine::call_agent` (SHA-256 pinning, fresh-Store isolation, WASI P2, scoped config, redacted logging, limits), `ToolSource::LocalAgent` dispatcher routing, and standalone `wasm32-wasip2` reference component `components/ref-agent` (`triage_subagent`).
+- **Declarative Multi-Agent Topology Static Analysis (`crates/wasmcp-policy/src/topology.rs`, `crates/wasmcp-cli`):**
+  - `TopologyManifest` (`[topology]`, `[agents.*]`, optional inline `[profile.*]`) statically detecting dangling references, self-delegation, delegation DAG cycles (reporting exact cycle paths), `max_delegation_depth` violations, missing `max_turns` for `collaborative` patterns, and overlapping `write_resources` or shared `mutating`/`destructive` tools (unless `allow_shared_writes = true`), integrated into `wasmcp validate <topology.toml>`.
+- **Isolated Admin & Session API + Two-Layer Auth (`crates/wasmcp-policy/src/session.rs`, `crates/wasmcp-mcp/src/admin.rs`, `http.rs`, `a2a.rs`):**
+  - `SessionStore` minting CSPRNG short-TTL opaque `session_token`s (hashed with SHA-256 at rest), instant revocation, and `PolicyError::Session` (`SessionError`).
+  - `AdminServer` on an isolated port (`--admin-port`, mandatory `--admin-bearer-token`, `Origin` guard) serving `GET /healthz`, `POST /sessions`, `GET /sessions` (summaries only), `DELETE /sessions/{id}`, and `POST /approvals/{approval_id}/confirm`.
+  - Optional two-layer `SessionStore` enforcement (`--require-session-token`) across `StreamableHttpServer` and `A2aGateway` returning `401 Unauthorized` + JSON-RPC `-32002` on missing/expired/revoked tokens while propagating `session_id` into invocations.
+- **Ed25519 Component Signing & Trusted Keys (`crates/wasmcp-runtime/src/signing.rs`, `crates/wasmcp-cli`):**
+  - Pure-Rust Ed25519 keygen, canonical signing (`"wasmcp-v1:<id>:<version>:<sha256>"`), strict verification (`verify_strict`), and `TrustedKeyStore` (`<registry>/trusted_keys.toml`, `require_signed`) enforced in `Registry::install` & `Registry::verify_component`.
+  - CLI `wasmcp keygen --out <dir>` (`0600` permissions on `signing.key`) and `wasmcp sign <component.wasm> --manifest <manifest.toml> --key <key> [--in-place]`.
+
 ## [0.2.1] - 2026-12-11
 
 Host-enforced `wasmcp:http` WIT capability (`world wasmcp-http-tool`) and four built-in `wasm32-wasip2` agent & model connectors for **Antigravity**, **OpenCode**, **Anthropic Claude**, and **Ollama**.
