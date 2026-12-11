@@ -8,6 +8,9 @@ use wasmcp_telemetry::{EventType, LogLevel, Redactor, TelemetryEvent, TelemetryS
 use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
 
+use crate::bindings::agent_bindings::wasmcp::agent::{
+    config as agent_wit_config, logging as agent_wit_logging, types as agent_wit_types,
+};
 use crate::bindings::wasmcp::tool::{
     config as wit_config, http as wit_http, logging as wit_logging, sqlite as wit_sqlite,
     types as wit_types,
@@ -160,6 +163,36 @@ impl WasiView for HostState {
 }
 
 impl wit_types::Host for HostState {}
+
+impl agent_wit_types::Host for HostState {}
+
+impl agent_wit_config::Host for HostState {
+    async fn get(&mut self, key: String) -> Option<String> {
+        self.scoped_config.get(&key).cloned()
+    }
+}
+
+impl agent_wit_logging::Host for HostState {
+    async fn log(&mut self, level: agent_wit_logging::Level, message: String) {
+        let log_level = match level {
+            agent_wit_logging::Level::Debug => LogLevel::Debug,
+            agent_wit_logging::Level::Info => LogLevel::Info,
+            agent_wit_logging::Level::Warn => LogLevel::Warn,
+            agent_wit_logging::Level::Error => LogLevel::Error,
+        };
+        let mut event = TelemetryEvent::new(
+            log_level,
+            EventType::GuestLog,
+            self.trace_id.clone(),
+            self.span_id.clone(),
+            "guest_log",
+        );
+        event.component = Some(self.component_id.clone());
+        event.tool = Some(self.tool_name.clone());
+        event.message = Some(message);
+        self.telemetry.emit_with_redactor(&event, &self.redactor);
+    }
+}
 
 impl wit_config::Host for HostState {
     async fn get(&mut self, key: String) -> Option<String> {

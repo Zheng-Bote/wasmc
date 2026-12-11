@@ -19,11 +19,13 @@ use wasmtime::{
 };
 
 use crate::bindings::WasmcpHostTool;
+use crate::bindings::agent_bindings::WasmcpAgent;
+use crate::bindings::agent_bindings::wasmcp::agent::types as agent_wit_types;
 use crate::bindings::wasmcp::tool::types as wit_types;
 use crate::error::RuntimeError;
 use crate::host::{AbortReason, HostState, HostStateConfig};
 use crate::http::HostHttpClient;
-use crate::manifest::{ComponentManifest, ToolMetadata};
+use crate::manifest::{AccessLevel, ComponentKind, ComponentManifest, ToolMetadata};
 use crate::registry::{LockedComponent, Registry};
 use crate::sqlite::resolve_sqlite_databases;
 use crate::wasi::{
@@ -271,6 +273,13 @@ impl RuntimeEngine {
             |state| state,
         )
         .map_err(|e| RuntimeError::Load(format!("failed to add wasmcp WIT to linker: {e}")))?;
+        WasmcpAgent::add_to_linker::<HostState, wasmtime::component::HasSelf<HostState>>(
+            &mut linker,
+            |state| state,
+        )
+        .map_err(|e| {
+            RuntimeError::Load(format!("failed to add wasmcp:agent WIT to linker: {e}"))
+        })?;
 
         let http_client = Arc::new(HostHttpClient::new()?);
 
@@ -379,12 +388,103 @@ impl RuntimeEngine {
         Ok(raw_tools.into_iter().map(ToolMetadata::from).collect())
     }
 
+    /// Instantiates a `wasmcp:agent` component in a zero-capability sandbox and calls `get-info()`
+    /// to synthesize its authoritative `AgentTool` `ToolMetadata` entry.
+    pub async fn inspect_agent_zero_cap(
+        &self,
+        component: &Component,
+        component_id: &str,
+    ) -> Result<ToolMetadata, RuntimeError> {
+        let abort_reason = Arc::new(Mutex::new(None));
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let wasi = build_zero_capability_wasi_ctx();
+        let host_state = HostState::new(
+            wasi,
+            HostStateConfig {
+                max_memory_bytes: INSTALL_INSPECT_MEMORY_BYTES,
+                scoped_config: HashMap::new(),
+                sqlite_dbs: HashMap::new(),
+                http_client: Arc::clone(&self.http_client),
+                outbound_allowlist: Vec::new(),
+                redactor: Redactor::new(),
+                telemetry: Arc::clone(&self.telemetry),
+                trace_id: "install".to_owned(),
+                span_id: "inspect-agent".to_owned(),
+                component_id: component_id.to_owned(),
+                tool_name: "get-info".to_owned(),
+                deadline: Instant::now() + INSTALL_INSPECT_TIMEOUT,
+                cancel_flag,
+                abort_reason: Arc::clone(&abort_reason),
+            },
+        );
+
+        let mut store = Store::new(&self.engine, host_state);
+        configure_store_guardrails(&mut store, INSTALL_INSPECT_FUEL)?;
+
+        let fut = async {
+            let instance = WasmcpAgent::instantiate_async(&mut store, component, &self.linker)
+                .await
+                .map_err(|e| {
+                    map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
+                })?;
+            instance
+                .wasmcp_agent_agent()
+                .call_get_info(&mut store)
+                .await
+                .map_err(|e| {
+                    map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
+                })
+        };
+
+        let info = tokio::time::timeout(INSTALL_INSPECT_TIMEOUT, fut)
+            .await
+            .map_err(|_| RuntimeError::Timeout {
+                timeout_ms: INSTALL_INSPECT_TIMEOUT.as_millis() as u64,
+            })??;
+
+        let access_level = parse_agent_access_level(&info.access_level)?;
+        let description = if info.role.trim().is_empty() {
+            info.description
+        } else {
+            format!("[Agent:{}] {}", info.role.trim(), info.description)
+        };
+
+        Ok(ToolMetadata {
+            name: info.name,
+            description,
+            input_schema: agent_tool_input_schema(),
+            output_schema: Some(agent_tool_output_schema()),
+            access_level,
+            idempotent: access_level == AccessLevel::ReadOnly,
+            open_world: false,
+            supports_dry_run: info.supports_dry_run,
+            requires_approval: info.requires_approval,
+        })
+    }
+
     /// Executes `call-tool` in a fresh Wasmtime `Store` + `Instance` with full SHA-256
     /// verification, scoped WASI P2 capabilities, scoped config/secret injection,
     /// fuel/memory/Epoch-Interruption limits, cooperative cancellation, and redacted telemetry.
     pub async fn call_tool(
         &self,
         req: ExecutionRequest<'_>,
+    ) -> Result<ExecutionResult, RuntimeError> {
+        self.execute_invocation(req, ComponentKind::Tool).await
+    }
+
+    /// Executes `wasmcp:agent/invoke` in a fresh Wasmtime `Store` + `Instance` with the same
+    /// SHA-256 pinning, WASI P2 sandbox, scoped config, limits, and redacted telemetry as `call_tool`.
+    pub async fn call_agent(
+        &self,
+        req: ExecutionRequest<'_>,
+    ) -> Result<ExecutionResult, RuntimeError> {
+        self.execute_invocation(req, ComponentKind::Agent).await
+    }
+
+    async fn execute_invocation(
+        &self,
+        req: ExecutionRequest<'_>,
+        expected_kind: ComponentKind,
     ) -> Result<ExecutionResult, RuntimeError> {
         let start = Instant::now();
         let (locked, manifest) = req.registry.verify_component(&req.component_id)?;
@@ -467,6 +567,10 @@ impl RuntimeEngine {
         let tool_name_for_call = req.tool_name.clone();
         let input_json_for_call = req.input_json.clone();
         let cancel_handle = req.cancel.clone();
+        let agent_msg_opt = match expected_kind {
+            ComponentKind::Tool => None,
+            ComponentKind::Agent => Some(build_agent_message(&req.context, &req.input_json)?),
+        };
 
         let call_result = tokio::select! {
             biased;
@@ -474,22 +578,59 @@ impl RuntimeEngine {
                 Err(RuntimeError::Cancelled("cancelled via cancellation handle".to_owned()))
             }
             timed = tokio::time::timeout(timeout, async {
-                let instance =
-                    WasmcpHostTool::instantiate_async(&mut store, &component, &self.linker)
-                        .await
-                        .map_err(|e| map_wasmtime_error(e, &abort_reason, limits.timeout_ms))?;
-                let guest_res = instance
-                    .wasmcp_tool_tool()
-                    .call_call_tool(&mut store, &wit_ctx, &tool_name_for_call, &input_json_for_call)
-                    .await
-                    .map_err(|e| map_wasmtime_error(e, &abort_reason, limits.timeout_ms))?;
-                match guest_res {
-                    Ok(output_json) => Ok(output_json),
-                    Err(tool_err) => Err(RuntimeError::Invocation {
-                        code: tool_err.code,
-                        message: tool_err.message,
-                        retryable: tool_err.retryable,
-                    }),
+                match expected_kind {
+                    ComponentKind::Tool => {
+                        let instance =
+                            WasmcpHostTool::instantiate_async(&mut store, &component, &self.linker)
+                                .await
+                                .map_err(|e| {
+                                    map_wasmtime_error(e, &abort_reason, limits.timeout_ms)
+                                })?;
+                        let guest_res = instance
+                            .wasmcp_tool_tool()
+                            .call_call_tool(
+                                &mut store,
+                                &wit_ctx,
+                                &tool_name_for_call,
+                                &input_json_for_call,
+                            )
+                            .await
+                            .map_err(|e| {
+                                map_wasmtime_error(e, &abort_reason, limits.timeout_ms)
+                            })?;
+                        match guest_res {
+                            Ok(output_json) => Ok(output_json),
+                            Err(tool_err) => Err(RuntimeError::Invocation {
+                                code: tool_err.code,
+                                message: tool_err.message,
+                                retryable: tool_err.retryable,
+                            }),
+                        }
+                    }
+                    ComponentKind::Agent => {
+                        let agent_msg = agent_msg_opt.expect("agent message built");
+                        let instance =
+                            WasmcpAgent::instantiate_async(&mut store, &component, &self.linker)
+                                .await
+                                .map_err(|e| {
+                                    map_wasmtime_error(e, &abort_reason, limits.timeout_ms)
+                                })?;
+                        let guest_res = instance
+                            .wasmcp_agent_agent()
+                            .call_invoke(&mut store, &agent_msg)
+                            .await
+                            .map_err(|e| {
+                                map_wasmtime_error(e, &abort_reason, limits.timeout_ms)
+                            })?;
+                        match guest_res {
+                            Ok(output_json) => Ok(output_json),
+                            Err(agent_err) => Err(RuntimeError::Invocation {
+                                code: agent_err.code,
+                                message: agent_err.message,
+                                retryable: agent_err.retryable,
+                            }),
+                        }
+                    }
                 }
             }) => {
                 match timed {
@@ -738,4 +879,74 @@ impl Hasher for Sha256Hasher {
     fn write(&mut self, bytes: &[u8]) {
         self.0.update(bytes);
     }
+}
+
+fn parse_agent_access_level(raw: &str) -> Result<AccessLevel, RuntimeError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "read_only" | "read-only" | "readonly" => Ok(AccessLevel::ReadOnly),
+        "mutating" => Ok(AccessLevel::Mutating),
+        "destructive" => Ok(AccessLevel::Destructive),
+        other => Err(RuntimeError::Manifest(format!(
+            "agent `get-info()` returned invalid access_level `{other}` (expected read_only, mutating, or destructive)"
+        ))),
+    }
+}
+
+fn agent_tool_input_schema() -> String {
+    serde_json::to_string(&serde_json::json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["message"],
+        "properties": {
+            "message": { "type": "string", "description": "Task instruction or message sent to the local sub-agent" },
+            "session_id": { "type": "string", "description": "Optional isolated session identifier override for this invocation" },
+            "context": { "type": "object", "additionalProperties": true, "description": "Optional structured JSON context handed to the sub-agent" }
+        }
+    }))
+    .expect("agent input schema json")
+}
+
+fn agent_tool_output_schema() -> String {
+    serde_json::to_string(&serde_json::json!({
+        "type": "object",
+        "additionalProperties": true
+    }))
+    .expect("agent output schema json")
+}
+
+fn build_agent_message(
+    ctx: &InvocationContext,
+    input_json: &str,
+) -> Result<agent_wit_types::AgentMessage, RuntimeError> {
+    let val: serde_json::Value = serde_json::from_str(input_json)
+        .map_err(|e| RuntimeError::Serialization(format!("invalid AgentTool input JSON: {e}")))?;
+    let message = val
+        .get("message")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| {
+            RuntimeError::Serialization("AgentTool input missing string `message`".to_owned())
+        })?
+        .to_owned();
+    let session_id = val
+        .get("session_id")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned)
+        .or_else(|| ctx.session_id.clone());
+    let context_json = match val.get("context") {
+        Some(c) if !c.is_null() => Some(serde_json::to_string(c).map_err(|e| {
+            RuntimeError::Serialization(format!("failed to encode agent context: {e}"))
+        })?),
+        _ => None,
+    };
+
+    Ok(agent_wit_types::AgentMessage {
+        session_id,
+        trace_id: ctx.trace_id.clone(),
+        span_id: ctx.span_id.clone(),
+        agent_profile: ctx.agent_profile.clone(),
+        dry_run: ctx.dry_run,
+        message,
+        context_json,
+    })
 }

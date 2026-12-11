@@ -786,3 +786,109 @@ fn test_cli_serve_dual_protocol_mcp_and_a2a_gateway() {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+// v03-agent-tool-and-topologies AC-6: CLI `wasmcp validate` validates valid multi-agent topologies and fails non-zero on delegation cycles or capability overlaps
+#[test]
+fn test_cli_validate_multi_agent_topologies() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let topo_dir = TempDir::new().expect("topo tempdir");
+
+    // 1. Valid topology succeeds and prints topological order
+    let valid_path = topo_dir.path().join("valid-topology.toml");
+    fs::write(
+        &valid_path,
+        r#"
+[topology]
+name = "ops-team"
+pattern = "hierarchical"
+
+[profile.coord]
+max_access_level = "read_only"
+
+[profile.worker]
+max_access_level = "mutating"
+
+[agents.coordinator]
+profile = "coord"
+delegates_to = ["fixer"]
+
+[agents.fixer]
+profile = "worker"
+write_resources = ["$WORKSPACE/src"]
+"#,
+    )
+    .expect("write valid topology");
+
+    let valid_out = wasmcp_cmd(reg.path())
+        .args(["validate", valid_path.to_str().expect("utf8")])
+        .output()
+        .expect("run validate valid");
+    assert!(
+        valid_out.status.success(),
+        "valid topology failed: {}",
+        String::from_utf8_lossy(&valid_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&valid_out.stdout);
+    assert!(stdout.contains("valid multi-agent topology"));
+    assert!(stdout.contains("coordinator -> fixer"));
+
+    // 2. Cyclic topology fails non-zero with cycle diagnostic
+    let cyclic_path = topo_dir.path().join("cyclic-topology.toml");
+    fs::write(
+        &cyclic_path,
+        r#"
+[topology]
+name = "bad-cycle"
+pattern = "sequential"
+
+[profile.ro]
+max_access_level = "read_only"
+
+[agents.a]
+profile = "ro"
+delegates_to = ["b"]
+
+[agents.b]
+profile = "ro"
+delegates_to = ["a"]
+"#,
+    )
+    .expect("write cyclic topology");
+
+    let cyclic_out = wasmcp_cmd(reg.path())
+        .args(["validate", cyclic_path.to_str().expect("utf8")])
+        .output()
+        .expect("run validate cyclic");
+    assert!(!cyclic_out.status.success());
+    assert!(String::from_utf8_lossy(&cyclic_out.stderr).contains("delegation cycle detected"));
+
+    // 3. Overlapping write resources fail non-zero with capability overlap diagnostic
+    let overlap_path = topo_dir.path().join("overlap-topology.toml");
+    fs::write(
+        &overlap_path,
+        r#"
+[topology]
+name = "bad-overlap"
+pattern = "parallel"
+
+[profile.ro]
+max_access_level = "read_only"
+
+[agents.w1]
+profile = "ro"
+write_resources = ["$WORKSPACE"]
+
+[agents.w2]
+profile = "ro"
+write_resources = ["$WORKSPACE/db"]
+"#,
+    )
+    .expect("write overlap topology");
+
+    let overlap_out = wasmcp_cmd(reg.path())
+        .args(["validate", overlap_path.to_str().expect("utf8")])
+        .output()
+        .expect("run validate overlap");
+    assert!(!overlap_out.status.success());
+    assert!(String::from_utf8_lossy(&overlap_out.stderr).contains("capability overlap"));
+}

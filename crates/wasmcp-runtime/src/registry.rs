@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::RuntimeEngine;
 use crate::error::RuntimeError;
-use crate::manifest::{ComponentManifest, ToolMetadata};
+use crate::manifest::{ComponentKind, ComponentManifest, ToolMetadata};
 
 /// Current `registry.lock` schema version.
 pub const REGISTRY_LOCK_VERSION: u32 = 1;
@@ -42,6 +42,8 @@ impl Default for RegistryLock {
 pub struct LockedComponent {
     pub id: String,
     pub version: String,
+    #[serde(default)]
+    pub kind: ComponentKind,
     pub sha256: String,
     pub wasm_file: String,
     pub manifest_file: String,
@@ -149,11 +151,22 @@ impl Registry {
             )));
         }
 
-        // Compile component & extract tool metadata inside zero-capability sandbox.
+        // Compile component & extract tool/agent metadata inside zero-capability sandbox.
         let component = engine.compile_component(&wasm_bytes)?;
-        let raw_tools = engine
-            .inspect_tools_zero_cap(&component, &manifest.id)
-            .await?;
+        let raw_tools = match manifest.kind {
+            ComponentKind::Tool => {
+                engine
+                    .inspect_tools_zero_cap(&component, &manifest.id)
+                    .await?
+            }
+            ComponentKind::Agent => {
+                vec![
+                    engine
+                        .inspect_agent_zero_cap(&component, &manifest.id)
+                        .await?,
+                ]
+            }
+        };
         validate_extracted_tools(&raw_tools)?;
         let effective_tools = manifest.apply_tool_overrides(&raw_tools)?;
 
@@ -176,6 +189,7 @@ impl Registry {
         let entry = LockedComponent {
             id: manifest.id.clone(),
             version: manifest.version.clone(),
+            kind: manifest.kind,
             sha256,
             wasm_file: wasm_rel,
             manifest_file: manifest_rel,

@@ -21,8 +21,8 @@ use wasmcp_policy::{
     validate_tool_input,
 };
 use wasmcp_runtime::{
-    AccessLevel, CancellationHandle, ComponentManifest, ExecutionRequest, InvocationContext,
-    Limits, Registry, RuntimeEngine, RuntimeError, ToolMetadata,
+    AccessLevel, CancellationHandle, ComponentKind, ComponentManifest, ExecutionRequest,
+    InvocationContext, Limits, Registry, RuntimeEngine, RuntimeError, ToolMetadata,
 };
 use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink};
 
@@ -181,6 +181,8 @@ impl DispatcherError {
 pub enum ToolSource {
     /// Local WASI Preview 2 WASM component executed in Wasmtime.
     LocalWasm,
+    /// Local WASI Preview 2 sub-agent component (`wasmcp:agent@0.2.0`, `AgentTool`).
+    LocalAgent,
     /// Remote Streamable HTTP MCP server proxied by the dispatcher.
     RemoteMcp {
         server_name: String,
@@ -212,6 +214,7 @@ pub struct RegisteredTool {
 #[derive(Debug, Clone)]
 enum ToolBackend {
     LocalWasm,
+    LocalAgent,
     RemoteMcp(Arc<RemoteMcpClient>),
     LegacyStdio(Arc<LegacyStdioClient>),
     RemoteA2a {
@@ -584,6 +587,10 @@ impl Dispatcher {
                         .and_then(|wc| wc.limits.as_ref()),
                 );
                 all_metadata.push(tool.clone());
+                let (source, backend) = match locked.kind {
+                    ComponentKind::Tool => (ToolSource::LocalWasm, ToolBackend::LocalWasm),
+                    ComponentKind::Agent => (ToolSource::LocalAgent, ToolBackend::LocalAgent),
+                };
                 full_catalog.insert(
                     tool.name.clone(),
                     CatalogEntry {
@@ -591,9 +598,9 @@ impl Dispatcher {
                             component_id: locked.id.clone(),
                             metadata: tool,
                             effective_limits,
-                            source: ToolSource::LocalWasm,
+                            source,
                         },
-                        backend: ToolBackend::LocalWasm,
+                        backend,
                     },
                 );
             }
@@ -1472,26 +1479,30 @@ impl Dispatcher {
                         DispatcherError::Runtime(RuntimeError::Serialization(e.to_string()))
                     })?;
 
-                    self.engine
-                        .call_tool(ExecutionRequest {
-                            registry: &self.registry,
-                            component_id: entry.component_id.clone(),
-                            tool_name: entry.metadata.name.clone(),
-                            input_json,
-                            context: InvocationContext {
-                                trace_id: trace_id.clone(),
-                                span_id: span_id.clone(),
-                                parent_span_id: req.parent_span_id,
-                                correlation_id: req.request_id.clone(),
-                                session_id: req.session_id,
-                                agent_profile: profile_name.map(ToOwned::to_owned),
-                                dry_run: effective_dry_run,
-                            },
-                            workspace_dir: self.workspace_dir.clone(),
-                            host_config: merged_config,
-                            cancel,
-                        })
-                        .await
+                    let exec_req = ExecutionRequest {
+                        registry: &self.registry,
+                        component_id: entry.component_id.clone(),
+                        tool_name: entry.metadata.name.clone(),
+                        input_json,
+                        context: InvocationContext {
+                            trace_id: trace_id.clone(),
+                            span_id: span_id.clone(),
+                            parent_span_id: req.parent_span_id,
+                            correlation_id: req.request_id.clone(),
+                            session_id: req.session_id,
+                            agent_profile: profile_name.map(ToOwned::to_owned),
+                            dry_run: effective_dry_run,
+                        },
+                        workspace_dir: self.workspace_dir.clone(),
+                        host_config: merged_config,
+                        cancel,
+                    };
+
+                    let runtime_res = match &entry.source {
+                        ToolSource::LocalAgent => self.engine.call_agent(exec_req).await,
+                        _ => self.engine.call_tool(exec_req).await,
+                    };
+                    runtime_res
                         .map(|ok| (ok.output_json, ok.duration_ms, ok.fuel_consumed))
                         .map_err(DispatcherError::Runtime)
                 }
