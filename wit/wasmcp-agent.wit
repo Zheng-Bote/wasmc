@@ -1,0 +1,64 @@
+package wasmcp:agent@0.2.0;
+
+interface types {
+    record agent-info {
+        name: string,
+        description: string,
+        /// Role or persona label exposed in tool metadata.
+        role: string,
+        /// Intrinsic access ceiling (`read_only`, `mutating`, or `destructive`).
+        access-level: string,
+        supports-dry-run: bool,
+        requires-approval: bool,
+    }
+
+    record agent-message {
+        session-id: option<string>,
+        trace-id: string,
+        span-id: string,
+        agent-profile: option<string>,
+        dry-run: bool,
+        message: string,
+        context-json: option<string>,
+    }
+
+    record agent-error {
+        code: string,
+        message: string,
+        /// Indicates whether transient retry with backoff is safe.
+        retryable: bool,
+    }
+}
+
+/// Host-provided scoped configuration & secret access.
+interface config {
+    get: func(key: string) -> option<string>;
+}
+
+/// Host-provided structured logging (automatically correlated & redacted).
+interface logging {
+    enum level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    log: func(level: level, message: string);
+}
+
+/// Implemented by local sub-agent WASM components (`AgentTool`).
+interface agent {
+    use types.{agent-info, agent-message, agent-error};
+
+    get-info: func() -> agent-info;
+
+    invoke: func(req: agent-message) -> result<string, agent-error>;
+}
+
+/// Standard world implemented by local sub-agent components (`kind = "agent"`).
+world wasmcp-agent {
+    import config;
+    import logging;
+    export agent;
+}

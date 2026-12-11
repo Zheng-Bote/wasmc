@@ -11,7 +11,9 @@ use wasmcp_dispatcher::{
     DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
 };
 use wasmcp_mcp::{A2aGateway, A2aGatewayConfig, McpServer, StreamableHttpServer};
-use wasmcp_policy::{AgentProfile, ApprovalStore, ProfileBundle, WorkspaceConfig};
+use wasmcp_policy::{
+    AgentProfile, ApprovalStore, ProfileBundle, TopologyManifest, WorkspaceConfig,
+};
 use wasmcp_runtime::{ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine};
 use wasmcp_telemetry::{StderrSink, TelemetrySink};
 
@@ -513,6 +515,35 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             if file_name == ".wasmcp.toml" {
                 let _ = WorkspaceConfig::parse_toml(&raw).map_err(|e| e.to_string())?;
                 println!("valid workspace config: {}", path.display());
+            } else if raw.contains("[topology]") {
+                let topology = TopologyManifest::parse_toml(&raw).map_err(|e| e.to_string())?;
+                let external_profiles =
+                    ProfileBundle::load_from_dir(&registry_root.join("profiles"))
+                        .map_err(|e| e.to_string())?;
+                let catalog_opt = if registry_root.join("registry.lock").exists() {
+                    let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+                    let tools: Vec<_> = registry
+                        .list()
+                        .map_err(|e| e.to_string())?
+                        .into_iter()
+                        .flat_map(|c| c.tools)
+                        .collect();
+                    Some(tools)
+                } else {
+                    None
+                };
+                let report = topology
+                    .validate(&external_profiles, catalog_opt.as_deref())
+                    .map_err(|e| e.to_string())?;
+                println!(
+                    "valid multi-agent topology: {} (name={}, pattern={}, agents={}, depth={}, order={})",
+                    path.display(),
+                    report.name,
+                    report.pattern.as_str(),
+                    report.agent_count,
+                    report.max_depth,
+                    report.topological_order.join(" -> ")
+                );
             } else if raw.contains("[profile.") {
                 let bundle = ProfileBundle::parse_toml(&raw).map_err(|e| e.to_string())?;
                 // Cross-validate against installed catalog if registry exists.

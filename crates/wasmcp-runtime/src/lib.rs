@@ -15,8 +15,8 @@ pub use engine::{
 pub use error::RuntimeError;
 pub use http::{HostHttpClient, HostHttpRequest, HostHttpResponse, MAX_HTTP_RESPONSE_BYTES};
 pub use manifest::{
-    AccessLevel, ComponentManifest, ConfigSpec, FilesystemPermissions, Limits, NetworkPermissions,
-    Permissions, ProcessPermissions, SqliteDatabasePermission, SqliteMode, SqlitePermissions,
-    StatePermissions, ToolMetadata, ToolOverride,
+    AccessLevel, ComponentKind, ComponentManifest, ConfigSpec, FilesystemPermissions, Limits,
+    NetworkPermissions, Permissions, ProcessPermissions, SqliteDatabasePermission, SqliteMode,
+    SqlitePermissions, StatePermissions, ToolMetadata, ToolOverride,
 };
 pub use registry::{LockedComponent, Registry, RegistryLock, compute_sha256_hex};

@@ -5,6 +5,7 @@ pub mod output;
 pub mod profile;
 pub mod rate_limit;
 pub mod shadow;
+pub mod topology;
 pub mod validation;
 pub mod workspace;
 
@@ -15,5 +16,8 @@ pub use output::{TruncatedOutput, truncate_output};
 pub use profile::{AgentProfile, ProfileBundle};
 pub use rate_limit::{RateLimitConfig, RateLimiterRegistry};
 pub use shadow::{ShadowRecord, ShadowRecorder};
+pub use topology::{
+    AgentNodeSpec, TopologyHeader, TopologyManifest, TopologyPattern, TopologyReport,
+};
 pub use validation::validate_tool_input;
 pub use workspace::{WorkspaceComponentConfig, WorkspaceConfig, WorkspaceLimits, merge_limits};

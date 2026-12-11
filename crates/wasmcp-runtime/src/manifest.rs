@@ -67,12 +67,34 @@ impl From<wit_types::ToolInfo> for ToolMetadata {
     }
 }
 
+/// Component ABI kind declared in `manifest.toml` (`tool` default for `wasmcp:tool`, `agent` for `wasmcp:agent`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComponentKind {
+    #[default]
+    Tool,
+    Agent,
+}
+
+impl ComponentKind {
+    /// Returns the canonical snake_case representation.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tool => "tool",
+            Self::Agent => "agent",
+        }
+    }
+}
+
 /// Component manifest declaring scoped capabilities, limits, config keys, and tightening-only overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComponentManifest {
     pub id: String,
     pub version: String,
     pub component: String,
+    #[serde(default)]
+    pub kind: ComponentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
     #[serde(default)]
