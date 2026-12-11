@@ -1,7 +1,8 @@
 ---
 feature: openrouter-connect
-status: accepted
+status: archived
 archive-after:
+release: v0.3.1
 ---
 
 # Plan — Built-in OpenRouter WASM Connector (`openrouter-connect`)

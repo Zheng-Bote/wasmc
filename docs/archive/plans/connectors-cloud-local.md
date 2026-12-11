@@ -1,7 +1,8 @@
 ---
 feature: connectors-cloud-local
-status: accepted
+status: archived
 archive-after:
+release: v0.3.1
 ---
 
 # Plan — Unified Cloud & Local Support for All Built-in Connectors

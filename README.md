@@ -10,7 +10,7 @@
 `wasmcp` is a lightweight, secure, cross-platform, local-first runtime for **Model Context Protocol (MCP)** tools and **multi-agent AI workloads**. Instead of spawning full-privilege OS subprocesses for each MCP server—or relying on fragile prompt instructions to enforce agent boundaries—`wasmcp` executes portable `*.wasm` tool components inside a shared Rust/Wasmtime runtime with hard capability sandboxing, deterministic guardrails, and glass-box observability.
 
 > [!NOTE]
-> **Release Status:** **`v0.3.0` released** — full dual-protocol **MCP + A2A** multi-agent runtime adding a native **A2A Protocol Gateway** (`/.well-known/agent-card.json`, JSON-RPC 2.0 + SSE), host-managed **`A2ATool` proxies & task lifecycle tools**, additive **`wasmcp:agent@0.2.0` local `AgentTool` sub-agent components** (`components/ref-agent`), **declarative multi-agent topology static validation** (DAG cycles & capability overlaps), an isolated **Admin & Session API** (two-layer Bearer + short-TTL `session_token` auth), and pure-Rust **Ed25519 component signing** (`wasmcp keygen` / `wasmcp sign` / `trusted_keys.toml`). See [`CHANGELOG.md`](CHANGELOG.md).
+> **Release Status:** **`v0.3.1` released** — builds on the dual-protocol **MCP + A2A** `v0.3.0` baseline with host-enforced **PostgreSQL** (`wasmcp:postgres`, local TCP & Cloud TLS, `components/postgres`), deny-by-default `read_only` + opt-in `--db-mode` and 7 fine-grained tools for both **PostgreSQL & SQLite**, the built-in **OpenRouter** connector (`components/openrouter-connect`), unified **Cloud & Local** support across all 5 HTTP connectors (`--allow-outbound`), and full component guides ([`components/README.md`](components/README.md)). See [`CHANGELOG.md`](CHANGELOG.md).
 
 ---
 
@@ -20,7 +20,7 @@
 - [Architecture](#architecture)
 - [Security & Defense-in-Depth](#security--defense-in-depth)
 - [Component Model & Single Source of Truth](#component-model--single-source-of-truth)
-- [Built-in & Reference Components (`v0.3.0`)](#built-in--reference-components-v030)
+- [Built-in & Reference Components (`v0.3.1`)](#built-in--reference-components-v031)
 - [Quick Start](#quick-start)
 - [CLI Reference](#cli-reference)
 - [Target Platforms](#target-platforms)
@@ -36,7 +36,7 @@
 
 Traditional local STDIO MCP servers ship as ad-hoc Python, Node.js, Go, or shell processes that inherit **all OS permissions** of the launching user and mix tool execution with brittle runtime environments. `wasmcp` replaces that model with:
 
-- **Hard Capability Sandboxing:** Deny-by-default WASI Preview 2 permissions (workspace-scoped filesystem preopens, component-scoped `/state`, host-allowlisted outbound network, host-enforced SQLite with `SQLITE_OPEN_READ_ONLY` + authorizer, no process execution).
+- **Hard Capability Sandboxing:** Deny-by-default WASI Preview 2 permissions (workspace-scoped filesystem preopens, component-scoped `/state`, host-allowlisted outbound network, host-enforced read-only-by-default SQLite & PostgreSQL with opt-in write modes, no process execution).
 - **Portable Polyglot Components:** Language-independent WebAssembly Components (`*.wasm`, verified in both Rust and TypeScript) pinned via SHA-256 digests and AOT-cached (`*.cwasm`), with optional Wasmtime Instance Pooling (`--pooling`).
 - **Runtime-Enforced Role Separation & Operational Guardrails:** Declarative **Agent Profiles** (`enabled_tools` / `disabled_tools`, `max_access_level`), global read-only **Kill Switch** (`--read-only-mode`), per-tool **Circuit Breakers**, **Rate Limiters**, **Tool Shadowing** (`--shadow`), strict JSON Schema zombie-parameter rejection, `max_output_bytes` truncation, and tamper-resistant Human-in-the-Loop (HITL) approval tokens.
 - **Unified Multi-Backend Federation:** Serve local WASM components, remote Streamable HTTP MCP servers (`[remote_mcp.*]`), and wrapped legacy Python/Node STDIO MCP servers (`[legacy_stdio.*]`) through one uniform MCP STDIO or Streamable HTTP (`2025-11-25`) endpoint.
@@ -54,10 +54,10 @@ flowchart TD
     MCP["crates/wasmcp-mcp<br/>MCP (STDIO & Streamable HTTP) · A2A Gateway (Agent Card + SSE) · Admin API (/sessions)"]
     Policy["crates/wasmcp-policy<br/>Profiles · Topologies · Sessions · Circuit Breaker · Rate Limit · Shadow · Schema · HITL"]
     Dispatch["crates/wasmcp-dispatcher<br/>Unified Catalog (Local Tool/Agent, Remote MCP, Legacy STDIO, Remote A2A + Lifecycle)"]
-    Runtime["crates/wasmcp-runtime<br/>Wasmtime 51 (On-Demand/Pooling) · SHA-256 + Ed25519 · Fresh Store · WASI P2 · SQLite & HTTP"]
+    Runtime["crates/wasmcp-runtime<br/>Wasmtime 51 (On-Demand/Pooling) · SHA-256 + Ed25519 · Fresh Store · WASI P2 · SQLite, PostgreSQL & HTTP"]
     Remote["Remote MCP & A2A Peers<br/>(Streamable HTTP / JSON-RPC)"]
     Legacy["Legacy STDIO Bridge<br/>(Python / Node Subprocesses)"]
-    Comps["components/{filesystem,git,sqlite,memory,agy,opencode,claude,ollama,ref-agent,ref-ts}"]
+    Comps["components/{filesystem,git,sqlite,postgres,memory,agy,opencode,claude,ollama,openrouter,ref-agent,ref-ts}"]
 
     Client --> MCP --> Policy --> Dispatch
     Dispatch --> Runtime --> Comps
@@ -82,7 +82,7 @@ flowchart TD
 
 ## Component Model & Single Source of Truth
 
-All tool components target WASI Preview 2 and implement [`wit/wasmcp-tool.wit`](wit/wasmcp-tool.wit) (`wasmcp:tool@0.3.0`, worlds `wasmcp-tool`, `wasmcp-sqlite-tool`, `wasmcp-http-tool`), while local sub-agent components (`kind = "agent"`) implement [`wit/wasmcp-agent.wit`](wit/wasmcp-agent.wit) (`wasmcp:agent@0.2.0`, world `wasmcp-agent`):
+All tool components target WASI Preview 2 and implement [`wit/wasmcp-tool.wit`](wit/wasmcp-tool.wit) (`wasmcp:tool@0.3.0`, worlds `wasmcp-tool`, `wasmcp-sqlite-tool`, `wasmcp-postgres-tool`, `wasmcp-http-tool`), while local sub-agent components (`kind = "agent"`) implement [`wit/wasmcp-agent.wit`](wit/wasmcp-agent.wit) (`wasmcp:agent@0.2.0`, world `wasmcp-agent`):
 
 - **Component `get-tools()`** is the authoritative **Single Source of Truth** for tool names, descriptions, Draft 2020-12 JSON Schemas (`inputSchema`, optional `outputSchema`), and intrinsic safety hints mapped 1:1 to MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
 - **Component Manifests (`*.toml`)** declare scoped capabilities, resource limits, host config keys, and tightening-only policy overrides—never weakening component safety hints.
@@ -90,18 +90,22 @@ All tool components target WASI Preview 2 and implement [`wit/wasmcp-tool.wit`](
 
 ---
 
-## Built-in & Reference Components (`v0.3.0`)
+## Built-in & Reference Components (`v0.3.1`)
+
+See [`components/README.md`](components/README.md) for the full component catalog, Cloud/Local configuration details, and a step-by-step guide to building your own components.
 
 | Component | Language | Tools | Access Levels & Notes |
 |---|---|---|---|
 | [`components/filesystem`](components/filesystem) | Rust | `read_file`, `list_directory`, `write_file` | `read_only` / `mutating` (`supports_dry_run`), scoped to `$WORKSPACE` |
 | [`components/git`](components/git) | Rust | `git_status`, `git_log`, `git_diff` | `read_only`, `idempotent`; pure-Rust `gitoxide` (`gix-object`/`gix-hash`/`flate2`, `no-mmap`) |
-| [`components/sqlite`](components/sqlite) | Rust | `tables`, `query`, `execute` | `read_only` / `destructive` (`supports_dry_run`, `requires_approval`); targets `wasmcp-sqlite-tool` |
+| [`components/sqlite`](components/sqlite) | Rust | `tables`, `describe_table`, `query`, `insert`, `update`, `delete`, `execute` | Default `mode = "read_only"` (opt-in `--db-mode main=read_write`); `insert`/`update` (`mutating`, `dry_run`), `delete`/`execute` (`destructive`, HITL); targets `wasmcp-sqlite-tool` |
+| [`components/postgres`](components/postgres) | Rust | `pg_tables`, `pg_describe_table`, `pg_query`, `pg_insert`, `pg_update`, `pg_delete`, `pg_execute` | Local TCP & Cloud TLS (`rustls`), default `mode = "read_only"` (opt-in `--db-mode main=read_write`); `pg_insert`/`pg_update` (`mutating`, `dry_run`), `pg_delete`/`pg_execute` (`destructive`, HITL); targets `wasmcp-postgres-tool` |
 | [`components/memory`](components/memory) | Rust | `get_session_id`, `list_sessions`, `load_session`, `save_memory`, `retrieve_memory`, `delete_session` | State-only `/state` capability; `delete_session` is `destructive` + HITL + guest `ACTIVE_SESSION_GUARD` |
-| [`components/agy-connect`](components/agy-connect) | Rust | `agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation` | `wasmcp-http-tool` loopback Connect HTTP+JSON; `agy_delete_conversation` is `destructive` + HITL |
-| [`components/opencode-connect`](components/opencode-connect) | Rust | `opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_create_session`, `opencode_send_prompt`, `opencode_interrupt_session`, `opencode_delete_session` | `wasmcp-http-tool` loopback OpenCode V2 REST + Basic Auth; `opencode_delete_session` is `destructive` + HITL |
-| [`components/claude-connect`](components/claude-connect) | Rust | `claude_list_models`, `claude_send_message`, `claude_count_tokens` | `wasmcp-http-tool` pinned to `api.anthropic.com:443`; `claude_send_message` supports `dry_run` |
-| [`components/ollama-connect`](components/ollama-connect) | Rust | `ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model` | `wasmcp-http-tool` loopback Ollama REST API (default `127.0.0.1:11434`); `ollama_delete_model` is `destructive` + HITL |
+| [`components/agy-connect`](components/agy-connect) | Rust | `agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation` | `wasmcp-http-tool` Local & Cloud (`--allow-outbound`) Connect HTTP+JSON; `agy_delete_conversation` is `destructive` + HITL |
+| [`components/opencode-connect`](components/opencode-connect) | Rust | `opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_create_session`, `opencode_send_prompt`, `opencode_interrupt_session`, `opencode_delete_session` | `wasmcp-http-tool` Local & Cloud (`--allow-outbound`) OpenCode V2 REST + Basic Auth; `opencode_delete_session` is `destructive` + HITL |
+| [`components/claude-connect`](components/claude-connect) | Rust | `claude_list_models`, `claude_send_message`, `claude_count_tokens` | `wasmcp-http-tool` Cloud (`api.anthropic.com:443`) & Local/Proxy (`--allow-outbound`); `claude_send_message` supports `dry_run` |
+| [`components/ollama-connect`](components/ollama-connect) | Rust | `ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model` | `wasmcp-http-tool` Local (`127.0.0.1:11434`) & Cloud (`--allow-outbound`) Ollama REST API; `ollama_delete_model` is `destructive` + HITL |
+| [`components/openrouter-connect`](components/openrouter-connect) | Rust | `openrouter_list_models`, `openrouter_chat_completion`, `openrouter_get_key_info`, `openrouter_get_credits` | `wasmcp-http-tool` Cloud (`openrouter.ai:443`) & Local/Proxy (`--allow-outbound`) OpenAI-compatible gateway; `openrouter_chat_completion` supports `dry_run` |
 | [`components/ref-agent`](components/ref-agent) | Rust | `triage_subagent` | Local `AgentTool` (`kind = "agent"`, `world wasmcp-agent`) proving `wasmcp:agent@0.2.0` isolation |
 | [`components/ref-ts`](components/ref-ts) | TypeScript | `ts_inspect_text`, `ts_format_note` | Non-Rust reference component via `@bytecodealliance/componentize-js` proving unmodified WIT portability |
 
@@ -112,7 +116,7 @@ All tool components target WASI Preview 2 and implement [`wit/wasmcp-tool.wit`](
 ```bash
 # 1. Build the host CLI and built-in wasm32-wasip2 components
 cargo build --release -p wasmcp-cli
-for comp in filesystem git sqlite memory agy-connect opencode-connect claude-connect ollama-connect ref-agent; do
+for comp in filesystem git sqlite postgres memory agy-connect opencode-connect claude-connect ollama-connect openrouter-connect ref-agent; do
   cargo build --release --manifest-path "components/$comp/Cargo.toml" \
     --target wasm32-wasip2 --target-dir target/wasm-components
 done
@@ -150,7 +154,9 @@ wasmcp serve [--transport stdio|http] [--host 127.0.0.1] [--port 8080] \
 wasmcp call <tool> --input '<json>' [--profile <name>] [--workspace <dir>] \
             [--dry-run] [--read-only-mode] [--shadow] [--pooling] [--pool-size <n>] \
             [--session-id <id>] [--registry <dir>]
-wasmcp install <component.wasm> [--manifest <manifest.toml>] [--registry <dir>]
+wasmcp install <component.wasm> [--manifest <manifest.toml>] \
+               [--allow-outbound <HOST:PORT>]... [--db-mode <ALIAS=read_only|read_write>]... \
+               [--registry <dir>]
 wasmcp remove <component-id> [--registry <dir>]
 wasmcp list [--profile <name>] [--workspace <dir>] [--registry <dir>]
 wasmcp info <component-id> [--registry <dir>]
@@ -186,18 +192,21 @@ wasmcp sign <component.wasm> --key <signing.key> [--manifest <manifest.toml>] [-
 │   ├── wasmcp-mcp/           # MCP STDIO & Streamable HTTP, A2A Gateway (Agent Card + SSE), Admin & Session API
 │   ├── wasmcp-policy/        # Profiles, Topologies (DAG/Overlap), Sessions, Circuit Breaker, Rate Limit, Shadow, HITL
 │   ├── wasmcp-dispatcher/    # Unified catalog (Tool/Agent WASM + Remote MCP + Legacy STDIO + Remote A2A), routing
-│   ├── wasmcp-runtime/       # Wasmtime 51 (on-demand & pooling), SHA-256 + Ed25519 signing, WASI P2, SQLite & HTTP
+│   ├── wasmcp-runtime/       # Wasmtime 51 (on-demand & pooling), SHA-256 + Ed25519 signing, WASI P2, SQLite, PostgreSQL & HTTP
 │   ├── wasmcp-telemetry/     # Structured JSON stderr telemetry & automatic redaction
 │   └── wasmcp-sdk/           # Guest Rust SDK & #[wasmcp_tool] proc-macro crate
 ├── components/
+│   ├── README.md             # Tabular component catalog & custom component authoring guide
 │   ├── filesystem/           # Built-in filesystem.wasm + manifest.toml
 │   ├── git/                  # Built-in git.wasm + manifest.toml
-│   ├── sqlite/               # Built-in sqlite.wasm + manifest.toml
+│   ├── sqlite/               # Built-in sqlite.wasm + manifest.toml (default read_only, 7 tools)
+│   ├── postgres/             # Built-in postgres.wasm + manifest.toml (Local TCP & Cloud TLS, default read_only, 7 tools)
 │   ├── memory/               # Built-in memory.wasm + manifest.toml (state-only)
-│   ├── agy-connect/          # Built-in Antigravity ConversationService connector (wasmcp-http-tool)
-│   ├── opencode-connect/     # Built-in OpenCode V2 HTTP connector (wasmcp-http-tool)
-│   ├── claude-connect/       # Built-in Anthropic Claude API connector (wasmcp-http-tool)
-│   ├── ollama-connect/       # Built-in Ollama REST API connector (wasmcp-http-tool)
+│   ├── agy-connect/          # Built-in Antigravity ConversationService connector (Local & Cloud)
+│   ├── opencode-connect/     # Built-in OpenCode V2 HTTP connector (Local & Cloud)
+│   ├── claude-connect/       # Built-in Anthropic Claude API connector (Cloud & Local)
+│   ├── ollama-connect/       # Built-in Ollama REST API connector (Local & Cloud)
+│   ├── openrouter-connect/   # Built-in OpenRouter gateway connector (Cloud & Local)
 │   ├── ref-agent/            # Built-in local AgentTool reference component (wasmcp-agent)
 │   └── ref-ts/               # TypeScript reference component (@bytecodealliance/componentize-js)
 └── docs/
@@ -251,6 +260,7 @@ See [`AGENTS.md`](AGENTS.md) for the issue → branch → PR workflow and test t
 - **v0.2.0 (Released):** Circuit Breakers, Rate Limiters, Runtime Read-Only Kill Switch, Tool Shadowing (`--shadow`), persistent `memory.wasm`, Streamable HTTP MCP transport (`2025-11-25`) + lifecycle notifications, Remote MCP Server Proxy, Legacy STDIO MCP Wrapper Bridge, optional Wasmtime Instance Pooling (`--pooling`), and TypeScript reference component (`components/ref-ts`).
 - **v0.2.1 (Released):** Host-enforced `wasmcp:http` WIT capability (`world wasmcp-http-tool`, SSRF no-redirect egress allowlisting, deadline/cancellation/size caps) and four built-in `wasm32-wasip2` agent & model connectors (`agy-connect`, `opencode-connect`, `claude-connect`, `ollama-connect`).
 - **v0.3.0 (Released):** Native A2A Gateway (`/.well-known/agent-card.json`, JSON-RPC 2.0 + SSE), host-managed `A2ATool` & task lifecycle bridge, `wasmcp:agent@0.2.0` local `AgentTool` components (`components/ref-agent`), declarative multi-agent topology static validation (DAG cycles & capability overlaps), isolated Admin & Session API (two-layer Bearer + `session_token` auth), and pure-Rust Ed25519 component signing (`wasmcp keygen` / `wasmcp sign` / `trusted_keys.toml`).
+- **v0.3.1 (Released):** Host-enforced `wasmcp:postgres` (`world wasmcp-postgres-tool`, local TCP & Cloud TLS) and built-in `components/postgres`, deny-by-default `read_only` + opt-in `wasmcp install --db-mode` and 7 granular tools for both PostgreSQL & SQLite, built-in `components/openrouter-connect`, unified Cloud & Local support across all 5 HTTP connectors (`--allow-outbound`), and complete component guides (`components/README.md`).
 - **v1.0:** Enterprise RBAC & policy governance, OTLP tracing & deterministic trace replay, runtime TTL resource leases, hot-reload, and OCI component distribution (Kubernetes deployment blueprints explicitly out of scope for v1.0).
 
 Full roadmap and architecture details live in [`docs/requirements.md`](docs/requirements.md).

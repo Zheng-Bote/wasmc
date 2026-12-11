@@ -1,6 +1,6 @@
 ---
 feature: postgres-and-db-write-modes
-status: accepted
+status: archived
 archive-after:
 touches:
   - Cargo.toml
@@ -12,6 +12,7 @@ touches:
   - components/README.md
   - components/postgres/**
   - components/sqlite/**
+release: v0.3.1
 ---
 
 # PRD — Host-Enforced PostgreSQL Component & Optional Write Modes for PostgreSQL & SQLite (`postgres-and-db-write-modes`)

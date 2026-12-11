@@ -1,6 +1,6 @@
 ---
 status: active
-release: v0.3.0
+release: v0.3.1
 ---
 <!--
 Gliederung: arc42-Template 9.1, © Dr. Peter Hruschka, Dr. Gernot Starke und Mitwirkende, https://arc42.org
@@ -9,17 +9,17 @@ Lizenz: Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)
 
 # Architecture Documentation — wasmcp (`wasmc`)
 
-Structured according to the [arc42](https://arc42.org) 9.1 template (© Dr. Peter Hruschka, Dr. Gernot Starke and contributors, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)). `release: v0.3.0` marks the current implemented baseline (`v0.1.0` MVP + `v0.2.0`/`v0.2.1` guardrails, Streamable HTTP, bridges, pooling, `wasmcp:http`, 4 connectors + `v0.3.0` native A2A Gateway, `A2ATool` bridge, `wasmcp:agent@0.2.0` local `AgentTool`, static multi-agent topology validation, isolated Admin & Session API, and Ed25519 component signing).
+Structured according to the [arc42](https://arc42.org) 9.1 template (© Dr. Peter Hruschka, Dr. Gernot Starke and contributors, [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)). `release: v0.3.1` marks the current implemented baseline (`v0.1.0` MVP + `v0.2.0`/`v0.2.1` guardrails, Streamable HTTP, bridges, pooling, `wasmcp:http`, connectors + `v0.3.0` native A2A Gateway, `A2ATool` bridge, `wasmcp:agent@0.2.0` local `AgentTool`, static multi-agent topology validation, isolated Admin & Session API, Ed25519 component signing + `v0.3.1` host-enforced `wasmcp:postgres`, PostgreSQL & SQLite default `read_only` / opt-in `--db-mode` / 7 granular tools, `openrouter-connect`, and unified Cloud & Local connectors with `--allow-outbound`).
 
 # 1. Introduction and Goals {#section-introduction-and-goals}
 
 ## Requirements Overview {#_requirements_overview}
 
-`wasmcp` is a local-first, cross-platform dual-protocol **MCP + A2A** runtime that executes tools and local sub-agents as isolated WebAssembly Components (WASI Preview 2) inside a shared Rust/Wasmtime host—while federating remote Streamable HTTP MCP servers, legacy STDIO MCP servers, and remote A2A peer agents behind identical runtime guardrails. System-wide invariants live in [`constitution.md`](../constitution.md), full vision and roadmap in [`docs/requirements.md`](requirements.md), and archived feature specifications (`v0.1.0`, `v0.2.0`, `v0.2.1`, and `v0.3.0`) under `docs/archive/`.
+`wasmcp` is a local-first, cross-platform dual-protocol **MCP + A2A** runtime that executes tools and local sub-agents as isolated WebAssembly Components (WASI Preview 2) inside a shared Rust/Wasmtime host—while federating remote Streamable HTTP MCP servers, legacy STDIO MCP servers, and remote A2A peer agents behind identical runtime guardrails. System-wide invariants live in [`constitution.md`](../constitution.md), full vision and roadmap in [`docs/requirements.md`](requirements.md), and archived feature specifications (`v0.1.0`, `v0.2.0`, `v0.2.1`, `v0.3.0`, and `v0.3.1`) under `docs/archive/`.
 
 ## Quality Goals {#_quality_goals}
 
-1. **Capability-Based Security & Isolation:** Deny-by-default WASI Preview 2 permissions, SHA-256 binary integrity pinning + optional strict Ed25519 component signing (`trusted_keys.toml`), fresh linear memory per call (both on-demand and pooled), host-enforced SQLite read-only mode, host-enforced outbound HTTP (`wasmcp:http`) with egress allowlisting and SSRF no-redirect protection, host-only legacy bridge opt-in, two-layer Bearer + short-TTL `session_token` authentication, DNS-rebinding `Origin` protection, and tamper-resistant HITL approvals.
+1. **Capability-Based Security & Isolation:** Deny-by-default WASI Preview 2 permissions, SHA-256 binary integrity pinning + optional strict Ed25519 component signing (`trusted_keys.toml`), fresh linear memory per call (both on-demand and pooled), host-enforced default-read-only SQLite & PostgreSQL (`wasmcp:sqlite`, `wasmcp:postgres` with opt-in `--db-mode` and URI/password redaction), host-enforced outbound HTTP (`wasmcp:http`) with egress allowlisting (`--allow-outbound`) and SSRF no-redirect protection, host-only legacy bridge opt-in, two-layer Bearer + short-TTL `session_token` authentication, DNS-rebinding `Origin` protection, and tamper-resistant HITL approvals.
 2. **Deterministic Containment & Operational Resilience:** Strict JSON Schema input validation (zero zombie parameters), per-tool Circuit Breakers (`CircuitOpenError`), per-tool Token-Bucket Rate Limiters (`ResourceLimitError`), global read-only Kill Switch, Tool Shadowing (`--shadow`), Wasmtime fuel/memory/Epoch-Interrupted timeouts, cooperative cancellation (`notifications/cancelled`), discovery timeout resilience, `max_output_bytes` truncation, and non-fatal MCP error reporting.
 3. **Glass-Box Observability & STDIO Purity:** Compact JSON-RPC 2.0 frames exclusively on `stdout`; SemVer-versioned, trace-correlated, secret-redacted JSON telemetry exclusively on `stderr` (including drained legacy subprocess `stderr`).
 4. **Cross-Language Portability & Ergonomics:** Single-artifact WASI Preview 2 components authored in Rust (`#[wasmcp_tool]`) or TypeScript (`@bytecodealliance/componentize-js`) implementing unmodified `wit/wasmcp-tool.wit`, running identically on macOS (Apple Silicon) and Linux (`x86_64`, `aarch64`).
@@ -35,8 +35,8 @@ Structured according to the [arc42](https://arc42.org) 9.1 template (© Dr. Pete
 
 # 2. Architecture Constraints {#section-architecture-constraints}
 
-- **Language & Runtime:** Rust (`stable`, Edition 2024, MSRV 1.97), Wasmtime 51 (Component Model + WASI Preview 2 + optional `PoolingAllocationConfig`), WIT (`wasmcp:tool@0.3.0` + `wasmcp:agent@0.2.0`), bundled `rusqlite`, `ed25519-dalek` for pure-Rust signing, `axum` 0.8 + `reqwest` 0.13 (`rustls`), Node/TypeScript + `@bytecodealliance/componentize-js` for `components/ref-ts`.
-- **Target Platforms (`v0.3.0`):** macOS Apple Silicon (`aarch64-apple-darwin`, macOS 15+) and Linux (`x86_64`, `aarch64`).
+- **Language & Runtime:** Rust (`stable`, Edition 2024, MSRV 1.97), Wasmtime 51 (Component Model + WASI Preview 2 + optional `PoolingAllocationConfig`), WIT (`wasmcp:tool@0.3.0` + `wasmcp:agent@0.2.0`), bundled `rusqlite`, `tokio-postgres` + `tokio-postgres-rustls` (`rustls` + `webpki-roots`), `ed25519-dalek` for pure-Rust signing, `axum` 0.8 + `reqwest` 0.13 (`rustls`), Node/TypeScript + `@bytecodealliance/componentize-js` for `components/ref-ts`.
+- **Target Platforms (`v0.3.1`):** macOS Apple Silicon (`aarch64-apple-darwin`, macOS 15+) and Linux (`x86_64`, `aarch64`).
 - **Constitutional Rules:** Unidirectional layering, `unsafe_code = "forbid"` across all crates except one audited AOT `.cwasm` deserialization helper in `wasmcp-runtime`, zero Clippy warnings (`-D warnings`), and SDD traceability (`sdd lint`, `sdd gate pre-merge`, `sdd gate pre-release`).
 
 # 3. Context and Scope {#section-context-and-scope}
@@ -48,10 +48,10 @@ flowchart LR
     Host["MCP Client / Agent Host"] -->|"STDIO or Streamable HTTP 2025-11-25"| WASMCP["wasmcp Runtime"]
     Operator["Developer / Operator"] -->|"CLI (install, call, serve, doctor, validate)"| WASMCP
     WASMCP -->|"Redacted JSON telemetry (stderr)"| Logs["Operator / Log Collector"]
-    WASMCP -->|"Scoped $WORKSPACE, /state, SQLite"| Workspace["Local Workspace, State & DBs"]
+    WASMCP -->|"Scoped $WORKSPACE, /state, SQLite & PostgreSQL"| Workspace["Local Workspace, State & DBs (Local/Cloud)"]
     WASMCP -->|"SHA-256 verified .wasm / .cwasm"| Registry["~/.wasmcp/ Registry"]
     WASMCP -->|"Streamable HTTP proxy"| Remote["Remote MCP Servers"]
-    WASMCP -->|"Host-enforced wasmcp:http"| Agents["Antigravity / OpenCode / Claude / Ollama APIs"]
+    WASMCP -->|"Host-enforced wasmcp:http"| Agents["Antigravity / OpenCode / Claude / Ollama / OpenRouter APIs"]
     WASMCP -->|"Host-authorized STDIO bridge"| Legacy["Legacy Python/Node MCP Servers"]
 ```
 
@@ -61,7 +61,7 @@ flowchart LR
   - **MCP STDIO & Streamable HTTP (`2025-11-25`):** Newline-delimited JSON-RPC 2.0 and single `/mcp` endpoint (`POST`/`GET`/`DELETE`, `Mcp-Session-Id`, `Origin` guard, `/healthz`, optional two-layer `SessionStore` enforcement).
   - **A2A Protocol Gateway:** Dedicated port serving `GET /.well-known/agent-card.json` and `POST /` (JSON-RPC 2.0 + SSE `message/send`, `message/stream`, `tasks/get`, `tasks/list`, `tasks/cancel`, HITL `input-required`, `Origin` guard, optional Bearer + `SessionStore` auth).
   - **Isolated Admin & Session API:** Dedicated localhost port (`POST/GET/DELETE /sessions`, `POST /approvals/{id}/confirm`, `GET /healthz`) protected by mandatory Bearer API key + `Origin` guard.
-- **Component ABIs:** `wit/wasmcp-tool.wit` (`wasmcp:tool@0.3.0`: `wasmcp-tool`, `wasmcp-sqlite-tool`, `wasmcp-http-tool`, host superset `wasmcp-host-tool`) and `wit/wasmcp-agent.wit` (`wasmcp:agent@0.2.0`: `wasmcp-agent` for local `AgentTool` sub-agents).
+- **Component ABIs:** `wit/wasmcp-tool.wit` (`wasmcp:tool@0.3.0`: `wasmcp-tool`, `wasmcp-sqlite-tool`, `wasmcp-postgres-tool`, `wasmcp-http-tool`, host superset `wasmcp-host-tool`) and `wit/wasmcp-agent.wit` (`wasmcp:agent@0.2.0`: `wasmcp-agent` for local `AgentTool` sub-agents).
 - **Local Persistence:** `~/.wasmcp/` (`registry.lock`, `trusted_keys.toml`, `manifests/`, `tools/`, `profiles/`, `cache/*.cwasm`, `state/<component_id>/`, `config.toml` including `[remote_mcp.*]`, `[legacy_stdio.*]`, `[remote_a2a.*]`) merged via least-privilege intersection with optional `<workspace>/.wasmcp.toml`.
 
 # 4. Solution Strategy {#section-solution-strategy}
@@ -86,17 +86,17 @@ flowchart TB
     Policy --> Runtime
     Runtime --> Telemetry["crates/wasmcp-telemetry"]
     Dispatcher --> Telemetry
-    Runtime -->|"wit/wasmcp-tool.wit"| Components["components/{filesystem,git,sqlite,memory,ref-ts,agy-connect,opencode-connect,claude-connect,ollama-connect}"]
+    Runtime -->|"wit/wasmcp-tool.wit"| Components["components/{filesystem,git,sqlite,postgres,memory,ref-ts,agy-connect,opencode-connect,claude-connect,ollama-connect,openrouter-connect}"]
     Components --> SDK["crates/wasmcp-sdk (+ macros) / componentize-js"]
 ```
 
 ## Level 2 {#_level_2}
 
-- **`crates/wasmcp-cli`:** `clap`-based entrypoint (`serve --transport stdio|http --a2a-port --admin-port --require-session-token --pooling --read-only-mode --shadow`, `call`, `install`, `remove`, `list`, `info`, `validate` [manifests, profiles, `.wasmcp.toml`, and `[topology]` DAG/overlap checks], `doctor`, `keygen`, `sign`).
+- **`crates/wasmcp-cli`:** `clap`-based entrypoint (`serve --transport stdio|http --a2a-port --admin-port --require-session-token --pooling --read-only-mode --shadow`, `call`, `install [--allow-outbound] [--db-mode]`, `remove`, `list`, `info`, `validate` [manifests, profiles, `.wasmcp.toml`, and `[topology]` DAG/overlap checks], `doctor`, `keygen`, `sign`).
 - **`crates/wasmcp-mcp`:** Async MCP STDIO (`lib.rs`) & Streamable HTTP (`http.rs`), native A2A Gateway (`a2a.rs`), and isolated Admin & Session API (`admin.rs`).
 - **`crates/wasmcp-dispatcher`:** Unified multi-source tool catalog (`LocalWasm`, `LocalAgent`, `RemoteMcp`, `LegacyStdio`, `RemoteA2a`, `A2aLifecycle`), discovery timeout resilience, kill switch + shadow mode + rate limiter + circuit breaker orchestration, `A2aBridge`/`A2aTaskTracker`, `tools_changed` broadcast channel, and cancellation tracking.
 - **`crates/wasmcp-policy`:** `profile`, `topology` (static DAG cycle/depth + write/tool capability overlap analysis), `session` (`SessionStore` short-TTL opaque tokens), `workspace`, `validation`, `output`, `hitl` (`ApprovalStore`), `circuit_breaker`, `rate_limit`, and `shadow`.
-- **`crates/wasmcp-runtime`:** `manifest` (`ComponentKind::Tool`/`Agent`), `registry` (`registry.lock` + `.cwasm`), `signing` (Ed25519 + `TrustedKeyStore`), `wasi`, `sqlite`, `http`, `host`, `bindings` (`WasmcpHostTool` + `WasmcpAgent`), and `engine` (Wasmtime 51 on-demand or pooling + 10ms epoch ticker).
+- **`crates/wasmcp-runtime`:** `manifest` (`ComponentKind::Tool`/`Agent`, `PostgresPermissions`/`PostgresMode`), `registry` (`registry.lock` + `.cwasm` + `InstallOptions`), `signing` (Ed25519 + `TrustedKeyStore`), `wasi`, `sqlite`, `postgres` (local TCP + Cloud TLS `rustls`, `BEGIN TRANSACTION READ ONLY`, `statement_timeout`, URI/password redaction), `http`, `host`, `bindings` (`WasmcpHostTool` + `WasmcpAgent`), and `engine` (Wasmtime 51 on-demand or pooling + 10ms epoch ticker).
 - **`crates/wasmcp-telemetry`:** `TelemetryEvent`, `EventType`, `Redactor`, `StderrSink`, `WriterSink`, `BufferSink`.
 - **`crates/wasmcp-sdk` & `crates/wasmcp-sdk/macros`:** Guest-only `#[wasmcp_tool]`, `ToolRegistry`, and `schemars` Draft 2020-12 schema helpers.
 
@@ -104,12 +104,14 @@ flowchart TB
 
 - **`components/filesystem`:** `read_file`, `list_directory`, `write_file` (`dry_run` preview), scoped to `$WORKSPACE`.
 - **`components/git`:** `git_status`, `git_log`, `git_diff` built on pure-Rust `gix-object`, `gix-hash`, and `flate2` (`no-mmap`, read-only).
-- **`components/sqlite`:** `tables`, `query`, `execute` (`dry_run`, `requires_approval`) targeting `wasmcp-sqlite-tool`.
+- **`components/sqlite`:** Default `mode = "read_only"` (opt-in `--db-mode main=read_write`), 7 tools (`tables`, `describe_table`, `query`, `insert`, `update`, `delete`, `execute`) with lazy single-tool dispatch targeting `wasmcp-sqlite-tool`.
+- **`components/postgres`:** Default `mode = "read_only"` (opt-in `--db-mode main=read_write`), Local TCP & Cloud TLS, 7 tools (`pg_tables`, `pg_describe_table`, `pg_query`, `pg_insert`, `pg_update`, `pg_delete`, `pg_execute`) with lazy single-tool dispatch targeting `wasmcp-postgres-tool`.
 - **`components/memory`:** `get_session_id`, `list_sessions`, `load_session`, `save_memory`, `retrieve_memory`, `delete_session` (`destructive`, HITL-gated, guest `ACTIVE_SESSION_GUARD`), scoped exclusively to `/state`.
-- **`components/agy-connect`:** Antigravity `ConversationService` Connect HTTP+JSON connector (`agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation`) targeting `wasmcp-http-tool`.
-- **`components/opencode-connect`:** OpenCode V2 HTTP Server connector (`opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_create_session`, `opencode_send_prompt`, `opencode_interrupt_session`, `opencode_delete_session`) with host-injected Basic Auth targeting `wasmcp-http-tool`.
-- **`components/claude-connect`:** Anthropic Claude connector (`claude_list_models`, `claude_send_message`, `claude_count_tokens`) pinned to `api.anthropic.com:443` targeting `wasmcp-http-tool`.
-- **`components/ollama-connect`:** Ollama REST API connector (`ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model`) defaulting to `http://127.0.0.1:11434` with optional Bearer auth targeting `wasmcp-http-tool`.
+- **`components/agy-connect`:** Antigravity `ConversationService` Connect HTTP+JSON connector (Local & Cloud via `base_url` + `--allow-outbound`; 5 tools) targeting `wasmcp-http-tool`.
+- **`components/opencode-connect`:** OpenCode V2 HTTP Server connector (Local & Cloud via `base_url` + `--allow-outbound`; Basic Auth; 7 tools) targeting `wasmcp-http-tool`.
+- **`components/claude-connect`:** Anthropic Claude connector (Cloud `api.anthropic.com:443` & Local/Proxy via `base_url` + `--allow-outbound`; 3 tools) targeting `wasmcp-http-tool`.
+- **`components/ollama-connect`:** Ollama REST API connector (Local `http://127.0.0.1:11434` & Cloud via `base_url` + `--allow-outbound`; optional Bearer auth; 7 tools) targeting `wasmcp-http-tool`.
+- **`components/openrouter-connect`:** OpenRouter OpenAI-compatible gateway connector (Cloud `openrouter.ai:443` & Local/Proxy via `base_url` + `--allow-outbound`; Bearer auth; `openrouter_list_models`, `openrouter_chat_completion`, `openrouter_get_key_info`, `openrouter_get_credits`) targeting `wasmcp-http-tool`.
 - **`components/ref-agent`:** Reference local `AgentTool` (`kind = "agent"`, `triage_subagent`) implementing `wit/wasmcp-agent.wit` (`world wasmcp-agent`).
 - **`components/ref-ts`:** TypeScript reference component (`ts_inspect_text`, `ts_format_note`) compiled via `@bytecodealliance/componentize-js` against `wit/wasmcp-tool.wit`.
 
@@ -171,7 +173,7 @@ flowchart LR
 
 ## Quality Requirements Overview {#_quality_requirements_overview}
 
-Verified automatically on every PR via `npm --prefix components/ref-ts ci && npm --prefix components/ref-ts run build`, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (95 automated tests covering Rust & TypeScript WASM tools, local `AgentTool` sub-agents, host `wasmcp:http`, Antigravity/OpenCode/Claude/Ollama connectors, Streamable HTTP, A2A Gateway & `A2ATool` bridge, Admin & Session two-layer auth, Ed25519 component signing, static topology DAG/overlap validation, Remote MCP proxy, Legacy Python STDIO bridge, and Wasmtime pooling), `sdd lint`, and `sdd gate pre-merge`.
+Verified automatically on every PR via `npm --prefix components/ref-ts ci && npm --prefix components/ref-ts run build`, `cargo fmt`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (114 automated tests covering Rust & TypeScript WASM tools, host-enforced SQLite & PostgreSQL default read-only / opt-in write modes, local `AgentTool` sub-agents, host `wasmcp:http`, Antigravity/OpenCode/Claude/Ollama/OpenRouter Cloud+Local connectors, Streamable HTTP, A2A Gateway & `A2ATool` bridge, Admin & Session two-layer auth, Ed25519 component signing, static topology DAG/overlap validation, Remote MCP proxy, Legacy Python STDIO bridge, and Wasmtime pooling), `sdd lint`, and `sdd gate pre-merge`.
 
 ## Quality Scenarios {#_quality_scenarios}
 
@@ -187,6 +189,7 @@ Verified automatically on every PR via `npm --prefix components/ref-ts ci && npm
 | Component Supply-Chain Integrity | Unsigned or untrusted-key component installed when `trusted_keys.toml` sets `require_signed = true` | `Registry::install` and `verify_component` reject component with `IntegrityError` |
 | Two-Layer Session Revocation | Operator revokes session via `DELETE /sessions/{id}` on Admin API | Subsequent MCP HTTP and A2A requests using that token fail immediately with `401` + JSON-RPC `-32002` (`SessionError`) |
 | Static Topology Safety | Multi-agent topology declares cyclic delegation or overlapping `write_resources` | `wasmcp validate` fails non-zero before runtime startup with exact cycle path or overlap details |
+| Database Read-Only & Secret Safety | Agent invokes `insert`/`pg_insert` against default-installed DB or triggers PostgreSQL connection error | Host blocks write under `mode = "read_only"` (`SQLITE_OPEN_READ_ONLY` / `BEGIN TRANSACTION READ ONLY`) and scrubs connection URIs/passwords from errors and telemetry |
 
 # 11. Risks and Technical Debt {#section-technical-risks}
 

@@ -1,7 +1,8 @@
 ---
 feature: postgres-and-db-write-modes
-status: accepted
+status: archived
 archive-after:
+release: v0.3.1
 ---
 
 # Plan — Host-Enforced PostgreSQL Component & Optional Write Modes for PostgreSQL & SQLite
