@@ -41,11 +41,73 @@ fn validate_session_id(raw: &str) -> Result<String, SdkToolError> {
     Ok(trimmed.to_owned())
 }
 
-fn opencode_base_url() -> Result<String, SdkToolError> {
-    let raw = config::get("opencode_url").ok_or_else(|| {
-        SdkToolError::permanent("MISSING_CONFIG", "missing host config key `opencode_url`")
-    })?;
-    Ok(raw.trim().trim_end_matches('/').to_owned())
+const DEFAULT_LOCAL_OPENCODE_URL: &str = "http://127.0.0.1:4096";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConnectorMode {
+    Local,
+    Cloud,
+}
+
+fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, SdkToolError> {
+    match config::get(key)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .as_deref()
+    {
+        None => Ok(default_mode),
+        Some("local") => Ok(ConnectorMode::Local),
+        Some("cloud") => Ok(ConnectorMode::Cloud),
+        Some(other) => Err(SdkToolError::permanent(
+            "INVALID_CONFIG",
+            format!("invalid `{key}` value `{other}` (expected `local` or `cloud`)"),
+        )),
+    }
+}
+
+fn is_loopback_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let without_scheme = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or(trimmed);
+    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        rest.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    matches!(
+        host.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
+    let mut out = text.to_owned();
+    for secret in secrets {
+        if !secret.is_empty() {
+            out = out.replace(secret, "[REDACTED]");
+        }
+    }
+    out
+}
+
+fn opencode_base_url(mode: ConnectorMode) -> Result<String, SdkToolError> {
+    if let Some(raw) = config::get("opencode_url")
+        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
+    {
+        return Ok(raw);
+    }
+    match mode {
+        ConnectorMode::Local => Ok(DEFAULT_LOCAL_OPENCODE_URL.to_owned()),
+        ConnectorMode::Cloud => Err(SdkToolError::permanent(
+            "MISSING_CONFIG",
+            "missing host config key `opencode_url` required for cloud/remote OpenCode mode",
+        )),
+    }
 }
 
 fn base64_encode(input: &[u8]) -> String {
@@ -85,8 +147,24 @@ fn percent_encode_query(raw: &str) -> String {
 }
 
 fn opencode_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value, SdkToolError> {
-    let base = opencode_base_url()?;
+    let mode = parse_mode("opencode_mode", ConnectorMode::Local)?;
+    let base = opencode_base_url(mode)?;
     let url = format!("{base}{path}");
+
+    let api_key = config::get("opencode_api_key")
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let password = config::get("opencode_password").filter(|s| !s.is_empty());
+
+    if api_key.is_none()
+        && password.is_none()
+        && (mode == ConnectorMode::Cloud || !is_loopback_url(&base))
+    {
+        return Err(SdkToolError::permanent(
+            "MISSING_CONFIG",
+            "missing host config key `opencode_api_key` or `opencode_password` required for cloud/remote OpenCode endpoints",
+        ));
+    }
 
     logging::log(LogLevel::Info, &format!("opencode-connect {method} {path}"));
 
@@ -95,11 +173,18 @@ fn opencode_request(method: &str, path: &str, body: Option<&Value>) -> Result<Va
         value: "application/json".to_owned(),
     }];
 
-    if let Some(password) = config::get("opencode_password")
-        && !password.is_empty()
-    {
+    let mut secrets: Vec<String> = Vec::new();
+    if let Some(ref key) = api_key {
+        secrets.push(key.clone());
+        headers.push(HttpHeader {
+            name: "authorization".to_owned(),
+            value: format!("Bearer {key}"),
+        });
+    } else if let Some(ref pass) = password {
         let username = config::get("opencode_username").unwrap_or_else(|| "opencode".to_owned());
-        let encoded = base64_encode(format!("{username}:{password}").as_bytes());
+        let encoded = base64_encode(format!("{username}:{pass}").as_bytes());
+        secrets.push(pass.clone());
+        secrets.push(encoded.clone());
         headers.push(HttpHeader {
             name: "authorization".to_owned(),
             value: format!("Basic {encoded}"),
@@ -119,6 +204,7 @@ fn opencode_request(method: &str, path: &str, body: Option<&Value>) -> Result<Va
         None => None,
     };
 
+    let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
     let resp = http::send(&HttpRequest {
         method: method.to_owned(),
         url,
@@ -126,24 +212,20 @@ fn opencode_request(method: &str, path: &str, body: Option<&Value>) -> Result<Va
         body: encoded_body,
         timeout_ms: None,
     })
-    .map_err(|e| SdkToolError::retryable("OPENCODE_HTTP_ERROR", e))?;
+    .map_err(|e| SdkToolError::retryable("OPENCODE_HTTP_ERROR", scrub_secrets(&e, &secret_refs)))?;
 
     if resp.status == 429 || resp.status >= 500 {
+        let safe_body = scrub_secrets(&resp.body, &secret_refs);
         return Err(SdkToolError::retryable(
             "OPENCODE_UPSTREAM_TRANSIENT",
-            format!(
-                "OpenCode server returned HTTP {}: {}",
-                resp.status, resp.body
-            ),
+            format!("OpenCode server returned HTTP {}: {safe_body}", resp.status),
         ));
     }
     if resp.status >= 400 {
+        let safe_body = scrub_secrets(&resp.body, &secret_refs);
         return Err(SdkToolError::permanent(
             "OPENCODE_UPSTREAM_ERROR",
-            format!(
-                "OpenCode server returned HTTP {}: {}",
-                resp.status, resp.body
-            ),
+            format!("OpenCode server returned HTTP {}: {safe_body}", resp.status),
         ));
     }
 

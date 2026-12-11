@@ -7,7 +7,7 @@ read = []
 write = []
 
 [permissions.network]
-outbound = ["127.0.0.1:*", "localhost:*"]
+outbound = ["127.0.0.1:*", "localhost:*", "ollama.com:443"]
 
 [permissions.state]
 enabled = false
@@ -23,4 +23,4 @@ max_output_bytes = 65536
 
 [config]
 required_keys = []
-optional_keys = ["ollama_base_url", "ollama_api_key", "ollama_default_model", "ollama_embed_model"]
+optional_keys = ["ollama_mode", "ollama_base_url", "ollama_api_key", "ollama_default_model", "ollama_embed_model"]
