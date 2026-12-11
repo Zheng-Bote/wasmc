@@ -1,11 +1,12 @@
 ---
 feature: openrouter-connect
-status: accepted
+status: archived
 archive-after:
 touches:
   - Cargo.toml
   - components/openrouter-connect/**
   - crates/wasmcp-mcp/**
+release: v0.3.1
 ---
 
 # Tech Spec — Built-in OpenRouter WASM Connector (`openrouter-connect`)

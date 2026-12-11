@@ -4,6 +4,33 @@ All notable changes to `wasmcp` (`wasmc`) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-11
+
+Host-enforced **PostgreSQL** (`wasmcp:postgres` + `components/postgres`), deny-by-default `read_only` with opt-in `read_write` modes (`--db-mode`) and 7 fine-grained tools for both **PostgreSQL & SQLite**, built-in **OpenRouter** connector (`components/openrouter-connect`), unified **Cloud & Local** support across all 5 HTTP connectors (`--allow-outbound`), and complete component documentation (`components/README.md` + per-component READMEs).
+
+### Added
+
+- **Host-Enforced PostgreSQL Capability & Built-in Component (`wit/wasmcp-tool.wit`, `crates/wasmcp-runtime/src/postgres.rs`, `components/postgres`):**
+  - Additive `interface postgres` and `world wasmcp-postgres-tool` (linked into host superset `world wasmcp-host-tool`) supporting local TCP and Cloud TLS (`tokio-postgres` + `tokio-postgres-rustls` + `rustls` + `webpki-roots`), native `BEGIN TRANSACTION READ ONLY`, `SET LOCAL statement_timeout`, parameterized queries, and automatic connection URI/password redaction in errors and telemetry.
+  - Standalone `wasm32-wasip2` component `components/postgres` (default `mode = "read_only"`) exporting 7 non-colliding tools (`pg_tables`, `pg_describe_table`, `pg_query`, `pg_insert`, `pg_update`, `pg_delete`, `pg_execute`) with strict SQL identifier validation, mandatory `where_equals` filters on `pg_update`/`pg_delete`, `mutating` + `supports_dry_run` on `pg_insert`/`pg_update`, and HITL-gated `destructive` + `requires_approval` on `pg_delete`/`pg_execute`.
+- **Install-Time Egress & Database Mode Overrides (`crates/wasmcp-runtime/src/registry.rs`, `crates/wasmcp-cli`):**
+  - `InstallOptions` (`extra_outbound`, `db_modes`) and `Registry::install_with_options`.
+  - Repeatable CLI flags `wasmcp install --allow-outbound <HOST:PORT>` (rejecting unsafe wildcards like `*:443` or `example.com:*`) and `wasmcp install --db-mode <ALIAS=read_only|read_write>` (validating declared SQLite/PostgreSQL aliases).
+- **Built-in OpenRouter Connector (`components/openrouter-connect`):**
+  - Standalone `wasm32-wasip2` component targeting `wasmcp-http-tool` exposing `openrouter_list_models`, `openrouter_chat_completion`, `openrouter_get_key_info`, and `openrouter_get_credits` with host-injected `openrouter_api_key` Bearer auth, optional attribution headers (`HTTP-Referer`, `X-Title`), `dry_run`, and `retryable` HTTP 429/5xx error classification.
+- **Component Catalog & Per-Component Guides (`components/README.md`, `components/*/README.md`):**
+  - Usage and configuration `README.md` guides for all 12 built-in/reference components plus a central tabular overview and custom component authoring guide in `components/README.md`.
+
+### Changed
+
+- **SQLite Default Read-Only & 7 Granular Tools (`components/sqlite`):**
+  - Changed `components/sqlite/manifest.toml` default from `mode = "read_write"` to deny-by-default `mode = "read_only"` (opt-in writes via `wasmcp install --db-mode main=read_write`).
+  - Expanded from 3 to 7 fine-grained tools (`tables`, `describe_table`, `query`, `insert`, `update`, `delete`, `execute`) with lazy single-tool dispatch in `call_tool`, strict identifier validation, and mandatory `where_equals` predicates on `update`/`delete`.
+- **Unified Cloud & Local Support across All 5 Connectors (`components/{agy,opencode,claude,ollama,openrouter}-connect`):**
+  - Standardized host-injected `base_url` overrides, optional Cloud/Local auth, and `--allow-outbound <HOST:PORT>` install-time egress configuration across all five HTTP connectors.
+- **v1.0 Roadmap Scope (`docs/requirements.md`, `README.md`, `docs/arc42.md`):**
+  - Explicitly deferred Kubernetes deployment blueprints/operators out of `v1.0` to keep `v1.0` focused on local/standalone/self-hosted enterprise capabilities.
+
 ## [0.3.0] - 2026-12-11
 
 Full Multi-Agent & A2A Protocol release: native **A2A Protocol Gateway** (`/.well-known/agent-card.json`, JSON-RPC 2.0 + SSE streaming), host-managed **`A2ATool` bridge & task lifecycle tools**, additive **`wasmcp:agent@0.2.0` WIT contract & local `AgentTool` sub-agent components**, **declarative multi-agent topology static analysis** (DAG cycles & capability overlaps), isolated **Admin & Session API** (two-layer Bearer + short-TTL `session_token` auth), and pure-Rust **Ed25519 component signing & trusted-key verification**.

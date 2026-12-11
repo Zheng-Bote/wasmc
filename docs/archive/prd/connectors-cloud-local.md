@@ -1,6 +1,6 @@
 ---
 feature: connectors-cloud-local
-status: accepted
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-runtime/**
@@ -12,6 +12,7 @@ touches:
   - components/claude-connect/**
   - components/ollama-connect/**
   - components/openrouter-connect/**
+release: v0.3.1
 ---
 
 # PRD — Unified Cloud & Local Support for All Built-in Connectors (`connectors-cloud-local`)

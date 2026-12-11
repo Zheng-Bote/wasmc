@@ -3391,7 +3391,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "reqwest",
@@ -3408,7 +3408,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-dispatcher"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "getrandom 0.4.4",
@@ -3427,7 +3427,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-mcp"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "futures-util",
@@ -3446,7 +3446,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-policy"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
@@ -3461,7 +3461,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-runtime"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "ed25519-dalek",
@@ -3488,7 +3488,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-sdk"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "jsonschema",
  "schemars",
@@ -3499,7 +3499,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-sdk-macros"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3508,7 +3508,7 @@ dependencies = [
 
 [[package]]
 name = "wasmcp-telemetry"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "regex",
  "serde",
