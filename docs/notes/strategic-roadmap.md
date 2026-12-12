@@ -36,7 +36,7 @@ Building blocks: WebAssembly Components, Wasmtime, WIT, capability security, pol
 | 12 | Deterministic replay (`wasmcp replay <run>`) | v1.0 | Checklist §2. Adjustment: LLM and network responses are not deterministic, so replay means re-executing components against **recorded host-call results** (HTTP, DB, config, clock, random), not re-running the outside world. |
 | 13 | Secret vault, secrets never leave the runtime | v0.4 / v1.0 | ADR 0007: encrypted host secret store (WCFG container from `wasm_config-mgr`), then **secret handles**: components reference a secret, and the host inserts it into outbound requests, so the guest never sees the value. |
 | 14 | OCI distribution (`wasmcp pull ghcr.io/...`) | v1.0 | Checklist §3. |
-| 15, 22 | IDE integration, local agent mesh (`wasmcpd`) | v1.0 | Adjustment: a daemon mode serving several clients (Claude, OpenCode, agy, VS Code, Zed, Cursor, …) over a user-private Unix socket, plus a thin STDIO shim (`wasmcp connect`) for clients that only spawn STDIO servers. Prerequisites: client identity and sessions (ADR 0003, checklist §1 RBAC), approvals channel (requirements §10.2 layer 5). |
+| 15, 22 | IDE integration, local agent mesh (`wasmcpd`) | v1.0 | Clients can already register wasmcp as an MCP server (e.g. `opencode mcp add`). OpenCode's Agent Client Protocol (`opencode acp`, ACP over stdio) is a candidate for an additional frontend. Adjustment: a daemon mode serving several clients (Claude, OpenCode, agy, VS Code, Zed, Cursor, …) over a user-private Unix socket, plus a thin STDIO shim (`wasmcp connect`) for clients that only spawn STDIO servers. Prerequisites: client identity and sessions (ADR 0003, checklist §1 RBAC), approvals channel (requirements §10.2 layer 5). |
 | 16 | Capability graph (capabilities with dependencies) | post-1.0 | Builds on topology capability-overlap validation (v0.3) and on #18. |
 | 17 | Agent identity (ID, public key, role, capabilities, policy set) | v1.0 | Checklist §1 RBAC principals; Ed25519 key infrastructure exists (signing). |
 | 18 | Capability delegation (attenuation only) | v1.0 | Adjustment: delegation can only **narrow** capabilities (attenuation), never widen them; a sub-agent's effective set is the intersection of the delegated set and its own manifest/profile. Token format (e.g. Biscuit) to be decided in an ADR. |
@@ -47,16 +47,19 @@ Building blocks: WebAssembly Components, Wasmtime, WIT, capability security, pol
 
 | Role | Status | Adjustment / note |
 |---|---|---|
+| Metadata store (registry, profiles, topology metadata) | post-1.0 | `registry.lock` and TOML files stay the local source of truth; a PostgreSQL mirror is only useful for multi-node registries (#23) and must keep the SHA-256/signature checks of ADR 0005. |
 | PostgreSQL as tool | exists | `components/postgres` (v0.3.1). Credentials are already **not** in the tool: the host executes SQL through `wasmcp:postgres` (Constitution Architecture §7). A raw `postgres-provider.wasm` that holds credentials and exports `query(sql)` is therefore not adopted. |
+| Provider responsibilities (pooling, credentials, retry, policy, logging, metrics) | partly exists / v1.0 | The owner's "postgres provider" responsibilities belong in the **host** implementation of `wasmcp:postgres`, which already handles credentials (host config), policy (read-only transactions, `statement_timeout`, aliases), and redacted logging. Missing: **connection pooling** per alias (today every call opens a new connection and TLS handshake), retry of transient connection errors with backoff (requirements §12.2), and per-alias metrics (latency, errors, pool usage) in the unified event stream. A pooling crate is a new dependency and needs an ADR. |
 | PostgreSQL as capability (`postgres.read:crm`, `postgres.write:staging`) | exists | `[permissions.postgres] databases = [{ alias, mode }]`; the host chooses connection, user, and rights. Adjustment: show it in the uniform capability notation (#1). |
 | Artifact store | post-1.0 | Optional backend of the artifact store (#8); embedded default stays filesystem CAS + SQLite. |
 | Event store | v1.0 / post-1.0 | Optional sink for the event stream and audit log (#10); local default stays JSONL/SQLite. |
 | Agent memory store, pgvector | post-1.0 | `components/memory` exists with component-private state. Adjustment: optional PostgreSQL + `pgvector` backend for shared, semantically searchable memory; tenant/agent scoping through capabilities, not table conventions. |
 | Coordination layer (queues, workflow state, leases, locks) | post-1.0 | Single-node leases are in-process (checklist §3). PostgreSQL (row locks / advisory locks) becomes the backend only for multi-node operation (#23). |
 
+**Owner's phasing and how it maps:** short term PostgreSQL as tool + artifact store; mid term + event store + agent memory; long term the persistent backbone (metadata, events, memory, vectors, coordination). wasmcp follows this order for the **PostgreSQL backends**, but each service gets its embedded default first, so that the single-binary local mode (requirements §19.1) keeps working: artifact store → event/audit store → shared memory with `pgvector` → coordination for multi-node.
+
 **Principle:** PostgreSQL becomes an optional, pluggable backend behind host-side storage traits (artifacts, events, memory, coordination), never a mandatory dependency. Components reach these services through host interfaces and capabilities, never with their own credentials. Decision on the storage abstraction requires an ADR.
 
 ## Open points for the owner
 
-- The PostgreSQL note ends mid-sentence in section 8 ("Responsibilities: Connection Pooling, Credential…"); further content may be missing.
 - Which post-1.0 items (artifact store, workflow engine) should move ahead of v1.0 items?

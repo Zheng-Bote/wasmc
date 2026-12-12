@@ -70,4 +70,5 @@ RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated 
   - Safe zero-downtime component/profile reloads, dependency graph validation, and OCI artifact pull/verify (`wasmcp install oci://...`) backed by SHA-256 + Ed25519 verification.
   - The Ed25519 signature must cover the manifest digest (signature payload `wasmcp-v2`, §0); otherwise a signed component pulled from a remote registry could ship with widened capabilities.
   - Hot-reload must re-verify `.wasm`, `.cwasm`, and manifest digests before swapping the in-memory `Component` cache.
+- [ ] **PostgreSQL host pooling & metrics:** per-alias connection pool, retry of transient connection errors with backoff, and per-alias metrics in `wasmcp:postgres` (pooling crate requires an ADR).
 - [ ] **Pluggable storage backends:** host-side storage traits for events, audit, memory, and coordination; embedded default (JSONL/SQLite), PostgreSQL optional (strategic roadmap, PostgreSQL section; ADR required).
