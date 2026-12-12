@@ -144,6 +144,7 @@ fn test_agent_tool_dispatcher_and_mcp_guardrails_e2e() {
                     remote_mcp: BTreeMap::new(),
                     legacy_stdio: BTreeMap::new(),
                     remote_a2a: BTreeMap::new(),
+                    default_profile: None,
                 },
                 approval_store: Arc::new(ApprovalStore::new()),
                 guardrails: GuardrailConfig::default(),
@@ -218,6 +219,7 @@ max_access_level = "read_only"
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
+                default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig::default(),
@@ -251,6 +253,7 @@ max_access_level = "read_only"
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
+                default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig {

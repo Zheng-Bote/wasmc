@@ -17,10 +17,11 @@ pub use engine::{
 pub use error::RuntimeError;
 pub use http::{HostHttpClient, HostHttpRequest, HostHttpResponse, MAX_HTTP_RESPONSE_BYTES};
 pub use manifest::{
-    AccessLevel, ComponentKind, ComponentManifest, ConfigSpec, FilesystemPermissions, Limits,
-    NetworkPermissions, Permissions, PostgresDatabasePermission, PostgresMode, PostgresPermissions,
-    ProcessPermissions, SqliteDatabasePermission, SqliteMode, SqlitePermissions, StatePermissions,
-    ToolMetadata, ToolOverride,
+    AccessLevel, ComponentKind, ComponentManifest, ConfigSpec, FilesystemPermissions,
+    HOST_ONLY_CONFIG_KEY_SUFFIXES, Limits, NetworkPermissions, Permissions,
+    PostgresDatabasePermission, PostgresMode, PostgresPermissions, ProcessPermissions,
+    SqliteDatabasePermission, SqliteMode, SqlitePermissions, StatePermissions, ToolMetadata,
+    ToolOverride, is_host_only_config_key,
 };
 pub use registry::{InstallOptions, LockedComponent, Registry, RegistryLock, compute_sha256_hex};
 pub use signing::{

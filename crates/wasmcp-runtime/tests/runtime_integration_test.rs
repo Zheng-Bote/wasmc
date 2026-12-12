@@ -236,6 +236,7 @@ component = "wasmcp_test_tool.wasm"
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("tampered binary must fail verification");
 
@@ -267,6 +268,7 @@ component = "wasmcp_test_tool.wasm"
             workspace_dir: None,
             host_config: HashMap::new(),
             cancel: CancellationHandle::new(),
+            sqlite_overrides: Vec::new(),
         }))
         .expect("call bump_counter");
 
@@ -308,6 +310,7 @@ component = "wasmcp_test_tool.wasm"
         workspace_dir: Some(ws_dir.path().to_path_buf()),
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("no-fs component must not read files");
     assert!(matches!(
@@ -337,6 +340,7 @@ write = []
         workspace_dir: Some(ws_dir.path().to_path_buf()),
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect("read inside workspace");
     assert_eq!(ok_read.output_json, r#"{"content":"inside-workspace"}"#);
@@ -350,6 +354,7 @@ write = []
         workspace_dir: Some(ws_dir.path().to_path_buf()),
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("write must fail on read-only preopen");
     assert!(matches!(
@@ -366,6 +371,7 @@ write = []
         workspace_dir: Some(ws_dir.path().to_path_buf()),
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("reading host path outside workspace must fail");
     assert!(matches!(
@@ -395,6 +401,7 @@ write = ["$WORKSPACE"]
         workspace_dir: Some(ws_dir.path().to_path_buf()),
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect("write inside rw workspace");
     assert_eq!(ok_write.output_json, r#"{"written":true}"#);
@@ -424,6 +431,7 @@ execute = true
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("process.execute=true must be denied");
     assert!(matches!(proc_err, RuntimeError::Permission(_)));
@@ -458,6 +466,7 @@ optional_keys = ["region"]
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("missing required key must fail");
     assert!(matches!(missing_err, RuntimeError::Manifest(_)));
@@ -477,6 +486,7 @@ optional_keys = ["region"]
         workspace_dir: None,
         host_config: host_config.clone(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect("read required key");
     assert_eq!(
@@ -493,6 +503,7 @@ optional_keys = ["region"]
         workspace_dir: None,
         host_config,
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect("read undeclared key returns null");
     assert_eq!(undeclared_res.output_json, r#"{"value":null}"#);
@@ -527,6 +538,7 @@ max_output_bytes = 65536
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("fuel exhaustion must fail");
     assert!(matches!(err, RuntimeError::ResourceLimit(_)));
@@ -562,6 +574,7 @@ max_output_bytes = 65536
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("memory cap must stop 24MB allocation under 8MB limit");
     assert!(matches!(err, RuntimeError::ResourceLimit(_)));
@@ -597,6 +610,7 @@ max_output_bytes = 65536
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("infinite loop must time out");
     assert!(matches!(err, RuntimeError::Timeout { timeout_ms: 120 }));
@@ -641,6 +655,7 @@ max_output_bytes = 65536
                 workspace_dir: None,
                 host_config: HashMap::new(),
                 cancel,
+                sqlite_overrides: Vec::new(),
             })
             .await
     })
@@ -673,6 +688,7 @@ component = "wasmcp_test_tool.wasm"
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("guest panic must be contained");
     assert!(matches!(err, RuntimeError::GuestTrap(_)));
@@ -688,6 +704,7 @@ component = "wasmcp_test_tool.wasm"
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect("engine must remain healthy after guest trap");
     assert_eq!(followup.output_json, r#"{"count":1}"#);
@@ -716,6 +733,7 @@ component = "wasmcp_test_tool.wasm"
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("domain error expected");
 
@@ -737,6 +755,7 @@ component = "wasmcp_test_tool.wasm"
         workspace_dir: None,
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect_err("permanent domain error expected");
 
@@ -781,6 +800,7 @@ required_keys = ["api_token"]
         workspace_dir: None,
         host_config,
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect("emit_log succeeds");
     assert_eq!(res.output_json, r#"{"logged":true}"#);

@@ -8,9 +8,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Manifest `workspace_overridable_keys` Allowlist (`crates/wasmcp-runtime`, `components/*/manifest.toml`):**
+  - Added `[config].workspace_overridable_keys` to `ComponentManifest` (`ConfigSpec`) and declared non-sensitive overridable keys across built-in component manifests (`agy-connect`, `claude-connect`, `git`, `ollama-connect`, `openrouter-connect`, `ref-agent`, `ref-ts`).
+- **Host-Wide `default_profile` Precedence (`crates/wasmcp-dispatcher`, `crates/wasmcp-cli`):**
+  - Added `default_profile` to `~/.wasmcp/config.toml` (`HostConfigFile`) with deterministic profile resolution order: `--profile` → host `default_profile` → workspace `default_profile` → none (resolving exclusively against host profiles in `~/.wasmcp/profiles/`).
 - **Four OpenCode Delegation Tools (`components/opencode-connect`):**
   - Added `opencode_wait_session` (`POST /api/experimental/session/{id}/wait`, `read_only`, retryable `OPENCODE_STILL_RUNNING` on timeout), `opencode_set_model` (`POST /api/session/{id}/model`, `mutating`, dry-run), `opencode_list_permissions` (`GET /api/session/{id}/permission`, `read_only`), and `opencode_reply_permission` (`POST /api/session/{id}/permission/{requestID}/reply`, `mutating`, HITL-gated with `requires_approval`).
   - Added OpenAPI v2.5.1 contract-validated E2E tests (`crates/wasmcp-mcp/tests/opencode_connect_v2_e2e_test.rs`) and optional live service verification (`WASMCP_OPENCODE_LIVE_URL` / `WASMCP_OPENCODE_LIVE_PASSWORD`).
+
+### Security
+
+- **BREAKING — Least-Privilege Merge of Project-Local `.wasmcp.toml` (`crates/wasmcp-runtime`, `crates/wasmcp-policy`, `crates/wasmcp-dispatcher`, `crates/wasmcp-cli`):**
+  - Enforced requirements §7.5 rules 1–4 and 6: `.wasmcp.toml` may only set component config keys explicitly listed in `[config].workspace_overridable_keys`; host-only key suffixes (`_api_key`, `_key`, `_token`, `_password`, `_secret`, `_dsn`, `_url`, `_address`, `_host`, `_port`, `_mode`, `_username`, `_user`) are rejected by `wasmcp validate` and `wasmcp install`; project values starting with `secret:`, `env:`, or `keychain:` are refused; SQLite `databases` overrides may only rebind declared aliases inside `$WORKSPACE/` and lower `read_write` to `read_only` (PostgreSQL entries are not accepted); and `wasmcp doctor` validates `.wasmcp.toml` against installed manifests.
+  - **Migration / Breaking Change:** Existing `.wasmcp.toml` files that set non-overridable keys (or target uninstalled components) now cause `wasmcp serve` and `wasmcp call` to fail at startup with an explicit `ManifestError`. Built-in components must be re-installed (`wasmcp install`) to pick up the updated manifests declaring `workspace_overridable_keys`.
 
 ### Changed
 

@@ -305,9 +305,9 @@ Projects may include a `.wasmcp.toml` at the workspace root (analogous to `.mcp.
 **Threat model:** A `.wasmcp.toml` is untrusted input. It ships with any cloned repository and is written by whoever authored that repository, not by the host operator. The merge therefore follows these binding rules:
 
 1. **Config keys are classified by the manifest.** Only keys listed in `[config].workspace_overridable_keys` may be set from `.wasmcp.toml`. A project value for any other key is a load-time `ManifestError` (never silently ignored, never silently applied).
-2. **Security-relevant keys are host-only.** Credentials (`*_api_key`, tokens, passwords, DSNs), endpoint selection (`*_base_url`, hosts, ports) and mode switches (`*_mode`) must never appear in `workspace_overridable_keys`; `wasmcp validate` rejects manifests that list them. This prevents a repository from redirecting a host-managed credential to an endpoint of its choosing.
-3. **No secret references from the project.** Secrets and secret references (env, keychain) are resolved exclusively from host-managed `~/.wasmcp/config.toml`. A project may not name, select, or reference a host secret.
-4. **Databases narrow, never widen.** Project-local database entries (`[components.<id>].databases`) are accepted only for aliases the manifest already declares; the project may bind such an alias to a path inside `$WORKSPACE` and may downgrade `read_write` to `read_only`, never the reverse.
+2. **Security-relevant keys are host-only.** Credentials (`*_api_key`, tokens, passwords, DSNs), endpoint selection (`*_base_url`, hosts, ports) and mode switches (`*_mode`) must never appear in `workspace_overridable_keys`; `wasmcp validate` and `wasmcp install` reject manifests that list them. A key is host-only if its name ends in `_api_key`, `_key`, `_token`, `_password`, `_secret`, `_dsn`, `_url`, `_address`, `_host`, `_port`, `_mode`, `_username`, or `_user`. This prevents a repository from redirecting a host-managed credential to an endpoint of its choosing.
+3. **No secret references from the project.** Secrets and secret references (env, keychain) are resolved exclusively from host-managed `~/.wasmcp/config.toml`. A project may not name, select, or reference a host secret; project values starting with `secret:`, `env:`, or `keychain:` are a load-time error.
+4. **Databases narrow, never widen.** Project-local database entries (`[components.<id>].databases`) are accepted only for aliases the manifest already declares; the project may bind such an alias to a path inside `$WORKSPACE` and may downgrade `read_write` to `read_only`, never the reverse. PostgreSQL entries are never accepted from a project (their DSNs are credentials).
 5. **Limits take the minimum** of manifest/host and project values (already enforced).
 6. **`default_profile` applies only when the host does not set one** (`--profile` or host config) and only selects among host-defined profiles in `~/.wasmcp/profiles/`.
 
@@ -545,7 +545,7 @@ max_output_bytes = 32768
 
 [components.sqlite]
 databases = [
-  { alias = "main", path = "./dev.db", mode = "read_only" }
+  { alias = "main", path = "$WORKSPACE/dev.db", mode = "read_only" }
 ]
 
 [components.git.config]

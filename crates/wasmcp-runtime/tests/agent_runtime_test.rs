@@ -144,6 +144,7 @@ fn test_call_agent_fresh_store_config_redaction_and_errors() {
                     workspace_dir: None,
                     host_config: host_config.clone(),
                     cancel: CancellationHandle::new(),
+                    sqlite_overrides: Vec::new(),
                 })
                 .await
                 .expect("call_agent ok");
@@ -175,6 +176,7 @@ fn test_call_agent_fresh_store_config_redaction_and_errors() {
                 workspace_dir: None,
                 host_config: host_config.clone(),
                 cancel: CancellationHandle::new(),
+                sqlite_overrides: Vec::new(),
             })
             .await
             .expect("dry run ok");
@@ -206,6 +208,7 @@ fn test_call_agent_fresh_store_config_redaction_and_errors() {
                 workspace_dir: None,
                 host_config: host_config.clone(),
                 cancel: CancellationHandle::new(),
+                sqlite_overrides: Vec::new(),
             })
             .await
             .expect_err("transient error");
@@ -235,6 +238,7 @@ fn test_call_agent_fresh_store_config_redaction_and_errors() {
                 workspace_dir: None,
                 host_config,
                 cancel: CancellationHandle::new(),
+                sqlite_overrides: Vec::new(),
             })
             .await
             .expect_err("permanent error");

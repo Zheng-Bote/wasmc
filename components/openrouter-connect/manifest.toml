@@ -32,3 +32,5 @@ optional_keys = [
   "openrouter_site_url",
   "openrouter_app_name",
 ]
+# Keys a project-local .wasmcp.toml may set (requirements §7.5); credentials, endpoints and modes stay host-only.
+workspace_overridable_keys = ["openrouter_default_model", "openrouter_embed_model", "openrouter_app_name"]

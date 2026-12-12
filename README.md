@@ -88,6 +88,43 @@ All tool components target WASI Preview 2 and implement [`wit/wasmcp-tool.wit`](
 - **Component Manifests (`*.toml`)** declare scoped capabilities, resource limits, host config keys, and tightening-only policy overrides—never weakening component safety hints.
 - **Project-Local `.wasmcp.toml`** merges with `~/.wasmcp/` strictly via **least-privilege intersection** and may never silently escalate global host limits or spawn legacy subprocesses.
 
+### Project-Local Configuration (`.wasmcp.toml`)
+
+A repository's `.wasmcp.toml` is treated as untrusted input and validated against installed component manifests before `wasmcp serve` or `wasmcp call` starts (and checked by `wasmcp doctor --workspace <dir>`):
+
+- **Config allowlist:** Only keys listed in a component manifest's `[config].workspace_overridable_keys` may be set from `.wasmcp.toml`. Credentials, endpoints, and mode switches are host-only and rejected by `wasmcp validate` and `wasmcp install` if listed as overridable (suffixes: `_api_key`, `_key`, `_token`, `_password`, `_secret`, `_dsn`, `_url`, `_address`, `_host`, `_port`, `_mode`, `_username`, `_user`).
+- **No secret references:** Values starting with `secret:`, `env:`, or `keychain:` are refused in `.wasmcp.toml`, even for overridable keys.
+- **Databases narrow only:** `[components.<id>].databases` may only rebind a SQLite alias already declared by the component manifest to a path inside `$WORKSPACE/`, and may only keep or lower the host mode (`read_write` → `read_only`, never the reverse). PostgreSQL entries are not accepted from `.wasmcp.toml`.
+- **Fail-closed validation:** Any violation (unknown component, non-overridable key, secret reference, undeclared alias, path outside `$WORKSPACE/`, or mode widening) stops `wasmcp serve` and `wasmcp call` with an error naming the component, key/alias, and `.wasmcp.toml`.
+- **Profile precedence:** `--profile` → host `default_profile` in `~/.wasmcp/config.toml` → workspace `default_profile` in `.wasmcp.toml` → none. Profile names resolve exclusively among host-defined profiles in `~/.wasmcp/profiles/`.
+
+Example `<workspace>/.wasmcp.toml`:
+
+```toml
+default_profile = "analyzer"
+
+[components.ollama-connect.config]
+ollama_default_model = "llama3.2"
+
+[components.sqlite]
+databases = [
+  { alias = "main", path = "$WORKSPACE/dev.db", mode = "read_only" }
+]
+```
+
+Built-in component `workspace_overridable_keys`:
+
+| Component | `workspace_overridable_keys` |
+|---|---|
+| `agy-connect` | `agy_default_model` |
+| `claude-connect` | `claude_default_model`, `anthropic_version` |
+| `git` | `default_branch` |
+| `ollama-connect` | `ollama_default_model`, `ollama_embed_model` |
+| `openrouter-connect` | `openrouter_default_model`, `openrouter_embed_model`, `openrouter_app_name` |
+| `ref-agent` | `agent_persona` |
+| `ref-ts` | `greeting_prefix` |
+| `filesystem`, `memory`, `opencode-connect`, `postgres`, `sqlite` | *(none)* |
+
 ---
 
 ## Built-in & Reference Components (`v0.3.1`)

@@ -253,11 +253,15 @@ async fn build_dispatcher(
         None => None,
     };
 
-    let effective_profile_name = profile_arg.map(ToOwned::to_owned).or_else(|| {
+    let host_config = HostConfigFile::load_optional(registry_root).map_err(|e| e.to_string())?;
+
+    let effective_profile_name = resolve_profile_name(
+        profile_arg,
+        host_config.default_profile.as_deref(),
         workspace_config
             .as_ref()
-            .and_then(|wc| wc.default_profile.clone())
-    });
+            .and_then(|wc| wc.default_profile.as_deref()),
+    );
 
     let profile: Option<AgentProfile> = match effective_profile_name {
         Some(name) => {
@@ -272,8 +276,6 @@ async fn build_dispatcher(
         None => None,
     };
 
-    let host_config = HostConfigFile::load_optional(registry_root).map_err(|e| e.to_string())?;
-
     Dispatcher::new_async(DispatcherConfig {
         registry,
         engine,
@@ -287,6 +289,19 @@ async fn build_dispatcher(
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// Agent Profile precedence (requirements §7.5 rule 6, ADR 0006): `--profile` → host
+/// `default_profile` → workspace `default_profile` → none. Every name is later resolved only
+/// among host profiles in `<registry>/profiles`.
+fn resolve_profile_name(
+    cli: Option<&str>,
+    host_default: Option<&str>,
+    workspace_default: Option<&str>,
+) -> Option<String> {
+    cli.or(host_default)
+        .or(workspace_default)
+        .map(ToOwned::to_owned)
 }
 
 async fn run_cli(cli: Cli) -> Result<(), String> {
@@ -756,6 +771,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             };
 
             let mut all_tools = Vec::new();
+            let mut manifests = std::collections::BTreeMap::new();
             for item in &installed {
                 let (locked, manifest) = registry
                     .verify_component(&item.id)
@@ -766,10 +782,11 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                         .components
                         .get(&item.id)
                         .is_some_and(|m| m.contains_key(req_key));
-                    let in_ws = workspace_config
-                        .as_ref()
-                        .and_then(|wc| wc.components.get(&item.id))
-                        .is_some_and(|c| c.config.contains_key(req_key));
+                    let in_ws = manifest.config.is_workspace_overridable(req_key)
+                        && workspace_config
+                            .as_ref()
+                            .and_then(|wc| wc.components.get(&item.id))
+                            .is_some_and(|c| c.config.contains_key(req_key));
                     if !in_host && !in_ws {
                         return Err(format!(
                             "component `{}` missing required config key `{req_key}`",
@@ -778,6 +795,12 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     }
                 }
                 all_tools.extend(locked.tools);
+                manifests.insert(item.id.clone(), manifest);
+            }
+            if let Some(wc) = &workspace_config {
+                wc.validate_against_manifests(&manifests)
+                    .map_err(|e| format!("workspace config check failed: {e}"))?;
+                println!("workspace: ok (.wasmcp.toml within host-approved limits)");
             }
             println!(
                 "registry: ok ({} components verified, {} tools)",

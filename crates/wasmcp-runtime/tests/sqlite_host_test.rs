@@ -117,6 +117,7 @@ fn test_runtime_loads_both_tool_and_sqlite_worlds() {
         workspace_dir: Some(ws_dir.path().to_path_buf()),
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect("read_file succeeds");
     assert!(fs_res.output_json.contains("dual-world-ok"));
@@ -131,6 +132,7 @@ fn test_runtime_loads_both_tool_and_sqlite_worlds() {
         workspace_dir: Some(ws_dir.path().to_path_buf()),
         host_config: HashMap::new(),
         cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
     }))
     .expect("sqlite execute succeeds");
     assert!(sql_exec.output_json.contains(r#""dry_run":false"#));

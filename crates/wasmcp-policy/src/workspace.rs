@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use wasmcp_runtime::{Limits, SqliteDatabasePermission};
+use wasmcp_runtime::{ComponentManifest, Limits, SqliteDatabasePermission, SqliteMode};
 
 use crate::error::PolicyError;
 
@@ -76,6 +76,108 @@ impl WorkspaceConfig {
             ));
         }
         Ok(())
+    }
+}
+
+/// Value prefixes that reference host secrets; a project may never use them (§7.5 rule 3).
+const SECRET_REFERENCE_PREFIXES: &[&str] = &["secret:", "env:", "keychain:"];
+
+impl WorkspaceConfig {
+    /// Validates the project-local config against the installed component manifests
+    /// (requirements §7.5 rules 1–4). The stored manifests already carry the effective host
+    /// database modes (including `wasmcp install --db-mode`).
+    ///
+    /// # Errors
+    /// Returns [`PolicyError::Manifest`] naming component, key or alias, and `.wasmcp.toml`
+    /// for the first violation. Nothing is silently ignored.
+    pub fn validate_against_manifests(
+        &self,
+        manifests: &BTreeMap<String, ComponentManifest>,
+    ) -> Result<(), PolicyError> {
+        for (component_id, ws) in &self.components {
+            let fail = |msg: String| {
+                Err(PolicyError::Manifest(format!(
+                    "{WORKSPACE_CONFIG_FILE}: components.{component_id}: {msg}"
+                )))
+            };
+            let Some(manifest) = manifests.get(component_id) else {
+                return fail("component is not installed".to_owned());
+            };
+            let mut keys: Vec<&String> = ws.config.keys().collect();
+            keys.sort();
+            for key in keys {
+                if !manifest.config.is_workspace_overridable(key) {
+                    return fail(format!(
+                        "config key `{key}` may not be set from a project (not in the manifest's `workspace_overridable_keys`; credentials, endpoints and modes are host-only)"
+                    ));
+                }
+                let value = ws.config.get(key).map_or("", String::as_str);
+                let lower = value.trim().to_ascii_lowercase();
+                if SECRET_REFERENCE_PREFIXES
+                    .iter()
+                    .any(|p| lower.starts_with(p))
+                {
+                    return fail(format!(
+                        "config key `{key}` must not reference a host secret"
+                    ));
+                }
+            }
+            for db in &ws.databases {
+                let Some(declared) = manifest
+                    .permissions
+                    .sqlite
+                    .databases
+                    .iter()
+                    .find(|d| d.alias == db.alias)
+                else {
+                    return fail(format!(
+                        "database alias `{}` is not declared by the component manifest",
+                        db.alias
+                    ));
+                };
+                if !db.path.trim().starts_with("$WORKSPACE/") {
+                    return fail(format!(
+                        "database `{}` path must start with `$WORKSPACE/`",
+                        db.alias
+                    ));
+                }
+                if declared.mode == SqliteMode::ReadOnly && db.mode == SqliteMode::ReadWrite {
+                    return fail(format!(
+                        "database `{}` may not widen `read_only` to `read_write`",
+                        db.alias
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Validated project-local SQLite overrides for `component_id` (empty if none).
+    #[must_use]
+    pub fn sqlite_overrides(&self, component_id: &str) -> Vec<SqliteDatabasePermission> {
+        self.components
+            .get(component_id)
+            .map(|c| c.databases.clone())
+            .unwrap_or_default()
+    }
+
+    /// Project-local config values for `component_id` that the manifest allows.
+    #[must_use]
+    pub fn overridable_config(
+        &self,
+        component_id: &str,
+        manifest_config: &wasmcp_runtime::ConfigSpec,
+    ) -> Vec<(String, String)> {
+        self.components
+            .get(component_id)
+            .map(|c| {
+                c.config
+                    .iter()
+                    .filter(|(k, _)| manifest_config.is_workspace_overridable(k))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 

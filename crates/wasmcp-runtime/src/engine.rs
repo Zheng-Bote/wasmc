@@ -25,7 +25,10 @@ use crate::bindings::wasmcp::tool::types as wit_types;
 use crate::error::RuntimeError;
 use crate::host::{AbortReason, HostState, HostStateConfig};
 use crate::http::HostHttpClient;
-use crate::manifest::{AccessLevel, ComponentKind, ComponentManifest, ToolMetadata};
+use crate::manifest::{
+    AccessLevel, ComponentKind, ComponentManifest, SqliteDatabasePermission, SqliteMode,
+    SqlitePermissions, ToolMetadata,
+};
 use crate::postgres::resolve_postgres_databases;
 use crate::registry::{LockedComponent, Registry};
 use crate::sqlite::resolve_sqlite_databases;
@@ -181,6 +184,9 @@ pub struct ExecutionRequest<'a> {
     pub workspace_dir: Option<PathBuf>,
     pub host_config: HashMap<String, String>,
     pub cancel: CancellationHandle,
+    /// Validated project-local SQLite narrowing (`.wasmcp.toml`, requirements §7.5 rule 4):
+    /// may rebind a declared alias inside `$WORKSPACE` and lower its mode, never raise it.
+    pub sqlite_overrides: Vec<SqliteDatabasePermission>,
 }
 
 /// Successful tool execution result with runtime resource metrics.
@@ -496,8 +502,10 @@ impl RuntimeEngine {
         let limits = manifest.effective_limits(&req.tool_name);
         let (scoped_config, mut redactor) =
             build_scoped_config_and_redactor(&manifest, &req.host_config)?;
-        let sqlite_dbs =
-            resolve_sqlite_databases(&manifest.permissions.sqlite, req.workspace_dir.as_deref())?;
+        let sqlite_dbs = resolve_sqlite_databases(
+            &apply_sqlite_overrides(&manifest.permissions.sqlite, &req.sqlite_overrides)?,
+            req.workspace_dir.as_deref(),
+        )?;
         let postgres_dbs = resolve_postgres_databases(
             &manifest.permissions.postgres,
             &req.host_config,
@@ -958,4 +966,27 @@ fn build_agent_message(
         message,
         context_json,
     })
+}
+
+/// Applies validated project-local SQLite overrides to the manifest permissions: a matching
+/// alias gets the project path and the narrower of both modes. An override for an undeclared
+/// alias is an error, so an override can never add a database.
+fn apply_sqlite_overrides(
+    base: &SqlitePermissions,
+    overrides: &[SqliteDatabasePermission],
+) -> Result<SqlitePermissions, RuntimeError> {
+    let mut effective = base.clone();
+    for ov in overrides {
+        let Some(db) = effective.databases.iter_mut().find(|d| d.alias == ov.alias) else {
+            return Err(RuntimeError::Manifest(format!(
+                "sqlite override for undeclared database alias `{}`",
+                ov.alias
+            )));
+        };
+        db.path.clone_from(&ov.path);
+        if ov.mode == SqliteMode::ReadOnly {
+            db.mode = SqliteMode::ReadOnly;
+        }
+    }
+    Ok(effective)
 }

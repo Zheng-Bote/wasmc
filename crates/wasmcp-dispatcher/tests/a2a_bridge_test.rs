@@ -261,6 +261,7 @@ discovery_timeout_ms = 0
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a,
+                default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig::default(),
@@ -334,6 +335,7 @@ fn test_a2a_bridge_guardrails_circuit_breaker_and_redaction() {
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: remote_a2a.clone(),
+                default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig {
@@ -435,6 +437,7 @@ fn test_a2a_bridge_guardrails_circuit_breaker_and_redaction() {
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a,
+                default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig {
