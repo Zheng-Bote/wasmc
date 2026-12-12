@@ -122,7 +122,11 @@ impl WorkspaceConfig {
                     ));
                 }
             }
+            let mut seen_aliases = std::collections::BTreeSet::new();
             for db in &ws.databases {
+                if !seen_aliases.insert(db.alias.as_str()) {
+                    return fail(format!("database alias `{}` is listed twice", db.alias));
+                }
                 let Some(declared) = manifest
                     .permissions
                     .sqlite
@@ -135,9 +139,26 @@ impl WorkspaceConfig {
                         db.alias
                     ));
                 };
-                if !db.path.trim().starts_with("$WORKSPACE/") {
+                let Some(rel) = db.path.trim().strip_prefix("$WORKSPACE/") else {
                     return fail(format!(
                         "database `{}` path must start with `$WORKSPACE/`",
+                        db.alias
+                    ));
+                };
+                let rel_path = Path::new(rel);
+                if rel.trim().is_empty()
+                    || rel_path.is_absolute()
+                    || rel_path.components().any(|c| {
+                        matches!(
+                            c,
+                            std::path::Component::ParentDir
+                                | std::path::Component::RootDir
+                                | std::path::Component::Prefix(_)
+                        )
+                    })
+                {
+                    return fail(format!(
+                        "database `{}` path must name a file inside `$WORKSPACE/` without `..` or root components",
                         db.alias
                     ));
                 }

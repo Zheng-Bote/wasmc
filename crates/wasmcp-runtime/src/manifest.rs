@@ -307,10 +307,17 @@ pub const HOST_ONLY_CONFIG_KEY_SUFFIXES: &[&str] = &[
 /// Returns true if `key` names a credential, endpoint or mode switch (host-only).
 #[must_use]
 pub fn is_host_only_config_key(key: &str) -> bool {
-    let lower = key.trim().to_ascii_lowercase();
+    // Normalize `-`/`.` to `_` and prefix `_`, so bare (`password`, `url`) and hyphenated
+    // (`api-key`, `base-url`) names match the same suffixes.
+    let normalized: String = std::iter::once('_')
+        .chain(key.trim().chars().map(|c| match c {
+            '-' | '.' => '_',
+            other => other.to_ascii_lowercase(),
+        }))
+        .collect();
     HOST_ONLY_CONFIG_KEY_SUFFIXES
         .iter()
-        .any(|suffix| lower.ends_with(suffix))
+        .any(|suffix| normalized.ends_with(suffix))
 }
 
 /// Optional host policy overrides for a specific tool (may only tighten safety hints).
@@ -407,6 +414,17 @@ impl ComponentManifest {
             if is_host_only_config_key(key) {
                 return Err(RuntimeError::Manifest(format!(
                     "workspace_overridable_keys must not list host-only key `{key}` (credentials, endpoints and modes are host-only)"
+                )));
+            }
+            if self
+                .permissions
+                .postgres
+                .databases
+                .iter()
+                .any(|db| db.config_key == *key)
+            {
+                return Err(RuntimeError::Manifest(format!(
+                    "workspace_overridable_keys must not list `{key}`, the config_key of a PostgreSQL database (DSNs are host-only)"
                 )));
             }
         }

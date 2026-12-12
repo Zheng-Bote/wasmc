@@ -74,6 +74,13 @@ fn test_host_only_classification() {
         "db_port",
         "db_user",
         "signing_key",
+        "password",
+        "url",
+        "token",
+        "mode",
+        "api-key",
+        "base-url",
+        "Service.Token",
     ] {
         assert!(is_host_only_config_key(key), "{key} must be host-only");
     }
@@ -139,4 +146,57 @@ fn test_builtin_manifests_overridable_keys() {
             assert!(!is_host_only_config_key(key), "{component}: {key}");
         }
     }
+}
+
+// workspace-config-least-privilege AC-1: a PostgreSQL database config_key (DSN) can never be overridable
+#[test]
+fn test_postgres_config_key_not_overridable() {
+    let err = ComponentManifest::parse_toml(
+        r#"
+id = "pgdemo"
+version = "0.1.0"
+component = "pg.wasm"
+
+[config]
+optional_keys = ["crm_conn"]
+workspace_overridable_keys = ["crm_conn"]
+
+[permissions.postgres]
+databases = [{ alias = "crm", config_key = "crm_conn", mode = "read_only" }]
+"#,
+    )
+    .expect_err("postgres config_key");
+    assert!(err.to_string().contains("PostgreSQL"), "{err}");
+}
+
+// workspace-config-least-privilege AC-5: a dangling symlink inside $WORKSPACE cannot make a read_write database escape the workspace
+#[cfg(unix)]
+#[test]
+fn test_dangling_symlink_cannot_escape_workspace() {
+    let ws = tempfile::TempDir::new().expect("ws");
+    let outside = tempfile::TempDir::new().expect("outside");
+    let target = outside.path().join("stolen.db");
+    std::os::unix::fs::symlink(&target, ws.path().join("evil.db")).expect("symlink");
+
+    let manifest = ComponentManifest::parse_toml(
+        r#"
+id = "sqlite"
+version = "0.1.0"
+component = "sqlite.wasm"
+
+[permissions.sqlite]
+databases = [{ alias = "main", path = "$WORKSPACE/evil.db", mode = "read_write" }]
+"#,
+    )
+    .expect("manifest");
+    let err = wasmcp_runtime::sqlite::resolve_sqlite_databases(
+        &manifest.permissions.sqlite,
+        Some(ws.path()),
+    )
+    .expect_err("dangling symlink must be rejected");
+    assert!(err.to_string().contains("canonicalize"), "{err}");
+    assert!(
+        !target.exists(),
+        "no file may be created outside the workspace"
+    );
 }

@@ -123,6 +123,21 @@ fn test_database_narrowing_rules() {
     assert!(alias.contains("not declared"), "{alias}");
     let path = check(&entry("main", "/etc/x.db", "read_only"), "read_only").expect_err("path");
     assert!(path.contains("$WORKSPACE/"), "{path}");
+    for bad in [
+        "$WORKSPACE/../outside.db",
+        "$WORKSPACE/",
+        "$WORKSPACE//etc/x.db",
+        "$WORKSPACE/a/../../x.db",
+    ] {
+        let err = check(&entry("main", bad, "read_only"), "read_only").expect_err(bad);
+        assert!(err.contains("inside `$WORKSPACE/`"), "{bad}: {err}");
+    }
+    let dup = check(
+        "[components.sqlite]\ndatabases = [{ alias = \"main\", path = \"$WORKSPACE/a.db\", mode = \"read_only\" }, { alias = \"main\", path = \"$WORKSPACE/b.db\", mode = \"read_only\" }]\n",
+        "read_only",
+    )
+    .expect_err("duplicate alias");
+    assert!(dup.contains("twice"), "{dup}");
 
     let cfg =
         WorkspaceConfig::parse_toml(&entry("main", "$WORKSPACE/o.db", "read_only")).expect("parse");

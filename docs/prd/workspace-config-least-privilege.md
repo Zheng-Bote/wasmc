@@ -7,6 +7,8 @@ touches:
   - crates/wasmcp-policy/**
   - crates/wasmcp-dispatcher/**
   - crates/wasmcp-cli/**
+  - crates/wasmcp-mcp/**
+  - docs/arc42.md
   - components/*/manifest.toml
   - docs/requirements.md
   - README.md
