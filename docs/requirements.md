@@ -200,7 +200,7 @@ Responsibilities:
 
 ### A2A Gateway & Admin API (Post-MVP)
 - **A2A Protocol Endpoint** (dedicated port, e.g. `:9999`): serves `GET /.well-known/agent-card.json` (discovery & health probe) and `POST /` (JSON-RPC 2.0 + SSE streaming + task lifecycle).
-- **Admin & Session API** (isolated port, e.g. `:9998`): manages time-bounded scoped sessions (`POST /sessions`, `GET /sessions`, `DELETE /sessions/{token}`).
+- **Admin & Session API** (isolated port, e.g. `:9998`): manages time-bounded scoped sessions (`POST /sessions`, `GET /sessions`, `DELETE /sessions/{token}`) and pending HITL approvals (`GET /approvals`, `POST /approvals/{id}/confirm`; `POST /approvals/{id}/reject` is planned for v0.4, §22).
 
 ---
 
@@ -255,6 +255,7 @@ save_memory  ──▶ memory.wasm      [mutating]
 
 Responsibilities:
 - Component loading, **SHA-256 digest verification** against the registry index, and AOT compilation caching (`*.cwasm`)
+- **Executable Artifact Integrity:** The AOT artifact (`*.cwasm`) contains native machine code and is deserialized via an `unsafe` Wasmtime API, so it is integrity-bound like the `.wasm` binary: its SHA-256 digest is pinned in `registry.lock` at compile time and verified before every deserialization. On mismatch the runtime discards the artifact and recompiles from the verified `.wasm`. The registry root (`~/.wasmcp/`) is created with `0700` permissions and checked by `wasmcp doctor`. Digest verification runs once per load into the in-memory `Component` cache; subsequent invocations re-verify only when the file's identity (size, mtime, inode) changes (see ADR 0005).
 - Resident shared `Engine` + pre-compiled `Component` cache with a **fresh `Store` + `Instance` per invocation** (achieving sub-millisecond instantiation overhead while preserving strict per-call isolation)
 - WASI Preview 2 capability binding (workspace-scoped preopened dirs, host-allowlisted outbound network, clock, RNG) and host-provided capability interfaces (`wasmcp:config`, `wasmcp:logging`, optional `wasmcp:sqlite`)
 - Deterministic resource metering & cancellation:
@@ -285,7 +286,7 @@ Layout:
 
 ```text
 ~/.wasmcp/
-  registry.lock # Component index: pinned sha256 digests + cached get-tools() metadata
+  registry.lock # Component index: pinned sha256 digests (`sha256` for .wasm, `cwasm_sha256`, `manifest_sha256`) + cached get-tools() metadata
   manifests/    # Component capability & policy manifests (*.toml)
   tools/        # Compiled WASM Components (*.wasm)
   profiles/     # Agent profiles & multi-agent topologies (*.toml / *.yaml)
@@ -298,8 +299,17 @@ Layout:
 Projects may include a `.wasmcp.toml` at the workspace root (analogous to `.mcp.json` / `Cargo.toml`) specifying:
 - Default active profile for the repository (e.g., `default_profile = "analyzer"`)
 - Workspace-scoped capability roots (`$WORKSPACE`) and project-local SQLite/data paths
-- Project-specific tool config overrides and secret references (e.g., env/keychain lookups)
+- Project-specific tool config overrides, restricted to keys the component manifest declares as `[config].workspace_overridable_keys`
 - **Least-Privilege Merge Rule:** Project configs may restrict or scope capabilities within the active workspace, but may never silently escalate beyond host-approved global security limits.
+
+**Threat model:** A `.wasmcp.toml` is untrusted input. It ships with any cloned repository and is written by whoever authored that repository, not by the host operator. The merge therefore follows these binding rules:
+
+1. **Config keys are classified by the manifest.** Only keys listed in `[config].workspace_overridable_keys` may be set from `.wasmcp.toml`. A project value for any other key is a load-time `ManifestError` (never silently ignored, never silently applied).
+2. **Security-relevant keys are host-only.** Credentials (`*_api_key`, tokens, passwords, DSNs), endpoint selection (`*_base_url`, hosts, ports) and mode switches (`*_mode`) must never appear in `workspace_overridable_keys`; `wasmcp validate` rejects manifests that list them. This prevents a repository from redirecting a host-managed credential to an endpoint of its choosing.
+3. **No secret references from the project.** Secrets and secret references (env, keychain) are resolved exclusively from host-managed `~/.wasmcp/config.toml`. A project may not name, select, or reference a host secret.
+4. **Databases narrow, never widen.** Project-local database entries (`[components.<id>].databases`) are accepted only for aliases the manifest already declares; the project may bind such an alias to a path inside `$WORKSPACE` and may downgrade `read_write` to `read_only`, never the reverse.
+5. **Limits take the minimum** of manifest/host and project values (already enforced).
+6. **`default_profile` applies only when the host does not set one** (`--profile` or host config) and only selects among host-defined profiles in `~/.wasmcp/profiles/`.
 
 ---
 
@@ -470,6 +480,9 @@ max_output_bytes = 65536
 # Host-injected settings (never passed through LLM tool arguments)
 required_keys = []
 optional_keys = ["default_branch"]
+# Subset of required/optional keys a project `.wasmcp.toml` may set (default: none).
+# Credentials, endpoints (`*_base_url`) and mode switches (`*_mode`) are never permitted here.
+workspace_overridable_keys = ["default_branch"]
 
 # Optional host policy overrides (can only tighten, never weaken, component safety hints)
 [tool_overrides.git_diff]
@@ -521,7 +534,7 @@ Load-time validation rules:
 
 ## 9.3 Project-Local Configuration (`.wasmcp.toml`)
 
-Optional repository-scoped configuration discovered from `--workspace` (merged strictly via least-privilege intersection with `~/.wasmcp/`):
+Optional repository-scoped configuration discovered from `--workspace` (merged strictly via least-privilege intersection with `~/.wasmcp/`, following the binding merge rules and threat model in §7.5). In the example below, `main` must already be a declared alias in the `sqlite` manifest, and `default_branch` must be listed in the `git` manifest's `workspace_overridable_keys`:
 
 ```toml
 # <workspace>/.wasmcp.toml
@@ -545,7 +558,7 @@ default_branch = "main"
 
 ## 10.1 Guiding Principle
 
-**Deny by default.** No component receives host, filesystem, network, or secret access unless explicitly granted in its manifest, approved by host configuration, and permitted by the active Agent Profile.
+**Deny by default.** No component receives host, filesystem, network, or secret access unless explicitly granted in its manifest, approved by host configuration, and, when an Agent Profile is active, permitted by that profile. Without an active profile, all installed tools are reachable and only HITL for `destructive` and `requires_approval` tools applies (§10.4, ADR 0006, constitution Security §1).
 
 ## 10.2 Six-Layer Defense-in-Depth Model
 
@@ -567,15 +580,33 @@ Adapted from the multi-agent security spectrum and production hardening guidelin
    - Strict JSON Schema validation and unknown-parameter rejection.
    - Fuel, memory, Epoch-Interrupted wall-clock timeout, and `max_output_bytes` caps mitigate self-DoS, blocking hangs, infinite loops, and context-window overflow.
 4. **Credential Isolation & Redaction (MVP):**
-   - Secrets (API keys, DB credentials, OAuth tokens) are injected strictly by the host via `config.toml` / `.wasmcp.toml` secret references (`wasmcp:config/store`)—never placed in LLM prompts or tool input parameters.
+   - Secrets (API keys, DB credentials, OAuth tokens) are injected strictly by the host via host-managed `~/.wasmcp/config.toml` (`0600`) and its secret references (`wasmcp:config/store`)—never placed in LLM prompts or tool input parameters, and never resolved, selected, or redirected by a project-local `.wasmcp.toml` (see §7.5).
    - Automatic regex/pattern redaction scrubs credentials and PII before logs or errors are persisted or returned.
 5. **Tamper-Resistant Human-in-the-Loop (HITL) Escalation Policy (MVP Hook / v0.2 Workflow):**
    - Operations tagged `destructive` or `requires_approval = true` never execute silently under restricted profiles.
    - The runtime enforces a **safety-first skip-and-report** behavior returning `ApprovalRequiredError` with exact parameters, optional dry-run preview, and a short-lived cryptographic **`approval_id`** (`sha256(tool || canonical_input_json || agent_profile || nonce || expires_at)`).
    - Confirmation occurs strictly **out-of-band** via the host/user (cannot be forged by the LLM), and re-execution verifies the exact parameter digest and TTL before proceeding.
+   - The nonce is drawn from the OS CSPRNG; if the CSPRNG fails, no challenge is issued and the call fails closed (never a zero or predictable nonce).
+   - **Decisions are explicit and two-sided:** operators can **confirm** or **reject** a pending `approval_id`. A rejection consumes the challenge, is reported to the agent as a non-retryable `PermissionError`, and is recorded as a distinct outcome (prerequisite for `human_override_rate`, §18.3). Expiry is a third, separate outcome.
+   - **An out-of-band channel exists in every transport**, including the default STDIO mode without network listeners: a local CLI (`wasmcp approvals list | confirm <id> | reject <id>`) talks to the running server over a user-private local IPC endpoint (Unix domain socket under `~/.wasmcp/run/`, `0600`; named pipe on Windows in future). The Admin API (§7.1) offers the same operations for networked deployments. The MCP/A2A protocol channel the agent uses must never be able to confirm.
 6. **Production & Cross-Cluster Security (Post-MVP):**
    - **Two-Layer Auth:** Bearer API keys (`Authorization: Bearer <key>`) authenticating clients + short-TTL opaque `session_token`s scoping execution context and credentials.
-   - **Transport & Network Hardening:** TLS/mTLS everywhere, localhost/private binding for Admin APIs, strict host firewall / egress allowlists, non-root runtime execution, and multi-key rate limiting.
+   - **Fail-closed network exposure:** Any listener (MCP Streamable HTTP, A2A, Admin) bound to a non-loopback address refuses to start unless client authentication is configured for it. An explicit `--insecure-bind` escape hatch may exist for isolated test networks and emits a `WARN` event at startup. Bearer and session tokens are compared in constant time.
+   - **Transport & Network Hardening:** TLS/mTLS everywhere, localhost/private binding for Admin APIs, strict host firewall / egress allowlists, non-root runtime execution, and multi-key rate limiting. Until native TLS exists, non-loopback deployments must terminate TLS at a reverse proxy, and the documentation must say so.
+   - **Least-privilege egress for loopback:** Wildcard loopback entries (`127.0.0.1:*`, `localhost:*`) are reserved for development manifests; built-in connectors declare the concrete local ports they need (e.g. `localhost:11434` for Ollama).
+
+## 10.3 Host Resource Bounds
+
+Guest components are metered by fuel, memory, and epoch deadlines (§7.4). The host side must be equally bounded so that neither an agent nor a remote peer can exhaust host memory:
+
+- In-memory stores (pending HITL approvals, scoped sessions, A2A task tracking) have a configurable maximum entry count and are swept of expired entries periodically, not only on access. When a store is full, the new request is refused with a retryable `ResourceLimitError`; existing entries are never evicted silently.
+- HTTP frontends (MCP, A2A, Admin) enforce a maximum request body size (default `1 MiB`).
+- Bridged processes and remote peers (Legacy STDIO, Remote MCP, A2A) are read with a maximum frame/line length (default `4 MiB`); a longer frame terminates that bridge connection with a structured error and does not crash the host.
+- Already bounded in v0.3: guest outbound HTTP responses (`wasmcp:http`, 2 MiB) and tool output (`max_output_bytes`). Out of scope for v0.4 and tracked for v1.0: outbound request body size from guests, size and rotation of the JSONL audit log, and telemetry buffers (v1.0 checklist §2).
+
+## 10.4 Policy Without an Active Profile
+
+When no Agent Profile is active (`--profile`, host config, or workspace `default_profile`), the runtime exposes all installed tools and still requires HITL approval for `destructive` and `requires_approval` tools. This permissive single-user default is a recorded decision (ADR 0006); the v1.0 policy engine adds an opt-in host-wide `deny`-by-default fallback.
 
 ---
 
@@ -589,9 +620,9 @@ wasmcp install git.wasm
 
 Actions:
 1. Validate component binary (WASI Preview 2 Component Model & `wasmcp-tool` world check) and manifest schema.
-2. Compute and pin the binary's **SHA-256 digest** (matching manifest `sha256` if specified).
+2. Compute and pin the binary's **SHA-256 digest** (matching manifest `sha256` if specified). If the component is signed, verify the Ed25519 signature over the binary digest **and** the canonical manifest digest (§10.2 layer 1, ADR 0005), so that capabilities cannot be widened by editing a signed component's manifest.
 3. Instantiate the component in a zero-capability sandbox, invoke `get-tools()`, and validate all returned JSON Schemas (`input-schema` / `output-schema`).
-4. Pre-compile the AOT artifact (`*.cwasm`) into `~/.wasmcp/cache/`, store the component and manifest, and update `registry.lock` with pinned hashes and cached tool metadata.
+4. Pre-compile the AOT artifact (`*.cwasm`) into `~/.wasmcp/cache/`, store the component and manifest, and update `registry.lock` with pinned hashes (`sha256`, `cwasm_sha256`, `manifest_sha256`; ADR 0005) and cached tool metadata.
 
 ## 11.2 Discovery
 
@@ -612,7 +643,7 @@ Aligned with the four observability/debugging stages of agent tool use:
    - Enforce active Agent Profile (`enabled_tools`/`disabled_tools`, `max_access_level`).
    - Validate arguments against `inputSchema` (reject zombie parameters).
    - Check HITL approval / dry-run policy and (post-MVP) rate limit / circuit breaker.
-   - Verify component SHA-256 digest and load pre-compiled `Component` from cache.
+   - Load the pre-compiled `Component` from the in-memory cache; on a cache miss or a changed file identity (size, mtime, inode), verify the `.wasm`, `.cwasm`, and canonical manifest SHA-256 digests before (re)loading (§7.4). This replaces the v0.3 per-invocation `.wasm` re-hash (ADR 0005, planned v0.4); the trust assumption between loads is the `0700` registry root.
    - Construct scoped WASI Context (workspace preopens, allowlisted egress, host capability bindings + injected config).
    - Create fresh Wasmtime `Store` with fuel, memory, and Epoch-Interruption deadline (wired to `notifications/cancelled`).
    - Execute `call-tool(ctx, tool, input-json)` and enforce `max_output_bytes` truncation guardrail.
@@ -909,7 +940,7 @@ Example structured event:
 ## 18.3 Metrics, KPIs & Debugging Workflows (Post-MVP)
 
 - **Core Metrics:** Tool call success/error/timeout rates, latency percentiles (`p50`/`p95`/`p99`), fuel & memory consumption, guardrail/HITL trigger counts, `task_success_rate`, `human_override_rate`, `tokens_per_task`, `total_cost_usd` (with optional `max_cost_per_task_usd` task budget caps), and circuit-breaker activations.
-- **Tamper-Evident Audit Chain:** Optional append-only hash-chained audit log (`prev_hash` / SHA-256 `self_hash` from `GENESIS`) with offline verification (`wasmcp audit verify`) covering policy decisions, trust transitions, HITL outcomes, and tool invocations.
+- **Tamper-Evident Audit Chain:** Optional append-only hash-chained audit log (`prev_hash` / SHA-256 `self_hash` from `GENESIS`) with offline verification (`wasmcp audit verify`) covering policy decisions, trust transitions, HITL outcomes (confirmed / rejected / expired), and tool invocations. Because a writer of the log file could recompute the whole chain, the chain head is periodically anchored outside the log: signed with the host Ed25519 key and/or exported to an external sink (ADR 0005).
 - **OpenTelemetry Export:** OTLP export for Jaeger, Grafana Tempo, Datadog, or LangSmith correlation alongside parent LLM spans.
 - **Debugging Workflows:** Deterministic **trace replay**, comparative diffing of successful vs. failed tool chains, and **tool shadowing** for safe staging validation.
 
@@ -990,7 +1021,19 @@ The MVP is considered complete when:
 - Unified `AgentTool` (local WASM sub-agents) and `A2ATool` (remote A2A skill proxies)
 - Declarative multi-agent topology manifests with static DAG cycle & capability-overlap validation
 - Isolated Admin API with Bearer auth and short-TTL scoped sessions
-- Component signing and remote component registry
+- Component signing (Ed25519 over the binary digest, payload `wasmcp-v1`; binding the manifest digest follows in v0.4, ADR 0005) and remote component registry
+
+## Version 0.4 — Security Hardening (Prerequisite for v1.0)
+Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, tenancy, and the policy engine build on them:
+- Least-privilege `.wasmcp.toml` merge with manifest-declared `workspace_overridable_keys`, host-only secrets/endpoints/modes, and project-local database alias narrowing (§7.5)
+- Fail-closed non-loopback listeners, new `--mcp-bearer-token` for MCP HTTP, and constant-time token comparison (§10.2 layer 6, ADR 0003)
+- `.cwasm` and manifest digest pinning with verify-on-load instead of per-call re-hashing, `0700` registry root, and signature payload covering the manifest digest (§7.4, §11.1, §11.3, ADR 0005)
+- Two-sided HITL decisions (confirm / reject) with a local out-of-band CLI channel for STDIO mode and CSPRNG fail-closed nonces (§10.2 layer 5)
+- Host resource bounds for stores, request bodies, and bridged frames (§10.3)
+- Concrete loopback ports in built-in connector manifests; Linux `aarch64` added to the CI matrix (§5, §21)
+- Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006)
+- Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`), `secret:<name>` references, manifest `secret_keys`, constant-time token comparison via `subtle` (ADR 0007)
+- Computed risk class per component (L0–L4) in `wasmcp list/info`; `cargo deny` in CI; `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620)
 
 ## Version 1.0 — Enterprise Multi-Agent Platform (Local / Standalone / Self-Hosted)
 - Enterprise policy engine (declarative `allow`/`deny`/`escalate` rules with `matched_rule_name` + `reason`, optional progressive trust & asymmetric auto-demotion preserving permanent HITL sovereignty boundaries), RBAC, and multi-user tenancy
@@ -1001,6 +1044,13 @@ The MVP is considered complete when:
 - *(Explicitly excluded from v1.0: Kubernetes deployment blueprints / operators — deferred to Post-1.0; detailed concept checklist in [`docs/notes/v10-concept-checklist.md`](notes/v10-concept-checklist.md))*
 
 ## Future Directions (Post-1.0)
+- **Artifact-Centric Platform:** content-addressed artifact store with typed metadata, versions, and relations, exposed through a capability-scoped `wasmcp:artifacts` host interface (embedded default, PostgreSQL optional).
+- **Workflow Engine:** executable multi-agent workflows on top of topology manifests, checkpointing (§12.2), the artifact store, and resource leases.
+- **Capability Graph:** capabilities with declared dependencies, enabling traceable delegation and inheritance.
+- **Agent Cluster / Single Agent Fabric:** multi-node operation (§19.2) with a networked coordination backend (e.g. PostgreSQL leases/locks) and mTLS.
+- **Shared Semantic Memory:** optional PostgreSQL + `pgvector` backend for `memory.wasm`, scoped per agent/tenant by capabilities.
+- **Typed WIT Tool Worlds:** exploration of per-tool WIT interfaces with generated JSON Schema (requires an ADR and a change to Constitution Architecture §3).
+- *(Strategy context and status of each idea: [`docs/notes/strategic-roadmap.md`](notes/strategic-roadmap.md))*
 - **Multi-Modal Binary & Streaming Artifacts:** First-class WIT/A2A support for image, audio, video, and structured scientific/binary artifacts beyond `text/plain`.
 - **World-Model & Simulation Pre-Execution Hooks:** Pluggable simulation/dry-run environments allowing agents to test action consequences before committing real-world mutations.
 - **Collaborative & Adversarial Fan-Out Primitives:** Low-overhead WASM instance forking for parallel trajectory exploration and consensus/judge evaluation.

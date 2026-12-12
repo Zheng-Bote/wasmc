@@ -28,3 +28,7 @@ CLAUDE.local.md
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Repo-local scratch directory ./tmp/ (not the system /tmp) for working notes;
+# it may contain personal data and is never committed
+/tmp/
