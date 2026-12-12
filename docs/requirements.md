@@ -1031,6 +1031,8 @@ Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, te
 - Host resource bounds for stores, request bodies, and bridged frames (§10.3)
 - Concrete loopback ports in built-in connector manifests; Linux `aarch64` added to the CI matrix (§5, §21)
 - Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006)
+- Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`), `secret:<name>` references, manifest `secret_keys`, constant-time token comparison via `subtle` (ADR 0007)
+- Computed risk class per component (L0–L4) in `wasmcp list/info`; `cargo deny` in CI; `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620)
 
 ## Version 1.0 — Enterprise Multi-Agent Platform (Local / Standalone / Self-Hosted)
 - Enterprise policy engine (declarative `allow`/`deny`/`escalate` rules with `matched_rule_name` + `reason`, optional progressive trust & asymmetric auto-demotion preserving permanent HITL sovereignty boundaries), RBAC, and multi-user tenancy
@@ -1041,6 +1043,13 @@ Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, te
 - *(Explicitly excluded from v1.0: Kubernetes deployment blueprints / operators — deferred to Post-1.0; detailed concept checklist in [`docs/notes/v10-concept-checklist.md`](notes/v10-concept-checklist.md))*
 
 ## Future Directions (Post-1.0)
+- **Artifact-Centric Platform:** content-addressed artifact store with typed metadata, versions, and relations, exposed through a capability-scoped `wasmcp:artifacts` host interface (embedded default, PostgreSQL optional).
+- **Workflow Engine:** executable multi-agent workflows on top of topology manifests, checkpointing (§12.2), the artifact store, and resource leases.
+- **Capability Graph:** capabilities with declared dependencies, enabling traceable delegation and inheritance.
+- **Agent Cluster / Single Agent Fabric:** multi-node operation (§19.2) with a networked coordination backend (e.g. PostgreSQL leases/locks) and mTLS.
+- **Shared Semantic Memory:** optional PostgreSQL + `pgvector` backend for `memory.wasm`, scoped per agent/tenant by capabilities.
+- **Typed WIT Tool Worlds:** exploration of per-tool WIT interfaces with generated JSON Schema (requires an ADR and a change to Constitution Architecture §3).
+- *(Strategy context and status of each idea: [`docs/notes/strategic-roadmap.md`](notes/strategic-roadmap.md))*
 - **Multi-Modal Binary & Streaming Artifacts:** First-class WIT/A2A support for image, audio, video, and structured scientific/binary artifacts beyond `text/plain`.
 - **World-Model & Simulation Pre-Execution Hooks:** Pluggable simulation/dry-run environments allowing agents to test action consequences before committing real-world mutations.
 - **Collaborative & Adversarial Fan-Out Primitives:** Low-overhead WASM instance forking for parallel trajectory exploration and consensus/judge evaluation.

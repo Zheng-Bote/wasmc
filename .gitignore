@@ -28,3 +28,6 @@ CLAUDE.local.md
 .vscode/*
 !.vscode/extensions.json
 !.vscode/settings.json
+
+# Local scratch inputs (may contain personal data)
+/tmp/

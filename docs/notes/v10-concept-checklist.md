@@ -12,6 +12,9 @@ RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated 
 - [ ] **Two-sided HITL:** `confirm` **and** `reject`, plus expiry as a distinct outcome; local out-of-band CLI channel for STDIO mode; CSPRNG failure fails closed (requirements §10.2 layer 5).
 - [ ] **Host resource bounds:** capped and swept approval/session/task stores; HTTP body limits; max frame length for bridged peers (requirements §10.3).
 - [ ] **Recorded decisions:** Legacy STDIO bridge as host-level process execution (ADR 0004); policy without an active profile (ADR 0006).
+- [ ] **Encrypted host secret store:** `wasmcp-secrets` crate adapted from `wasm_config-mgr` (WCFG, AES-256-GCM, Argon2id, `zeroize`, `subtle`); `secret:<name>` references in host config; manifest `secret_keys` (ADR 0007).
+- [ ] **Risk class per component:** computed from the manifest (L0 read-only … L4 host/process access), shown in `wasmcp list/info` and at install (strategic roadmap #21).
+- [ ] **Dependency hygiene:** `cargo deny check` in CI with a `deny.toml`; upgrade `ed25519-dalek` 2.2 → 3.x to clear RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3, AVX-512 backend only, not reachable on stable).
 
 ## 1. Enterprise Policy Engine, RBAC & Multi-User Tenancy (`crates/wasmcp-policy`, `crates/wasmcp-cli`)
 
@@ -45,6 +48,18 @@ RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated 
 - [ ] **OpenTelemetry (OTLP) Export & Deterministic Trace Replay:**
   - OTLP span/metric export for parent LLM trace correlation and deterministic offline trace replay / comparative diffing.
 
+- [ ] **Unified event stream:** one versioned event schema with sinks for stderr, the audit chain, OTLP, a Prometheus `/metrics` endpoint, and a local SSE subscription (strategic roadmap #10/#11).
+
+## 4. Identity, Delegation, Secrets & Local Agent Mesh
+
+- [ ] **Agent identity:** agent ID, Ed25519 public key, role, capability set, policy set; principals shared with RBAC (§1).
+- [ ] **Capability delegation by attenuation only:** a delegate's effective capabilities are the intersection of the delegated set and its own manifest/profile; token format decided in an ADR.
+- [ ] **Policy rules on tool arguments:** rules may match argument values (e.g. path globs) in addition to tool names; evaluate `cedar-policy` in an ADR.
+- [ ] **Secret handles:** `config.get` returns `none` for manifest `secret_keys`; built-in connectors authenticate via host-inserted secret headers only (ADR 0007).
+- [ ] **Local agent mesh (`wasmcpd`):** daemon mode on a user-private Unix socket serving several clients, plus `wasmcp connect` STDIO shim; requires client identity and sessions (ADR 0003).
+- [ ] **Pluggable component verifiers:** Ed25519 key list, Sigstore/cosign for OCI, x509 chain to a corporate CA; `wasmcp verify <artifact>`.
+- [ ] **Uniform capability notation** (`filesystem.read:$WORKSPACE/src`, `postgres.read:crm`) in `wasmcp info`, install prompts, and audit events.
+
 ## 3. Resilience, Concurrency & Distribution (`crates/wasmcp-dispatcher`, `crates/wasmcp-runtime`)
 
 - [ ] **Graceful Degradation Tiers & Scoped Kill Switches:**
@@ -55,3 +70,4 @@ RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated 
   - Safe zero-downtime component/profile reloads, dependency graph validation, and OCI artifact pull/verify (`wasmcp install oci://...`) backed by SHA-256 + Ed25519 verification.
   - The Ed25519 signature must cover the manifest digest (signature payload `wasmcp-v2`, §0); otherwise a signed component pulled from a remote registry could ship with widened capabilities.
   - Hot-reload must re-verify `.wasm`, `.cwasm`, and manifest digests before swapping the in-memory `Component` cache.
+- [ ] **Pluggable storage backends:** host-side storage traits for events, audit, memory, and coordination; embedded default (JSONL/SQLite), PostgreSQL optional (strategic roadmap, PostgreSQL section; ADR required).
