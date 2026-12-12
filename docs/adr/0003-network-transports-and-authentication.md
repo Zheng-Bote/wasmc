@@ -27,7 +27,7 @@ A network-reachable `tools/call` endpoint without authentication bypasses every 
 
 1. **Approved transport stack:** `axum` (HTTP/1.1) for all inbound listeners, `reqwest` with `rustls` (`aws_lc_rs`) for outbound host HTTP. No OpenSSL, no HTTP/2 server until a separate ADR.
 2. **Fail-closed exposure:** A listener bound to a non-loopback address refuses to start unless client authentication is configured for it:
-   - MCP HTTP: `--require-session-token` or a Bearer token.
+   - MCP HTTP: `--require-session-token` or the new `--mcp-bearer-token` (env `WASMCP_MCP_BEARER_TOKEN`), analogous to `--a2a-bearer-token`.
    - A2A: `--a2a-bearer-token`.
    - Admin: Bearer token (already mandatory).
    An explicit `--insecure-bind` flag may override this for isolated test networks; it emits a `WARN` telemetry event at startup.

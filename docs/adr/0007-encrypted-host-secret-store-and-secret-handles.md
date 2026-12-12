@@ -22,7 +22,7 @@ The owner's sibling project `wasm_config-mgr` (same author, MIT OR Apache-2.0) a
 
 ## Decision
 
-1. **New crate `crates/wasmcp-secrets`** (host-only, cross-cutting like `wasmcp-telemetry`; usable by `wasmcp-runtime` and `wasmcp-cli`, never by guest crates). It adopts from `wasm_config-mgr`, with attribution in the module header:
+1. **New crate `crates/wasmcp-secrets`** (host-only leaf crate below `wasmcp-runtime`: it depends on no other `wasmcp-*` crate, and `wasmcp-runtime` and `wasmcp-cli` may depend on it, so constitution Architecture §1 (downward dependencies only) already covers it without a new cross-cutting exception; never used by guest crates). It adopts from `wasm_config-mgr`, with attribution in the module header:
    - the `WCFG` container format, AES-256-GCM with header AAD, and Argon2id (parameters at least 19 MiB memory, 2 iterations, 1 lane; stored in the header so they can be raised later);
    - `KeyMaterial` with `zeroize` and redacting `Debug`.
 

@@ -22,11 +22,13 @@ In addition, the `.wasm` digest is recomputed on every invocation (requirements 
 
 ## Decision
 
-1. **Pin the executable artifact:** `registry.lock` stores `cwasm_sha256` next to `sha256` (the `.wasm` digest). Before every `Component::deserialize`, the runtime verifies the `.cwasm` digest. On mismatch it discards the file, recompiles from the verified `.wasm`, re-pins the new digest, and emits a `WARN` event.
-2. **Verify on load, not on every call:** digests are verified when a component enters the in-memory `Component` cache. Later invocations re-verify only if the file identity (size, mtime, inode) differs from the one recorded at verification.
+All decisions are **planned for v0.4** unless marked otherwise; none is implemented in v0.3.1.
+
+1. **Pin the executable artifact:** `registry.lock` stores `cwasm_sha256` and `manifest_sha256` (canonical manifest, see 4) next to `sha256` (the `.wasm` digest); a manifest whose digest no longer matches is refused at load. Before every `Component::deserialize`, the runtime verifies the `.cwasm` digest. On mismatch it discards the file, recompiles from the verified `.wasm`, re-pins the new digest, and emits a `WARN` event.
+2. **Verify on load, not on every call:** digests are verified when a component enters the in-memory `Component` cache. Later invocations re-verify only if the file identity (size, mtime, inode) differs from the one recorded at verification. This deliberately replaces the per-invocation `.wasm` re-hash that requirements §11.3 required for v0.3 (`crates/wasmcp-runtime/src/registry.rs`); §11.3 is updated accordingly.
 3. **Registry root permissions:** `~/.wasmcp/` is created with `0700`, `config.toml` with `0600`; `wasmcp doctor` reports looser permissions as an error.
 4. **Signature payload v2:** `wasmcp-v2:{id}:{version}:{wasm_sha256}:{manifest_sha256}`, where `manifest_sha256` is computed over the canonical manifest (TOML parsed, the `signature` field removed, serialized as canonical JSON). The `signature` moves out of the signed content. `v1` signatures are still accepted with a deprecation warning while `require_signed = false`, and rejected when `require_signed = true`.
-5. **Audit anchors:** the audit log (when implemented) periodically writes a signed checkpoint `{seq, head_hash, timestamp}` with the host Ed25519 key, and can export checkpoints to an external sink. `wasmcp audit verify` checks the chain against the latest checkpoint and reports truncation after it.
+5. **Audit anchors (planned v1.0, with the audit log):** the audit log (when implemented) periodically writes a signed checkpoint `{seq, head_hash, timestamp}` with the host Ed25519 key, and can export checkpoints to an external sink. `wasmcp audit verify` checks the chain against the latest checkpoint and reports truncation after it.
 
 ## Consequences
 

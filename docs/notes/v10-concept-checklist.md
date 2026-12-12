@@ -2,9 +2,9 @@
 
 Living concept checklist for `v1.0` design and feature planning (non-normative until promoted into PRDs/Tech Specs under `docs/prd/` and `docs/design/`). Kubernetes deployment blueprints and operators are explicitly out of scope for `v1.0`.
 
-## 0. Preconditions — v0.4 Security Hardening (must land before §1–§3)
+## 0. Preconditions — v0.4 Security Hardening (must land before §1–§4)
 
-RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated transports, tamper-evident artifacts, and a complete HITL decision model. These are tracked in `docs/requirements.md` § 22 "Version 0.4" and ADRs 0003–0006:
+RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated transports, tamper-evident artifacts, and a complete HITL decision model. These are tracked in `docs/requirements.md` § 22 "Version 0.4" and ADRs 0003–0007:
 
 - [ ] **Least-privilege `.wasmcp.toml` merge:** manifest-declared `workspace_overridable_keys`; credentials, `*_base_url`, and `*_mode` are host-only; project-local database entries may only narrow declared aliases (requirements §7.5).
 - [ ] **Fail-closed network listeners:** non-loopback MCP/A2A/Admin listeners refuse to start without client auth; constant-time token comparison (ADR 0003).
@@ -50,16 +50,6 @@ RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated 
 
 - [ ] **Unified event stream:** one versioned event schema with sinks for stderr, the audit chain, OTLP, a Prometheus `/metrics` endpoint, and a local SSE subscription (strategic roadmap #10/#11).
 
-## 4. Identity, Delegation, Secrets & Local Agent Mesh
-
-- [ ] **Agent identity:** agent ID, Ed25519 public key, role, capability set, policy set; principals shared with RBAC (§1).
-- [ ] **Capability delegation by attenuation only:** a delegate's effective capabilities are the intersection of the delegated set and its own manifest/profile; token format decided in an ADR.
-- [ ] **Policy rules on tool arguments:** rules may match argument values (e.g. path globs) in addition to tool names; evaluate `cedar-policy` in an ADR.
-- [ ] **Secret handles:** `config.get` returns `none` for manifest `secret_keys`; built-in connectors authenticate via host-inserted secret headers only (ADR 0007).
-- [ ] **Local agent mesh (`wasmcpd`):** daemon mode on a user-private Unix socket serving several clients, plus `wasmcp connect` STDIO shim; requires client identity and sessions (ADR 0003).
-- [ ] **Pluggable component verifiers:** Ed25519 key list, Sigstore/cosign for OCI, x509 chain to a corporate CA; `wasmcp verify <artifact>`.
-- [ ] **Uniform capability notation** (`filesystem.read:$WORKSPACE/src`, `postgres.read:crm`) in `wasmcp info`, install prompts, and audit events.
-
 ## 3. Resilience, Concurrency & Distribution (`crates/wasmcp-dispatcher`, `crates/wasmcp-runtime`)
 
 - [ ] **Graceful Degradation Tiers & Scoped Kill Switches:**
@@ -72,3 +62,13 @@ RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated 
   - Hot-reload must re-verify `.wasm`, `.cwasm`, and manifest digests before swapping the in-memory `Component` cache.
 - [ ] **PostgreSQL host pooling & metrics:** per-alias connection pool, retry of transient connection errors with backoff, and per-alias metrics in `wasmcp:postgres` (pooling crate requires an ADR).
 - [ ] **Pluggable storage backends:** host-side storage traits for events, audit, memory, and coordination; embedded default (JSONL/SQLite), PostgreSQL optional (strategic roadmap, PostgreSQL section; ADR required).
+
+## 4. Identity, Delegation, Secrets & Local Agent Mesh
+
+- [ ] **Agent identity:** agent ID, Ed25519 public key, role, capability set, policy set; principals shared with RBAC (§1).
+- [ ] **Capability delegation by attenuation only:** a delegate's effective capabilities are the intersection of the delegated set and its own manifest/profile; token format decided in an ADR.
+- [ ] **Policy rules on tool arguments:** rules may match argument values (e.g. path globs) in addition to tool names; evaluate `cedar-policy` in an ADR.
+- [ ] **Secret handles:** `config.get` returns `none` for manifest `secret_keys`; built-in connectors authenticate via host-inserted secret headers only (ADR 0007).
+- [ ] **Local agent mesh (`wasmcpd`):** daemon mode on a user-private Unix socket serving several clients, plus `wasmcp connect` STDIO shim; requires client identity and sessions (ADR 0003).
+- [ ] **Pluggable component verifiers:** Ed25519 key list, Sigstore/cosign for OCI, x509 chain to a corporate CA; `wasmcp verify <artifact>`.
+- [ ] **Uniform capability notation** (`filesystem.read:$WORKSPACE/src`, `postgres.read:crm`) in `wasmcp info`, install prompts, and audit events.

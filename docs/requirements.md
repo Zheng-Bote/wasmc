@@ -200,7 +200,7 @@ Responsibilities:
 
 ### A2A Gateway & Admin API (Post-MVP)
 - **A2A Protocol Endpoint** (dedicated port, e.g. `:9999`): serves `GET /.well-known/agent-card.json` (discovery & health probe) and `POST /` (JSON-RPC 2.0 + SSE streaming + task lifecycle).
-- **Admin & Session API** (isolated port, e.g. `:9998`): manages time-bounded scoped sessions (`POST /sessions`, `GET /sessions`, `DELETE /sessions/{token}`) and pending HITL approvals (`GET /approvals`, `POST /approvals/{id}/confirm`, `POST /approvals/{id}/reject`).
+- **Admin & Session API** (isolated port, e.g. `:9998`): manages time-bounded scoped sessions (`POST /sessions`, `GET /sessions`, `DELETE /sessions/{token}`) and pending HITL approvals (`GET /approvals`, `POST /approvals/{id}/confirm`; `POST /approvals/{id}/reject` is planned for v0.4, §22).
 
 ---
 
@@ -286,7 +286,7 @@ Layout:
 
 ```text
 ~/.wasmcp/
-  registry.lock # Component index: pinned sha256 digests (.wasm, .cwasm, manifest) + cached get-tools() metadata
+  registry.lock # Component index: pinned sha256 digests (`sha256` for .wasm, `cwasm_sha256`, `manifest_sha256`) + cached get-tools() metadata
   manifests/    # Component capability & policy manifests (*.toml)
   tools/        # Compiled WASM Components (*.wasm)
   profiles/     # Agent profiles & multi-agent topologies (*.toml / *.yaml)
@@ -558,7 +558,7 @@ default_branch = "main"
 
 ## 10.1 Guiding Principle
 
-**Deny by default.** No component receives host, filesystem, network, or secret access unless explicitly granted in its manifest, approved by host configuration, and permitted by the active Agent Profile.
+**Deny by default.** No component receives host, filesystem, network, or secret access unless explicitly granted in its manifest, approved by host configuration, and, when an Agent Profile is active, permitted by that profile. Without an active profile, all installed tools are reachable and only HITL for `destructive` and `requires_approval` tools applies (§10.4, ADR 0006, constitution Security §1).
 
 ## 10.2 Six-Layer Defense-in-Depth Model
 
@@ -602,6 +602,7 @@ Guest components are metered by fuel, memory, and epoch deadlines (§7.4). The h
 - In-memory stores (pending HITL approvals, scoped sessions, A2A task tracking) have a configurable maximum entry count and are swept of expired entries periodically, not only on access. When a store is full, the new request is refused with a retryable `ResourceLimitError`; existing entries are never evicted silently.
 - HTTP frontends (MCP, A2A, Admin) enforce a maximum request body size (default `1 MiB`).
 - Bridged processes and remote peers (Legacy STDIO, Remote MCP, A2A) are read with a maximum frame/line length (default `4 MiB`); a longer frame terminates that bridge connection with a structured error and does not crash the host.
+- Already bounded in v0.3: guest outbound HTTP responses (`wasmcp:http`, 2 MiB) and tool output (`max_output_bytes`). Out of scope for v0.4 and tracked for v1.0: outbound request body size from guests, size and rotation of the JSONL audit log, and telemetry buffers (v1.0 checklist §2).
 
 ## 10.4 Policy Without an Active Profile
 
@@ -621,7 +622,7 @@ Actions:
 1. Validate component binary (WASI Preview 2 Component Model & `wasmcp-tool` world check) and manifest schema.
 2. Compute and pin the binary's **SHA-256 digest** (matching manifest `sha256` if specified). If the component is signed, verify the Ed25519 signature over the binary digest **and** the canonical manifest digest (§10.2 layer 1, ADR 0005), so that capabilities cannot be widened by editing a signed component's manifest.
 3. Instantiate the component in a zero-capability sandbox, invoke `get-tools()`, and validate all returned JSON Schemas (`input-schema` / `output-schema`).
-4. Pre-compile the AOT artifact (`*.cwasm`) into `~/.wasmcp/cache/`, store the component and manifest, and update `registry.lock` with pinned hashes (`.wasm`, `.cwasm`, manifest) and cached tool metadata.
+4. Pre-compile the AOT artifact (`*.cwasm`) into `~/.wasmcp/cache/`, store the component and manifest, and update `registry.lock` with pinned hashes (`sha256`, `cwasm_sha256`, `manifest_sha256`; ADR 0005) and cached tool metadata.
 
 ## 11.2 Discovery
 
@@ -642,7 +643,7 @@ Aligned with the four observability/debugging stages of agent tool use:
    - Enforce active Agent Profile (`enabled_tools`/`disabled_tools`, `max_access_level`).
    - Validate arguments against `inputSchema` (reject zombie parameters).
    - Check HITL approval / dry-run policy and (post-MVP) rate limit / circuit breaker.
-   - Load the pre-compiled `Component` from the in-memory cache; on a cache miss or a changed file identity, verify the `.wasm` and `.cwasm` SHA-256 digests before (re)loading (§7.4).
+   - Load the pre-compiled `Component` from the in-memory cache; on a cache miss or a changed file identity (size, mtime, inode), verify the `.wasm` and `.cwasm` SHA-256 digests before (re)loading (§7.4). This replaces the v0.3 per-invocation `.wasm` re-hash (ADR 0005, planned v0.4); the trust assumption between loads is the `0700` registry root.
    - Construct scoped WASI Context (workspace preopens, allowlisted egress, host capability bindings + injected config).
    - Create fresh Wasmtime `Store` with fuel, memory, and Epoch-Interruption deadline (wired to `notifications/cancelled`).
    - Execute `call-tool(ctx, tool, input-json)` and enforce `max_output_bytes` truncation guardrail.
@@ -1025,8 +1026,8 @@ The MVP is considered complete when:
 ## Version 0.4 — Security Hardening (Prerequisite for v1.0)
 Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, tenancy, and the policy engine build on them:
 - Least-privilege `.wasmcp.toml` merge with manifest-declared `workspace_overridable_keys`, host-only secrets/endpoints/modes, and project-local database alias narrowing (§7.5)
-- Fail-closed non-loopback listeners and constant-time token comparison (§10.2 layer 6, ADR 0003)
-- `.cwasm` digest pinning, `0700` registry root, and signature payload covering the manifest digest (§7.4, §11.1, ADR 0005)
+- Fail-closed non-loopback listeners, new `--mcp-bearer-token` for MCP HTTP, and constant-time token comparison (§10.2 layer 6, ADR 0003)
+- `.cwasm` and manifest digest pinning with verify-on-load instead of per-call re-hashing, `0700` registry root, and signature payload covering the manifest digest (§7.4, §11.1, §11.3, ADR 0005)
 - Two-sided HITL decisions (confirm / reject) with a local out-of-band CLI channel for STDIO mode and CSPRNG fail-closed nonces (§10.2 layer 5)
 - Host resource bounds for stores, request bodies, and bridged frames (§10.3)
 - Concrete loopback ports in built-in connector manifests; Linux `aarch64` added to the CI matrix (§5, §21)
