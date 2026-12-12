@@ -12,7 +12,7 @@ references:
 
 ## Context
 
-Constitution Security §1 and requirements §10.1 state "deny by default". The rule is implemented at the capability level: no component gets filesystem, network, database, state, or secrets unless its manifest, the host config, and the active profile allow it.
+Constitution Security §1 and requirements §10.1 state "deny by default". The rule is implemented at the capability level: no component gets filesystem, network, database, state, or secrets unless its manifest and the host config allow it, and, when a profile is active, that profile allows it (wording as amended by decision 0).
 
 At the tool level, however, `wasmcp serve` without `--profile` (and without a workspace `default_profile`) exposes **every installed tool** to the client. The dispatcher still requires HITL for tools with `access_level = destructive` or `requires_approval = true`, but `mutating` tools run without approval. This behavior is deliberate for single-user local use, but it is not recorded anywhere, and the v1.0 checklist (§1) plans a policy engine with a "deny-by-default fallback" that would contradict it.
 

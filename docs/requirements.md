@@ -643,7 +643,7 @@ Aligned with the four observability/debugging stages of agent tool use:
    - Enforce active Agent Profile (`enabled_tools`/`disabled_tools`, `max_access_level`).
    - Validate arguments against `inputSchema` (reject zombie parameters).
    - Check HITL approval / dry-run policy and (post-MVP) rate limit / circuit breaker.
-   - Load the pre-compiled `Component` from the in-memory cache; on a cache miss or a changed file identity (size, mtime, inode), verify the `.wasm` and `.cwasm` SHA-256 digests before (re)loading (§7.4). This replaces the v0.3 per-invocation `.wasm` re-hash (ADR 0005, planned v0.4); the trust assumption between loads is the `0700` registry root.
+   - Load the pre-compiled `Component` from the in-memory cache; on a cache miss or a changed file identity (size, mtime, inode), verify the `.wasm`, `.cwasm`, and canonical manifest SHA-256 digests before (re)loading (§7.4). This replaces the v0.3 per-invocation `.wasm` re-hash (ADR 0005, planned v0.4); the trust assumption between loads is the `0700` registry root.
    - Construct scoped WASI Context (workspace preopens, allowlisted egress, host capability bindings + injected config).
    - Create fresh Wasmtime `Store` with fuel, memory, and Epoch-Interruption deadline (wired to `notifications/cancelled`).
    - Execute `call-tool(ctx, tool, input-json)` and enforce `max_output_bytes` truncation guardrail.
@@ -1021,7 +1021,7 @@ The MVP is considered complete when:
 - Unified `AgentTool` (local WASM sub-agents) and `A2ATool` (remote A2A skill proxies)
 - Declarative multi-agent topology manifests with static DAG cycle & capability-overlap validation
 - Isolated Admin API with Bearer auth and short-TTL scoped sessions
-- Component signing (signature binds binary digest and manifest digest) and remote component registry
+- Component signing (Ed25519 over the binary digest, payload `wasmcp-v1`; binding the manifest digest follows in v0.4, ADR 0005) and remote component registry
 
 ## Version 0.4 — Security Hardening (Prerequisite for v1.0)
 Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, tenancy, and the policy engine build on them:

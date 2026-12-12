@@ -48,6 +48,7 @@ RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated 
 - [ ] **OpenTelemetry (OTLP) Export & Deterministic Trace Replay:**
   - OTLP span/metric export for parent LLM trace correlation and deterministic offline trace replay / comparative diffing.
 
+- [ ] **Bounded audit and telemetry output:** maximum size and rotation for the JSONL audit log (rotation keeps the hash chain continuous across files), bounded telemetry buffers with a drop counter, and a maximum outbound request body size for guest `wasmcp:http` calls (requirements §10.3).
 - [ ] **Unified event stream:** one versioned event schema with sinks for stderr, the audit chain, OTLP, a Prometheus `/metrics` endpoint, and a local SSE subscription (strategic roadmap #10/#11).
 
 ## 3. Resilience, Concurrency & Distribution (`crates/wasmcp-dispatcher`, `crates/wasmcp-runtime`)
