@@ -985,8 +985,8 @@ max_access_level = "read_only"
         let listed = resps.iter().find(|r| r["id"] == 1).expect("list")["result"]["tools"]
             .as_array()
             .expect("tools");
-        // 2 agy + 3 opencode + 2 claude = 7 read_only tools
-        assert_eq!(listed.len(), 7);
+        // 2 agy + 5 opencode + 2 claude = 9 read_only tools
+        assert_eq!(listed.len(), 9);
         assert!(
             listed
                 .iter()
@@ -1023,7 +1023,7 @@ max_access_level = "read_only"
             telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
         })
         .expect("shadow dispatcher");
-        assert_eq!(shadow_disp.list_tools().len(), 15);
+        assert_eq!(shadow_disp.list_tools().len(), 19);
         let shadowed = shadow_disp
             .invoke(DispatchRequest {
                 request_id: Some("sh1".to_owned()),

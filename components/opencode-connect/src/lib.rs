@@ -41,7 +41,8 @@ fn validate_session_id(raw: &str) -> Result<String, SdkToolError> {
     Ok(trimmed.to_owned())
 }
 
-const DEFAULT_LOCAL_OPENCODE_URL: &str = "http://127.0.0.1:4096";
+/// Default address of the OpenCode v2.5 background service (`opencode service`).
+const DEFAULT_LOCAL_OPENCODE_URL: &str = "http://127.0.0.1:49374";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ConnectorMode {
@@ -146,7 +147,58 @@ fn percent_encode_query(raw: &str) -> String {
     out
 }
 
-fn opencode_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value, SdkToolError> {
+/// Validates an OpenCode identifier (session, permission request, message) used in URL paths
+/// or as an idempotency key.
+fn validate_id(field: &str, raw: &str) -> Result<String, SdkToolError> {
+    validate_session_id(raw)
+        .map_err(|e| SdkToolError::permanent("INVALID_ID", format!("{field}: {}", e.message)))
+}
+
+/// Parses a `"provider/model"` reference into the v2 `Model.Ref` object.
+fn parse_model_ref(raw: &str) -> Result<Value, SdkToolError> {
+    let trimmed = raw.trim();
+    let invalid = || {
+        SdkToolError::permanent(
+            "INVALID_MODEL",
+            "model must have the form `provider/model` (e.g. `anthropic/claude-sonnet-5-5`)",
+        )
+    };
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return Err(invalid());
+    }
+    let (provider, model) = trimmed.split_once('/').ok_or_else(invalid)?;
+    let (provider, model) = (provider.trim(), model.trim());
+    if provider.is_empty() || model.is_empty() || provider.contains(char::is_whitespace) {
+        return Err(invalid());
+    }
+    Ok(json!({ "providerID": provider, "id": model }))
+}
+
+/// Validates an absolute directory path for `location.directory`.
+fn validate_directory(raw: &str) -> Result<String, SdkToolError> {
+    let trimmed = raw.trim();
+    let bytes = trimmed.as_bytes();
+    let is_windows_abs = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    if trimmed.is_empty() || trimmed.len() > 4096 || !(trimmed.starts_with('/') || is_windows_abs) {
+        return Err(SdkToolError::permanent(
+            "INVALID_DIRECTORY",
+            "directory must be an absolute path of at most 4096 characters",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Sends one request to the OpenCode server. `timeout_ms` bounds the host HTTP call below the
+/// invocation deadline so that slow operations can be classified by the guest.
+fn opencode_request(
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+    timeout_ms: Option<u64>,
+) -> Result<Value, SdkToolError> {
     let mode = parse_mode("opencode_mode", ConnectorMode::Local)?;
     let base = opencode_base_url(mode)?;
     let url = format!("{base}{path}");
@@ -210,9 +262,16 @@ fn opencode_request(method: &str, path: &str, body: Option<&Value>) -> Result<Va
         url,
         headers,
         body: encoded_body,
-        timeout_ms: None,
+        timeout_ms,
     })
-    .map_err(|e| SdkToolError::retryable("OPENCODE_HTTP_ERROR", scrub_secrets(&e, &secret_refs)))?;
+    .map_err(|e| {
+        let safe = scrub_secrets(&e, &secret_refs);
+        if safe.contains("timed out") {
+            SdkToolError::retryable("OPENCODE_TIMEOUT", safe)
+        } else {
+            SdkToolError::retryable("OPENCODE_HTTP_ERROR", safe)
+        }
+    })?;
 
     if resp.status == 429 || resp.status >= 500 {
         let safe_body = scrub_secrets(&resp.body, &secret_refs);
@@ -240,9 +299,26 @@ fn opencode_request(method: &str, path: &str, body: Option<&Value>) -> Result<Va
     })
 }
 
+fn build_query(pairs: &[(&str, Option<String>)]) -> String {
+    let parts: Vec<String> = pairs
+        .iter()
+        .filter_map(|(k, v)| {
+            v.as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| format!("{k}={}", percent_encode_query(s)))
+        })
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", parts.join("&"))
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 struct OpencodeListSessionsInput {
-    /// Optional maximum number of sessions to return.
+    /// Optional maximum number of sessions to return (1-200).
     #[serde(default)]
     limit: Option<u32>,
     /// Optional search query filter.
@@ -260,8 +336,35 @@ struct OpencodeJsonOutput {
     result: Value,
 }
 
+#[derive(Serialize, JsonSchema)]
+struct OpencodeMutationOutput {
+    service: String,
+    endpoint: String,
+    dry_run: bool,
+    applied: bool,
+    result: Value,
+}
+
+fn read_output(endpoint: String, result: Value) -> OpencodeJsonOutput {
+    OpencodeJsonOutput {
+        service: "opencode".to_owned(),
+        endpoint,
+        result,
+    }
+}
+
+fn mutation_output(endpoint: String, dry_run: bool, result: Value) -> OpencodeMutationOutput {
+    OpencodeMutationOutput {
+        service: "opencode".to_owned(),
+        endpoint,
+        dry_run,
+        applied: !dry_run,
+        result,
+    }
+}
+
 #[wasmcp_tool(
-    description = "List sessions from an OpenCode V2 HTTP server (GET /api/session)",
+    description = "List sessions from an OpenCode v2.5 server (GET /api/session)",
     access = "read_only",
     idempotent = true,
     open_world = true
@@ -269,31 +372,14 @@ struct OpencodeJsonOutput {
 fn opencode_list_sessions(
     input: OpencodeListSessionsInput,
 ) -> Result<OpencodeJsonOutput, SdkToolError> {
-    let mut query = Vec::new();
-    if let Some(limit) = input.limit {
-        query.push(format!("limit={}", limit.clamp(1, 200)));
-    }
-    if let Some(search) = input.search
-        && !search.trim().is_empty()
-    {
-        query.push(format!("search={}", percent_encode_query(&search)));
-    }
-    if let Some(dir) = input.directory
-        && !dir.trim().is_empty()
-    {
-        query.push(format!("directory={}", percent_encode_query(&dir)));
-    }
-    let path = if query.is_empty() {
-        "/api/session".to_owned()
-    } else {
-        format!("/api/session?{}", query.join("&"))
-    };
-    let result = opencode_request("GET", &path, None)?;
-    Ok(OpencodeJsonOutput {
-        service: "opencode".to_owned(),
-        endpoint: path,
-        result,
-    })
+    let query = build_query(&[
+        ("limit", input.limit.map(|l| l.clamp(1, 200).to_string())),
+        ("search", input.search),
+        ("directory", input.directory),
+    ]);
+    let path = format!("/api/session{query}");
+    let result = opencode_request("GET", &path, None, None)?;
+    Ok(read_output(path, result))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -311,31 +397,106 @@ struct OpencodeSessionIdInput {
 fn opencode_get_session(input: OpencodeSessionIdInput) -> Result<OpencodeJsonOutput, SdkToolError> {
     let sid = validate_session_id(&input.session_id)?;
     let path = format!("/api/session/{sid}");
-    let result = opencode_request("GET", &path, None)?;
-    Ok(OpencodeJsonOutput {
-        service: "opencode".to_owned(),
-        endpoint: path,
-        result,
-    })
+    let result = opencode_request("GET", &path, None, None)?;
+    Ok(read_output(path, result))
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum MessageOrder {
+    Asc,
+    Desc,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpencodeGetMessagesInput {
+    /// Target OpenCode session identifier.
+    session_id: String,
+    /// Optional maximum number of messages to return (1-200).
+    #[serde(default)]
+    limit: Option<u32>,
+    /// Optional order of the first page: `desc` (newest first) or `asc`.
+    #[serde(default)]
+    order: Option<MessageOrder>,
 }
 
 #[wasmcp_tool(
-    description = "Read message transcript for an OpenCode session (GET /api/session/{id}/message)",
+    description = "Read the message transcript of an OpenCode session (GET /api/session/{id}/message); use order=desc to get the latest reply first",
     access = "read_only",
     idempotent = true,
     open_world = true
 )]
 fn opencode_get_messages(
+    input: OpencodeGetMessagesInput,
+) -> Result<OpencodeJsonOutput, SdkToolError> {
+    let sid = validate_session_id(&input.session_id)?;
+    let query = build_query(&[
+        ("limit", input.limit.map(|l| l.clamp(1, 200).to_string())),
+        (
+            "order",
+            input.order.map(|o| match o {
+                MessageOrder::Asc => "asc".to_owned(),
+                MessageOrder::Desc => "desc".to_owned(),
+            }),
+        ),
+    ]);
+    let path = format!("/api/session/{sid}/message{query}");
+    let result = opencode_request("GET", &path, None, None)?;
+    Ok(read_output(path, result))
+}
+
+/// Default and maximum time `opencode_wait_session` blocks, kept below the tool's
+/// 120 s invocation timeout so the guest can report a structured, retryable result.
+const DEFAULT_WAIT_MS: u64 = 100_000;
+const MAX_WAIT_MS: u64 = 110_000;
+
+#[derive(Deserialize, JsonSchema)]
+struct OpencodeWaitInput {
+    /// Target OpenCode session identifier.
+    session_id: String,
+    /// Optional maximum wait in milliseconds (1000-110000, default 100000).
+    #[serde(default)]
+    timeout_ms: Option<u64>,
+}
+
+#[wasmcp_tool(
+    description = "Wait until an OpenCode session is idle (POST /api/experimental/session/{id}/wait); returns OPENCODE_STILL_RUNNING (retryable) if the run takes longer",
+    access = "read_only",
+    idempotent = true,
+    open_world = true
+)]
+fn opencode_wait_session(input: OpencodeWaitInput) -> Result<OpencodeJsonOutput, SdkToolError> {
+    let sid = validate_session_id(&input.session_id)?;
+    let wait_ms = input
+        .timeout_ms
+        .unwrap_or(DEFAULT_WAIT_MS)
+        .clamp(1_000, MAX_WAIT_MS);
+    let path = format!("/api/experimental/session/{sid}/wait");
+    match opencode_request("POST", &path, None, Some(wait_ms)) {
+        Ok(_) => Ok(read_output(path, json!({ "idle": true }))),
+        Err(e) if e.code == "OPENCODE_TIMEOUT" => Err(SdkToolError::retryable(
+            "OPENCODE_STILL_RUNNING",
+            format!(
+                "session `{sid}` is still running after {wait_ms} ms; call opencode_wait_session again"
+            ),
+        )),
+        Err(e) => Err(e),
+    }
+}
+
+#[wasmcp_tool(
+    description = "List pending permission requests of an OpenCode session (GET /api/session/{id}/permission)",
+    access = "read_only",
+    idempotent = true,
+    open_world = true
+)]
+fn opencode_list_permissions(
     input: OpencodeSessionIdInput,
 ) -> Result<OpencodeJsonOutput, SdkToolError> {
     let sid = validate_session_id(&input.session_id)?;
-    let path = format!("/api/session/{sid}/message");
-    let result = opencode_request("GET", &path, None)?;
-    Ok(OpencodeJsonOutput {
-        service: "opencode".to_owned(),
-        endpoint: path,
-        result,
-    })
+    let path = format!("/api/session/{sid}/permission");
+    let result = opencode_request("GET", &path, None, None)?;
+    Ok(read_output(path, result))
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -343,18 +504,21 @@ struct OpencodeCreateSessionInput {
     /// Optional human-readable session title.
     #[serde(default)]
     title: Option<String>,
-    /// Optional working directory for the new OpenCode session.
+    /// Optional absolute working directory (sent as `location.directory`; defaults to the server's directory).
     #[serde(default)]
     directory: Option<String>,
-}
-
-#[derive(Serialize, JsonSchema)]
-struct OpencodeMutationOutput {
-    service: String,
-    endpoint: String,
-    dry_run: bool,
-    applied: bool,
-    result: Value,
+    /// Optional model as `provider/model`, e.g. `anthropic/claude-sonnet-5-5`.
+    #[serde(default)]
+    model: Option<String>,
+    /// Optional OpenCode agent name (e.g. `build`, `plan`).
+    #[serde(default)]
+    agent: Option<String>,
+    /// Optional parent session ID; creates a child session that reports back to its parent.
+    #[serde(default)]
+    parent_id: Option<String>,
+    /// Optional idempotency key (`ses...`); retrying with the same ID returns the existing session.
+    #[serde(default)]
+    id: Option<String>,
 }
 
 #[wasmcp_tool(
@@ -369,33 +533,51 @@ fn opencode_create_session(
     input: OpencodeCreateSessionInput,
 ) -> Result<OpencodeMutationOutput, SdkToolError> {
     let mut body = serde_json::Map::new();
-    if let Some(title) = input.title {
+    if let Some(id) = input.id {
+        body.insert("id".to_owned(), json!(validate_id("id", &id)?));
+    }
+    if let Some(title) = input.title.filter(|t| !t.trim().is_empty()) {
         body.insert("title".to_owned(), json!(title));
     }
     if let Some(dir) = input.directory {
-        body.insert("directory".to_owned(), json!(dir));
+        body.insert(
+            "location".to_owned(),
+            json!({ "directory": validate_directory(&dir)? }),
+        );
+    }
+    if let Some(model) = input.model {
+        body.insert("model".to_owned(), parse_model_ref(&model)?);
+    }
+    if let Some(agent) = input.agent {
+        body.insert("agent".to_owned(), json!(validate_id("agent", &agent)?));
+    }
+    if let Some(parent) = input.parent_id {
+        body.insert(
+            "parentID".to_owned(),
+            json!(validate_id("parent_id", &parent)?),
+        );
     }
     let payload = Value::Object(body);
-    let path = "/api/session";
+    let path = "/api/session".to_owned();
 
     if ctx.dry_run {
-        return Ok(OpencodeMutationOutput {
-            service: "opencode".to_owned(),
-            endpoint: path.to_owned(),
-            dry_run: true,
-            applied: false,
-            result: json!({ "preview_request": payload }),
-        });
+        return Ok(mutation_output(
+            path,
+            true,
+            json!({ "preview_request": payload }),
+        ));
     }
+    let result = opencode_request("POST", &path, Some(&payload), None)?;
+    Ok(mutation_output(path, false, result))
+}
 
-    let result = opencode_request("POST", path, Some(&payload))?;
-    Ok(OpencodeMutationOutput {
-        service: "opencode".to_owned(),
-        endpoint: path.to_owned(),
-        dry_run: false,
-        applied: true,
-        result,
-    })
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum PromptDelivery {
+    /// Deliver before the agent's next model call, even mid-work (server default).
+    Steer,
+    /// Wait until the agent finishes its current work.
+    Queue,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -404,13 +586,19 @@ struct OpencodeSendPromptInput {
     session_id: String,
     /// Prompt text to dispatch to the OpenCode agent.
     text: String,
-    /// Optional model override identifier.
+    /// Optional model as `provider/model`; switches the session model before sending.
     #[serde(default)]
     model: Option<String>,
+    /// Optional delivery mode: `steer` (default) or `queue`.
+    #[serde(default)]
+    delivery: Option<PromptDelivery>,
+    /// Optional idempotency key; resending the same ID does not add a second message.
+    #[serde(default)]
+    id: Option<String>,
 }
 
 #[wasmcp_tool(
-    description = "Send a prompt to an OpenCode session (POST /api/session/{id}/prompt, supports dry-run)",
+    description = "Send a prompt to an OpenCode session (POST /api/session/{id}/prompt, supports dry-run); returns the enqueued item, use opencode_wait_session and opencode_get_messages for the reply",
     access = "mutating",
     idempotent = false,
     open_world = true,
@@ -427,32 +615,86 @@ fn opencode_send_prompt(
             "prompt `text` must not be empty",
         ));
     }
+    let model_ref = input.model.as_deref().map(parse_model_ref).transpose()?;
     let mut body = serde_json::Map::new();
     body.insert("text".to_owned(), json!(input.text));
-    if let Some(model) = input.model {
-        body.insert("model".to_owned(), json!(model));
+    if let Some(delivery) = input.delivery {
+        let value = match delivery {
+            PromptDelivery::Steer => "steer",
+            PromptDelivery::Queue => "queue",
+        };
+        body.insert("delivery".to_owned(), json!(value));
+    }
+    if let Some(id) = input.id {
+        body.insert("id".to_owned(), json!(validate_id("id", &id)?));
     }
     let payload = Value::Object(body);
     let path = format!("/api/session/{sid}/prompt");
+    let model_path = format!("/api/session/{sid}/model");
+    let model_payload = model_ref.map(|m| json!({ "model": m }));
 
     if ctx.dry_run {
-        return Ok(OpencodeMutationOutput {
-            service: "opencode".to_owned(),
-            endpoint: path,
-            dry_run: true,
-            applied: false,
-            result: json!({ "preview_request": payload }),
-        });
+        let mut preview = vec![json!({ "method": "POST", "endpoint": path, "body": payload })];
+        if let Some(mp) = &model_payload {
+            preview.insert(
+                0,
+                json!({ "method": "POST", "endpoint": model_path, "body": mp }),
+            );
+        }
+        return Ok(mutation_output(
+            path,
+            true,
+            json!({ "preview_requests": preview }),
+        ));
     }
 
-    let result = opencode_request("POST", &path, Some(&payload))?;
-    Ok(OpencodeMutationOutput {
-        service: "opencode".to_owned(),
-        endpoint: path,
-        dry_run: false,
-        applied: true,
-        result,
-    })
+    if let Some(mp) = &model_payload {
+        opencode_request("POST", &model_path, Some(mp), None)?;
+    }
+    let result = opencode_request("POST", &path, Some(&payload), None)?;
+    Ok(mutation_output(path, false, result))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpencodeSetModelInput {
+    /// Target OpenCode session ID.
+    session_id: String,
+    /// Model as `provider/model`, e.g. `anthropic/claude-sonnet-5-5`.
+    model: String,
+}
+
+#[wasmcp_tool(
+    description = "Switch the model of an OpenCode session (POST /api/session/{id}/model, supports dry-run)",
+    access = "mutating",
+    idempotent = true,
+    open_world = true,
+    supports_dry_run = true
+)]
+fn opencode_set_model(
+    ctx: &SdkInvocationContext,
+    input: OpencodeSetModelInput,
+) -> Result<OpencodeMutationOutput, SdkToolError> {
+    let sid = validate_session_id(&input.session_id)?;
+    let payload = json!({ "model": parse_model_ref(&input.model)? });
+    let path = format!("/api/session/{sid}/model");
+    if ctx.dry_run {
+        return Ok(mutation_output(
+            path,
+            true,
+            json!({ "preview_request": payload }),
+        ));
+    }
+    let result = opencode_request("POST", &path, Some(&payload), None)?;
+    Ok(mutation_output(path, false, result))
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpencodeInterruptInput {
+    /// Target OpenCode session identifier.
+    session_id: String,
+    /// Optional: resume pending steering input after interrupting.
+    #[serde(default)]
+    resume: Option<bool>,
 }
 
 #[wasmcp_tool(
@@ -462,18 +704,74 @@ fn opencode_send_prompt(
     open_world = true
 )]
 fn opencode_interrupt_session(
-    input: OpencodeSessionIdInput,
+    input: OpencodeInterruptInput,
 ) -> Result<OpencodeMutationOutput, SdkToolError> {
     let sid = validate_session_id(&input.session_id)?;
-    let path = format!("/api/session/{sid}/interrupt");
-    let result = opencode_request("POST", &path, Some(&json!({})))?;
-    Ok(OpencodeMutationOutput {
-        service: "opencode".to_owned(),
-        endpoint: path,
-        dry_run: false,
-        applied: true,
-        result,
-    })
+    let query = build_query(&[("resume", input.resume.map(|r| r.to_string()))]);
+    let path = format!("/api/session/{sid}/interrupt{query}");
+    let result = opencode_request("POST", &path, None, None)?;
+    Ok(mutation_output(path, false, result))
+}
+
+#[derive(Deserialize, JsonSchema, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum PermissionDecision {
+    /// Allow this single request.
+    Once,
+    /// Allow this request and remember the rule.
+    Always,
+    /// Reject the request.
+    Reject,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct OpencodeReplyPermissionInput {
+    /// Target OpenCode session ID.
+    session_id: String,
+    /// Permission request ID from opencode_list_permissions.
+    request_id: String,
+    /// Decision: `once`, `always`, or `reject`.
+    decision: PermissionDecision,
+    /// Optional message to the agent explaining the decision.
+    #[serde(default)]
+    message: Option<String>,
+}
+
+#[wasmcp_tool(
+    description = "Answer an OpenCode permission request (POST /api/session/{id}/permission/{requestID}/reply); requires out-of-band human approval",
+    access = "mutating",
+    idempotent = false,
+    open_world = true,
+    supports_dry_run = true,
+    requires_approval = true
+)]
+fn opencode_reply_permission(
+    ctx: &SdkInvocationContext,
+    input: OpencodeReplyPermissionInput,
+) -> Result<OpencodeMutationOutput, SdkToolError> {
+    let sid = validate_session_id(&input.session_id)?;
+    let rid = validate_id("request_id", &input.request_id)?;
+    let decision = match input.decision {
+        PermissionDecision::Once => "once",
+        PermissionDecision::Always => "always",
+        PermissionDecision::Reject => "reject",
+    };
+    let mut body = serde_json::Map::new();
+    body.insert("decision".to_owned(), json!(decision));
+    if let Some(message) = input.message.filter(|m| !m.trim().is_empty()) {
+        body.insert("message".to_owned(), json!(message));
+    }
+    let payload = Value::Object(body);
+    let path = format!("/api/session/{sid}/permission/{rid}/reply");
+    if ctx.dry_run {
+        return Ok(mutation_output(
+            path,
+            true,
+            json!({ "preview_request": payload }),
+        ));
+    }
+    let result = opencode_request("POST", &path, Some(&payload), None)?;
+    Ok(mutation_output(path, false, result))
 }
 
 #[wasmcp_tool(
@@ -489,14 +787,8 @@ fn opencode_delete_session(
 ) -> Result<OpencodeMutationOutput, SdkToolError> {
     let sid = validate_session_id(&input.session_id)?;
     let path = format!("/api/session/{sid}");
-    let result = opencode_request("DELETE", &path, None)?;
-    Ok(OpencodeMutationOutput {
-        service: "opencode".to_owned(),
-        endpoint: path,
-        dry_run: false,
-        applied: true,
-        result,
-    })
+    let result = opencode_request("DELETE", &path, None, None)?;
+    Ok(mutation_output(path, false, result))
 }
 
 fn registry() -> ToolRegistry {
@@ -504,9 +796,13 @@ fn registry() -> ToolRegistry {
         .register(opencode_list_sessions_registration())
         .register(opencode_get_session_registration())
         .register(opencode_get_messages_registration())
+        .register(opencode_wait_session_registration())
+        .register(opencode_list_permissions_registration())
         .register(opencode_create_session_registration())
         .register(opencode_send_prompt_registration())
+        .register(opencode_set_model_registration())
         .register(opencode_interrupt_session_registration())
+        .register(opencode_reply_permission_registration())
         .register(opencode_delete_session_registration())
 }
 
@@ -547,31 +843,8 @@ impl Guest for OpenCodeConnectComponent {
             agent_profile: ctx.agent_profile,
             dry_run: ctx.dry_run,
         };
-        let reg = match tool.as_str() {
-            "opencode_list_sessions" => {
-                ToolRegistry::new().register(opencode_list_sessions_registration())
-            }
-            "opencode_get_session" => {
-                ToolRegistry::new().register(opencode_get_session_registration())
-            }
-            "opencode_get_messages" => {
-                ToolRegistry::new().register(opencode_get_messages_registration())
-            }
-            "opencode_create_session" => {
-                ToolRegistry::new().register(opencode_create_session_registration())
-            }
-            "opencode_send_prompt" => {
-                ToolRegistry::new().register(opencode_send_prompt_registration())
-            }
-            "opencode_interrupt_session" => {
-                ToolRegistry::new().register(opencode_interrupt_session_registration())
-            }
-            "opencode_delete_session" => {
-                ToolRegistry::new().register(opencode_delete_session_registration())
-            }
-            _ => ToolRegistry::new(),
-        };
-        reg.call(&sdk_ctx, &tool, &input_json)
+        registry()
+            .call(&sdk_ctx, &tool, &input_json)
             .map_err(|e| ToolError {
                 code: e.code,
                 message: e.message,

@@ -1,5 +1,5 @@
 id = "opencode-connect"
-version = "0.2.0"
+version = "0.3.0"
 component = "wasmcp_opencode_connect.wasm"
 
 [permissions.filesystem]
@@ -24,3 +24,7 @@ max_output_bytes = 65536
 [config]
 required_keys = []
 optional_keys = ["opencode_mode", "opencode_url", "opencode_api_key", "opencode_username", "opencode_password"]
+
+# Waiting for a session run blocks on the OpenCode server; allow up to 120 s for this tool only.
+[tool_overrides.opencode_wait_session]
+timeout_ms = 120000
