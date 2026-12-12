@@ -1,6 +1,9 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  // Role in this repo: reviews, issues and pull requests. No code edits, no merges (AGENTS.md: humans merge).
+  // Role in this repo: fast coder and Git/PR worker (light-to-medium code, tests, lint/CI fixes,
+  // issues, branches, commits, pushes, pull requests). No merges, no pushes to main, no
+  // architecture or governance changes (AGENTS.md: humans merge and decide ADRs, baselines, config).
+  // Rule order matters: the last matching rule wins.
   "permissions": [
     // Baseline: unknown shell commands are refused (no prompt, so unattended sessions never hang)
     { "action": "shell", "resource": "*", "effect": "deny" },
@@ -14,6 +17,7 @@
     { "action": "shell", "resource": "git fetch *", "effect": "allow" },
     { "action": "shell", "resource": "git rev-parse *", "effect": "allow" },
     { "action": "shell", "resource": "git ls-files *", "effect": "allow" },
+    { "action": "shell", "resource": "git blame *", "effect": "allow" },
     { "action": "shell", "resource": "gh pr view *", "effect": "allow" },
     { "action": "shell", "resource": "gh pr diff *", "effect": "allow" },
     { "action": "shell", "resource": "gh pr checks *", "effect": "allow" },
@@ -29,8 +33,9 @@
     { "action": "shell", "resource": "wc *", "effect": "allow" },
     { "action": "shell", "resource": "rg *", "effect": "allow" },
     { "action": "shell", "resource": "grep *", "effect": "allow" },
+    { "action": "shell", "resource": "find *", "effect": "allow" },
 
-    // Quality gates (read-only on sources)
+    // Build and quality gates
     { "action": "shell", "resource": "cargo fmt *", "effect": "allow" },
     { "action": "shell", "resource": "cargo clippy *", "effect": "allow" },
     { "action": "shell", "resource": "cargo test *", "effect": "allow" },
@@ -42,8 +47,26 @@
     { "action": "shell", "resource": "sdd lint *", "effect": "allow" },
     { "action": "shell", "resource": "sdd gate *", "effect": "allow" },
     { "action": "shell", "resource": "sdd next *", "effect": "allow" },
+    { "action": "shell", "resource": "sdd trace *", "effect": "allow" },
 
-    // Issue / PR management (its role)
+    // Local Git work on feature branches
+    { "action": "shell", "resource": "git switch *", "effect": "allow" },
+    { "action": "shell", "resource": "git checkout -b *", "effect": "allow" },
+    { "action": "shell", "resource": "git add *", "effect": "allow" },
+    { "action": "shell", "resource": "git commit *", "effect": "allow" },
+    { "action": "shell", "resource": "git restore *", "effect": "allow" },
+    { "action": "shell", "resource": "git mv *", "effect": "allow" },
+    { "action": "shell", "resource": "git rm *", "effect": "allow" },
+    { "action": "shell", "resource": "git stash *", "effect": "allow" },
+    { "action": "shell", "resource": "git pull --ff-only *", "effect": "allow" },
+    { "action": "shell", "resource": "git rebase origin/main", "effect": "allow" },
+    { "action": "shell", "resource": "mkdir *", "effect": "allow" },
+
+    // Push feature branches
+    { "action": "shell", "resource": "git push -u origin *", "effect": "allow" },
+    { "action": "shell", "resource": "git push origin *", "effect": "allow" },
+
+    // Issue / PR management
     { "action": "shell", "resource": "gh issue create *", "effect": "allow" },
     { "action": "shell", "resource": "gh issue comment *", "effect": "allow" },
     { "action": "shell", "resource": "gh issue edit *", "effect": "allow" },
@@ -51,19 +74,43 @@
     { "action": "shell", "resource": "gh pr comment *", "effect": "allow" },
     { "action": "shell", "resource": "gh pr review *", "effect": "allow" },
     { "action": "shell", "resource": "gh pr edit *", "effect": "allow" },
-    { "action": "shell", "resource": "git switch *", "effect": "allow" },
-    { "action": "shell", "resource": "git push -u origin *", "effect": "allow" },
-    { "action": "shell", "resource": "git push origin *", "effect": "allow" },
 
-    // Exceptions (last match wins)
+    // Exceptions to the allowlist above (last match wins)
     { "action": "shell", "resource": "gh pr review *--approve*", "effect": "deny" },
-    { "action": "shell", "resource": "git push * main", "effect": "deny" },
+    { "action": "shell", "resource": "gh pr review * -a", "effect": "deny" },
+    { "action": "shell", "resource": "gh pr review * -a *", "effect": "deny" },
+    { "action": "shell", "resource": "git push *main", "effect": "deny" },
+    { "action": "shell", "resource": "git push *main:*", "effect": "deny" },
     { "action": "shell", "resource": "git push *:main", "effect": "deny" },
+    { "action": "shell", "resource": "git push *HEAD:main*", "effect": "deny" },
     { "action": "shell", "resource": "git push * -f*", "effect": "deny" },
     { "action": "shell", "resource": "git push *--force*", "effect": "deny" },
+    { "action": "shell", "resource": "git push *--mirror*", "effect": "deny" },
+    { "action": "shell", "resource": "git push *--all*", "effect": "deny" },
+    { "action": "shell", "resource": "git push *--tags*", "effect": "deny" },
+    { "action": "shell", "resource": "git push *--delete*", "effect": "deny" },
+    { "action": "shell", "resource": "git push *--no-verify*", "effect": "deny" },
+    { "action": "shell", "resource": "git commit *--no-verify*", "effect": "deny" },
+    { "action": "shell", "resource": "git commit *--amend*", "effect": "deny" },
+    // Writing files goes through the edit tool, not shell redirection (keeps the edit rules effective)
+    { "action": "shell", "resource": "* > *", "effect": "deny" },
+    { "action": "shell", "resource": "* >> *", "effect": "deny" },
+    { "action": "shell", "resource": "* | tee *", "effect": "deny" },
 
-    // Files: reviewer does not edit; never outside the repo
-    { "action": "edit", "resource": "*", "effect": "deny" },
+    // Files: edits inside the repo are allowed ...
+    { "action": "edit", "resource": "*", "effect": "allow" },
+    // ... except governance and security-relevant files, which humans or the architect change
+    { "action": "edit", "resource": "*constitution.md", "effect": "deny" },
+    { "action": "edit", "resource": "*docs/adr/*", "effect": "deny" },
+    { "action": "edit", "resource": "*sdd.config.yaml", "effect": "deny" },
+    { "action": "edit", "resource": "*.sdd/*", "effect": "deny" },
+    { "action": "edit", "resource": "*opencode.json", "effect": "deny" },
+    { "action": "edit", "resource": "*.github/workflows/*", "effect": "deny" },
+    { "action": "edit", "resource": "*.env*", "effect": "deny" },
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+    { "action": "read", "resource": "*.env.*", "effect": "deny" },
+
+    // Never outside the repo
     { "action": "external_directory", "resource": "*", "effect": "deny" }
   ],
   // Hard limits that saved "always" approvals cannot override
@@ -72,8 +119,13 @@
     { "action": "tool.use", "resource": "shell:gh repo *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:gh release *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:gh secret *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:gh api *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git push *--force*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git push *main", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:sdd baseline *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:sdd adopt *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:cargo add *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:cargo publish *", "effect": "deny" },
     { "action": "tool.use", "resource": "shell:sudo *", "effect": "deny" }
   ]
 }
