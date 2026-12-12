@@ -1002,8 +1002,8 @@ fn test_ollama_connect_bearer_redaction_and_multi_connector_coexistence() {
             .expect("unified dispatcher"),
         );
 
-        // 5 agy + 7 opencode + 3 claude + 7 ollama = 22 distinct tools
-        assert_eq!(disp.list_tools().len(), 22);
+        // 5 agy + 11 opencode + 3 claude + 7 ollama = 26 distinct tools
+        assert_eq!(disp.list_tools().len(), 26);
 
         let srv = Arc::new(McpServer::new(Arc::clone(&disp)));
         let resps = mcp_exchange(
@@ -1018,7 +1018,7 @@ fn test_ollama_connect_bearer_redaction_and_multi_connector_coexistence() {
         let listed = resps.iter().find(|r| r["id"] == 1).expect("list")["result"]["tools"]
             .as_array()
             .expect("tools");
-        assert_eq!(listed.len(), 22);
+        assert_eq!(listed.len(), 26);
 
         let call_resp = resps.iter().find(|r| r["id"] == 2).expect("call");
         assert_ne!(call_resp["result"]["isError"], true);
