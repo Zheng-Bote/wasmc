@@ -155,6 +155,9 @@ fn canned_response(method: &str, path: &str) -> Response {
         ("POST", ["api", "session"]) => {
             json_ok(json!({ "data": { "id": "ses_202", "title": "Fix clippy" } }))
         }
+        ("GET", ["api", "session", "ses_huge"]) => {
+            (StatusCode::BAD_REQUEST, "x".repeat(10_000)).into_response()
+        }
         ("GET", ["api", "session", id]) => {
             json_ok(json!({ "data": { "id": id, "status": "idle" } }))
         }
@@ -188,8 +191,17 @@ async fn handle(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(BASIC_AUTH) {
-        return (StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+    let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
+    if auth != Some(BASIC_AUTH) {
+        // A reflecting server: echo the received credential so the redaction test has teeth.
+        return (
+            StatusCode::UNAUTHORIZED,
+            format!(
+                "unauthorized, received authorization: {}",
+                auth.unwrap_or("none")
+            ),
+        )
+            .into_response();
     }
     let method_s = method.as_str().to_owned();
     let path = uri.path().to_owned();
@@ -256,6 +268,15 @@ async fn build_dispatcher(
     approvals: Arc<ApprovalStore>,
     sink: Arc<BufferSink>,
 ) -> (Dispatcher, TempDir) {
+    build_dispatcher_with(Some(url), password, approvals, sink).await
+}
+
+async fn build_dispatcher_with(
+    url: Option<String>,
+    password: &str,
+    approvals: Arc<ApprovalStore>,
+    sink: Arc<BufferSink>,
+) -> (Dispatcher, TempDir) {
     let reg_dir = TempDir::new().expect("reg dir");
     let registry = Registry::open(reg_dir.path()).expect("open registry");
     let engine =
@@ -270,8 +291,12 @@ async fn build_dispatcher(
         .expect("install opencode-connect");
 
     let mut cfg = HashMap::new();
-    cfg.insert("opencode_url".to_owned(), url);
-    cfg.insert("opencode_password".to_owned(), password.to_owned());
+    if let Some(url) = url {
+        cfg.insert("opencode_url".to_owned(), url);
+    }
+    if !password.is_empty() {
+        cfg.insert("opencode_password".to_owned(), password.to_owned());
+    }
     let mut components = BTreeMap::new();
     components.insert("opencode-connect".to_owned(), cfg);
 
@@ -368,11 +393,25 @@ fn test_create_session_v2_contract() {
             .await
             .expect_err("relative directory rejected");
         assert_eq!(bad_dir.to_structured_json()["code"], "INVALID_DIRECTORY");
+        let bad_agent = disp
+            .invoke(req("opencode_create_session", json!({ "agent": "  " })))
+            .await
+            .expect_err("empty agent rejected");
+        assert_eq!(bad_agent.to_structured_json()["code"], "INVALID_AGENT");
         assert_eq!(
             state.log.lock().expect("log").len(),
             1,
             "invalid inputs must not reach the server"
         );
+        // Custom agent names are free-form strings in the v2.5.1 spec (`Agent.ID`).
+        disp.invoke(req(
+            "opencode_create_session",
+            json!({ "agent": "My Reviewer" }),
+        ))
+        .await
+        .expect("custom agent name with a space is accepted");
+        let log = state.log.lock().expect("log").clone();
+        assert_eq!(log[1].body.as_ref().expect("body")["agent"], "My Reviewer");
     });
 }
 
@@ -598,12 +637,21 @@ fn test_messages_interrupt_and_default_url() {
         assert_eq!(log[1].query.as_deref(), Some("resume=true"));
         assert!(log[1].body.is_none());
 
-        let src = std::fs::read_to_string(
-            workspace_root().join("components/opencode-connect/src/lib.rs"),
-        )
-        .expect("read connector source");
+        // Default URL, behaviorally: without `opencode_url` the connector targets the
+        // `opencode service` default. The outcome (connection refused in CI, 401 from a local
+        // service) does not matter; the guest's request log names the target origin.
+        let sink = Arc::new(BufferSink::new());
+        let (default_disp, _reg_default) =
+            build_dispatcher_with(None, "", Arc::new(ApprovalStore::new()), Arc::clone(&sink))
+                .await;
+        let _ = default_disp
+            .invoke(req("opencode_list_sessions", json!({ "limit": 1 })))
+            .await;
         assert!(
-            src.contains("const DEFAULT_LOCAL_OPENCODE_URL: &str = \"http://127.0.0.1:49374\";")
+            sink.events().iter().any(|ev| serde_json::to_string(ev)
+                .expect("json")
+                .contains("GET http://127.0.0.1:49374/api/session")),
+            "default request must target http://127.0.0.1:49374"
         );
 
         let manifest = ComponentManifest::parse_toml(
@@ -669,12 +717,36 @@ fn test_contract_and_secret_redaction() {
             .expect_err("unauthorized");
         let err_text = serde_json::to_string(&err.to_structured_json()).expect("json");
         assert!(!err_text.contains("wrong-pass-should-not-leak"));
+        // The mock reflects the Authorization header; the guest must scrub the Base64 form.
+        let wrong_b64 = "b3BlbmNvZGU6d3JvbmctcGFzcy1zaG91bGQtbm90LWxlYWs=";
+        assert!(
+            err_text.contains("[REDACTED]"),
+            "reflected credential must be redacted: {err_text}"
+        );
+        assert!(!err_text.contains(wrong_b64));
+
+        // Large upstream error bodies are truncated before they reach the tool error.
+        let big = disp
+            .invoke(req(
+                "opencode_get_session",
+                json!({ "session_id": "ses_huge" }),
+            ))
+            .await
+            .expect_err("400");
+        let big_text = serde_json::to_string(&big.to_structured_json()).expect("json");
+        assert!(big_text.contains("truncated, 10000 bytes total"));
+        assert!(
+            big_text.len() < 4_000,
+            "error must be truncated, got {} bytes",
+            big_text.len()
+        );
 
         for ev in sink.events() {
             let line = serde_json::to_string(&ev).expect("json");
             assert!(!line.contains(PASSWORD));
             assert!(!line.contains("wrong-pass-should-not-leak"));
             assert!(!line.contains(BASIC_AUTH.trim_start_matches("Basic ")));
+            assert!(!line.contains(wrong_b64));
         }
     });
 }

@@ -85,6 +85,42 @@ fn is_loopback_url(url: &str) -> bool {
     )
 }
 
+/// `scheme://host:port` of the configured base URL, without userinfo, path or query (for logs).
+fn url_origin(base: &str) -> String {
+    let (scheme, rest) = base.split_once("://").unwrap_or(("", base));
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    if scheme.is_empty() {
+        host_port.to_owned()
+    } else {
+        format!("{scheme}://{host_port}")
+    }
+}
+
+/// Maximum length of an upstream error body embedded into a tool error.
+const MAX_UPSTREAM_ERROR_BODY: usize = 2048;
+
+/// Truncates an upstream error body at a UTF-8 boundary so large payloads do not flood the
+/// model context and telemetry.
+fn truncate_upstream_body(body: &str) -> String {
+    if body.len() <= MAX_UPSTREAM_ERROR_BODY {
+        return body.to_owned();
+    }
+    let mut end = MAX_UPSTREAM_ERROR_BODY;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… [truncated, {} bytes total]", &body[..end], body.len())
+}
+
+/// Whether a host transport error reports a deadline. The host (`wasmcp:http`) reports its own
+/// deadline as "HTTP request timed out …"; transport-level timeouts may say "timeout".
+/// `test_wait_session_and_set_model` pins this coupling end to end.
+fn is_timeout_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("timed out") || lower.contains("timeout")
+}
+
 fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
     let mut out = text.to_owned();
     for secret in secrets {
@@ -154,6 +190,20 @@ fn validate_id(field: &str, raw: &str) -> Result<String, SdkToolError> {
         .map_err(|e| SdkToolError::permanent("INVALID_ID", format!("{field}: {}", e.message)))
 }
 
+/// Validates an OpenCode agent name (sent in the JSON body, not in a URL): non-empty, at most
+/// 128 characters, no control characters.
+fn validate_agent(raw: &str) -> Result<String, SdkToolError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 128 || trimmed.chars().any(char::is_control)
+    {
+        return Err(SdkToolError::permanent(
+            "INVALID_AGENT",
+            "agent must be a non-empty name of at most 128 characters without control characters",
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
 /// Parses a `"provider/model"` reference into the v2 `Model.Ref` object.
 fn parse_model_ref(raw: &str) -> Result<Value, SdkToolError> {
     let trimmed = raw.trim();
@@ -218,7 +268,10 @@ fn opencode_request(
         ));
     }
 
-    logging::log(LogLevel::Info, &format!("opencode-connect {method} {path}"));
+    logging::log(
+        LogLevel::Info,
+        &format!("opencode-connect {method} {}{path}", url_origin(&base)),
+    );
 
     let mut headers = vec![HttpHeader {
         name: "accept".to_owned(),
@@ -266,7 +319,7 @@ fn opencode_request(
     })
     .map_err(|e| {
         let safe = scrub_secrets(&e, &secret_refs);
-        if safe.contains("timed out") {
+        if is_timeout_error(&safe) {
             SdkToolError::retryable("OPENCODE_TIMEOUT", safe)
         } else {
             SdkToolError::retryable("OPENCODE_HTTP_ERROR", safe)
@@ -274,14 +327,14 @@ fn opencode_request(
     })?;
 
     if resp.status == 429 || resp.status >= 500 {
-        let safe_body = scrub_secrets(&resp.body, &secret_refs);
+        let safe_body = truncate_upstream_body(&scrub_secrets(&resp.body, &secret_refs));
         return Err(SdkToolError::retryable(
             "OPENCODE_UPSTREAM_TRANSIENT",
             format!("OpenCode server returned HTTP {}: {safe_body}", resp.status),
         ));
     }
     if resp.status >= 400 {
-        let safe_body = scrub_secrets(&resp.body, &secret_refs);
+        let safe_body = truncate_upstream_body(&scrub_secrets(&resp.body, &secret_refs));
         return Err(SdkToolError::permanent(
             "OPENCODE_UPSTREAM_ERROR",
             format!("OpenCode server returned HTTP {}: {safe_body}", resp.status),
@@ -549,7 +602,7 @@ fn opencode_create_session(
         body.insert("model".to_owned(), parse_model_ref(&model)?);
     }
     if let Some(agent) = input.agent {
-        body.insert("agent".to_owned(), json!(validate_id("agent", &agent)?));
+        body.insert("agent".to_owned(), json!(validate_agent(&agent)?));
     }
     if let Some(parent) = input.parent_id {
         body.insert(
@@ -718,7 +771,7 @@ fn opencode_interrupt_session(
 enum PermissionDecision {
     /// Allow this single request.
     Once,
-    /// Allow this request and remember the rule.
+    /// Allow this request and persist an allow rule in OpenCode (durable).
     Always,
     /// Reject the request.
     Reject,
@@ -730,7 +783,7 @@ struct OpencodeReplyPermissionInput {
     session_id: String,
     /// Permission request ID from opencode_list_permissions.
     request_id: String,
-    /// Decision: `once`, `always`, or `reject`.
+    /// Decision: `once` (this request only), `always` (persists an allow rule in OpenCode), or `reject`.
     decision: PermissionDecision,
     /// Optional message to the agent explaining the decision.
     #[serde(default)]
@@ -738,7 +791,7 @@ struct OpencodeReplyPermissionInput {
 }
 
 #[wasmcp_tool(
-    description = "Answer an OpenCode permission request (POST /api/session/{id}/permission/{requestID}/reply); requires out-of-band human approval",
+    description = "Answer an OpenCode permission request (POST /api/session/{id}/permission/{requestID}/reply); requires out-of-band human approval. `always` stores a durable allow rule in OpenCode for this project; prefer `once`",
     access = "mutating",
     idempotent = false,
     open_world = true,

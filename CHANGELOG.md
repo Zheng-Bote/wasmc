@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **OpenCode Connector Defaults & Manifest (`components/opencode-connect`):**
   - Updated default local URL from `http://127.0.0.1:4096` to `http://127.0.0.1:49374` (`opencode service`), bumped manifest version to `0.3.0`, and added `[tool_overrides.opencode_wait_session] timeout_ms = 120000`.
+  - Upstream error bodies are truncated to 2 KiB; agent names accept any non-empty string up to 128 characters (`INVALID_AGENT`); request logs name the target origin (`scheme://host:port`, without userinfo); `opencode_reply_permission` documents that `always` persists an allow rule in OpenCode.
 
 ### Fixed
 

@@ -110,15 +110,24 @@ wasmcp call opencode_send_prompt \
 # 3. Wait until the session becomes idle (retry if it returns OPENCODE_STILL_RUNNING)
 wasmcp call opencode_wait_session --input '{"session_id":"ses_101"}'
 
-# 4. If OpenCode pauses for a tool permission, inspect and reply (HITL-gated)
+# 4. If OpenCode pauses for a tool permission, inspect it (see "Answering permission requests")
 wasmcp call opencode_list_permissions --input '{"session_id":"ses_101"}'
-wasmcp call opencode_reply_permission \
-  --input '{"session_id":"ses_101","request_id":"per_1","decision":"once"}'
 
 # 5. Fetch the latest assistant reply
 wasmcp call opencode_get_messages \
   --input '{"session_id":"ses_101","order":"desc","limit":1}'
 ```
+
+### Answering permission requests (HITL)
+
+`opencode_reply_permission` has `requires_approval = true`, so every call first returns an `ApprovalRequiredError` with an `approval_id`, under every profile. `wasmcp call` cannot complete this flow (it has no way to pass an `approval_id`). Use an MCP client against `wasmcp serve` together with the Admin API:
+
+1. The MCP client calls `opencode_reply_permission`; wasmcp answers with `ApprovalRequiredError` and an `approval_id`.
+2. A human confirms out of band: `wasmcp serve --admin-port 9998` with `WASMCP_ADMIN_BEARER_TOKEN` set, then
+   `curl -X POST -H "Authorization: Bearer $WASMCP_ADMIN_BEARER_TOKEN" http://127.0.0.1:9998/approvals/<approval_id>/confirm`
+3. The MCP client repeats the identical `tools/call` with `"_meta": {"approval_id": "<approval_id>"}`.
+
+Prefer `decision: "once"`. `always` stores a durable allow rule in OpenCode for that project, and `reject` stops the request. A CLI approval channel (`wasmcp approvals`) is planned for v0.4. To avoid permission prompts in unattended delegation altogether, restrict the delegate with OpenCode's own project `permissions` (`opencode.json`).
 
 ## Usage Examples
 
