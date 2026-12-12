@@ -21,8 +21,9 @@ use wasmcp_policy::{
     validate_tool_input,
 };
 use wasmcp_runtime::{
-    AccessLevel, CancellationHandle, ComponentKind, ComponentManifest, ExecutionRequest,
-    InvocationContext, Limits, Registry, RuntimeEngine, RuntimeError, ToolMetadata,
+    AccessLevel, CancellationHandle, ComponentKind, ComponentManifest, ConfigSpec,
+    ExecutionRequest, InvocationContext, Limits, Registry, RuntimeEngine, RuntimeError,
+    ToolMetadata,
 };
 use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink};
 
@@ -42,6 +43,10 @@ pub use remote_mcp::{
 /// Host-managed component configuration, secrets, remote MCP, legacy STDIO bridges, and remote A2A peers (`~/.wasmcp/config.toml`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct HostConfigFile {
+    /// Host-wide default Agent Profile; takes precedence over a workspace `default_profile`
+    /// (ADR 0006 decision 3, requirements §7.5 rule 6).
+    #[serde(default)]
+    pub default_profile: Option<String>,
     #[serde(default)]
     pub components: BTreeMap<String, HashMap<String, String>>,
     #[serde(default)]
@@ -310,6 +315,8 @@ pub struct Dispatcher {
     profile: Option<AgentProfile>,
     workspace_dir: Option<PathBuf>,
     workspace_config: Option<WorkspaceConfig>,
+    /// Manifest `[config]` per installed component, for the project-local config merge.
+    component_config_specs: HashMap<String, ConfigSpec>,
     host_config: HostConfigFile,
     approval_store: Arc<ApprovalStore>,
     telemetry: Arc<dyn TelemetrySink>,
@@ -561,6 +568,7 @@ impl Dispatcher {
         let installed = cfg.registry.list()?;
         let mut full_catalog: BTreeMap<String, CatalogEntry> = BTreeMap::new();
         let mut all_metadata: Vec<ToolMetadata> = Vec::new();
+        let mut installed_manifests: BTreeMap<String, ComponentManifest> = BTreeMap::new();
 
         for locked in installed {
             let manifest_raw = fs::read_to_string(cfg.registry.resolve_path(&locked.manifest_file))
@@ -571,6 +579,7 @@ impl Dispatcher {
                     )))
                 })?;
             let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+            installed_manifests.insert(locked.id.clone(), manifest.clone());
 
             for tool in locked.tools {
                 if let Some(existing) = full_catalog.get(&tool.name) {
@@ -781,6 +790,16 @@ impl Dispatcher {
             .map(|entry| entry.registered.clone())
             .collect();
 
+        // Project-local `.wasmcp.toml` may only narrow host-approved behavior (requirements §7.5):
+        // any violation aborts construction instead of being ignored or applied.
+        if let Some(ws) = &cfg.workspace_config {
+            ws.validate_against_manifests(&installed_manifests)?;
+        }
+        let component_config_specs: HashMap<String, ConfigSpec> = installed_manifests
+            .into_iter()
+            .map(|(id, m)| (id, m.config))
+            .collect();
+
         let (tools_changed_tx, _) = broadcast::channel(16);
 
         Ok(Self {
@@ -789,6 +808,7 @@ impl Dispatcher {
             profile: cfg.profile,
             workspace_dir: cfg.workspace_dir,
             workspace_config: cfg.workspace_config,
+            component_config_specs,
             host_config: cfg.host_config,
             approval_store: cfg.approval_store,
             telemetry: cfg.telemetry,
@@ -1465,15 +1485,19 @@ impl Dispatcher {
                         .get(&entry.component_id)
                         .cloned()
                         .unwrap_or_default();
-                    if let Some(ws_comp) = self
-                        .workspace_config
-                        .as_ref()
-                        .and_then(|wc| wc.components.get(&entry.component_id))
-                    {
-                        for (k, v) in &ws_comp.config {
-                            merged_config.insert(k.clone(), v.clone());
-                        }
-                    }
+                    // Only manifest-declared overridable keys are applied (validated at
+                    // construction; filtered again here as defense in depth).
+                    let (ws_config, sqlite_overrides) = match (
+                        self.workspace_config.as_ref(),
+                        self.component_config_specs.get(&entry.component_id),
+                    ) {
+                        (Some(wc), Some(spec)) => (
+                            wc.overridable_config(&entry.component_id, spec),
+                            wc.sqlite_overrides(&entry.component_id),
+                        ),
+                        _ => (Vec::new(), Vec::new()),
+                    };
+                    merged_config.extend(ws_config);
 
                     let input_json = serde_json::to_string(&req.arguments).map_err(|e| {
                         DispatcherError::Runtime(RuntimeError::Serialization(e.to_string()))
@@ -1496,6 +1520,7 @@ impl Dispatcher {
                         workspace_dir: self.workspace_dir.clone(),
                         host_config: merged_config,
                         cancel,
+                        sqlite_overrides,
                     };
 
                     let runtime_res = match &entry.source {

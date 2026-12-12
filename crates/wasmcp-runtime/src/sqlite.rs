@@ -86,7 +86,19 @@ fn resolve_db_path(
     }
 
     let candidate = canonical_root.join(rel_path);
-    if candidate.exists() {
+    // `symlink_metadata` does not follow links: a dangling symlink inside the workspace counts
+    // as existing and is then rejected by `canonicalize`, instead of letting SQLite create its
+    // target outside `$WORKSPACE`.
+    let entry_exists = match std::fs::symlink_metadata(&candidate) {
+        Ok(_) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => {
+            return Err(RuntimeError::Permission(format!(
+                "failed to inspect sqlite db path `{trimmed}`: {e}"
+            )));
+        }
+    };
+    if entry_exists {
         let canonical_file = std::fs::canonicalize(&candidate).map_err(|e| {
             RuntimeError::Permission(format!("failed to canonicalize sqlite db path: {e}"))
         })?;

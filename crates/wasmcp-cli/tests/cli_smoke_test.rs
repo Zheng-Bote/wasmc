@@ -1234,3 +1234,46 @@ databases = [
         .expect("read installed manifest");
     assert!(saved.contains("read_write"));
 }
+
+/// Runs `wasmcp call` with optional `--profile`, host and workspace `default_profile`; no
+/// profile exists, so the error names the profile that won the precedence.
+fn profile_winner(cli: Option<&str>, host: Option<&str>, workspace: Option<&str>) -> String {
+    let reg = TempDir::new().expect("reg");
+    let ws = TempDir::new().expect("ws");
+    std::fs::create_dir_all(reg.path().join("profiles")).expect("profiles dir");
+    if let Some(h) = host {
+        let cfg = reg.path().join("config.toml");
+        std::fs::write(&cfg, format!("default_profile = \"{h}\"\n")).expect("config.toml");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cfg, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+    }
+    if let Some(w) = workspace {
+        std::fs::write(
+            ws.path().join(".wasmcp.toml"),
+            format!("default_profile = \"{w}\"\n"),
+        )
+        .expect(".wasmcp.toml");
+    }
+    let mut cmd = wasmcp_cmd(reg.path());
+    cmd.args(["call", "any_tool", "--workspace"]).arg(ws.path());
+    if let Some(c) = cli {
+        cmd.args(["--profile", c]);
+    }
+    let output = cmd.output().expect("run wasmcp call");
+    assert!(!output.status.success());
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+// workspace-config-least-privilege AC-6: profile precedence is --profile, then host default_profile, then workspace default_profile
+#[test]
+fn test_profile_precedence_cli_host_workspace() {
+    let err = profile_winner(Some("p-cli"), Some("p-host"), Some("p-ws"));
+    assert!(err.contains("`p-cli` not found"), "{err}");
+    let err = profile_winner(None, Some("p-host"), Some("p-ws"));
+    assert!(err.contains("`p-host` not found"), "{err}");
+    let err = profile_winner(None, None, Some("p-ws"));
+    assert!(err.contains("`p-ws` not found"), "{err}");
+}

@@ -21,6 +21,8 @@ max_output_bytes = 65536
 [config]
 required_keys = []
 optional_keys = ["default_branch"]
+# Keys a project-local .wasmcp.toml may set (requirements §7.5); credentials, endpoints and modes stay host-only.
+workspace_overridable_keys = ["default_branch"]
 
 [tool_overrides.git_diff]
 max_output_bytes = 131072

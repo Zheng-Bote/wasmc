@@ -166,6 +166,7 @@ max_output_bytes = 65536
                         workspace_dir: None,
                         host_config: HashMap::new(),
                         cancel: CancellationHandle::new(),
+                        sqlite_overrides: Vec::new(),
                     })
                     .await
                 });
@@ -198,6 +199,7 @@ max_output_bytes = 65536
                 workspace_dir: None,
                 host_config: HashMap::new(),
                 cancel: CancellationHandle::new(),
+                sqlite_overrides: Vec::new(),
             })
             .await
             .expect_err("spin_forever must time out under pooling");

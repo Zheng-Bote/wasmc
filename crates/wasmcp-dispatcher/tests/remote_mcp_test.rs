@@ -308,6 +308,7 @@ fn test_remote_mcp_discovery_timeout_resilience() {
                 remote_mcp,
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
+                default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig::default(),
@@ -387,6 +388,7 @@ fn test_remote_mcp_unified_guardrails_and_redaction() {
                 remote_mcp,
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
+                default_profile: None,
             },
             approval_store: Arc::clone(&approvals),
             guardrails: GuardrailConfig::default(),
@@ -514,6 +516,7 @@ fn test_remote_mcp_unified_guardrails_and_redaction() {
                 remote_mcp: cb_remote,
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
+                default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
             guardrails: GuardrailConfig {

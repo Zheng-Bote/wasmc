@@ -265,6 +265,10 @@ pub struct ConfigSpec {
     pub required_keys: Vec<String>,
     #[serde(default)]
     pub optional_keys: Vec<String>,
+    /// Declared keys that a project-local `.wasmcp.toml` may set (requirements §7.5 rule 1).
+    /// Host-only keys (see [`HOST_ONLY_CONFIG_KEY_SUFFIXES`]) are never allowed here.
+    #[serde(default)]
+    pub workspace_overridable_keys: Vec<String>,
 }
 
 impl ConfigSpec {
@@ -273,6 +277,47 @@ impl ConfigSpec {
     pub fn is_declared(&self, key: &str) -> bool {
         self.required_keys.iter().any(|k| k == key) || self.optional_keys.iter().any(|k| k == key)
     }
+
+    /// Returns true if a project-local `.wasmcp.toml` may set `key`.
+    #[must_use]
+    pub fn is_workspace_overridable(&self, key: &str) -> bool {
+        self.workspace_overridable_keys.iter().any(|k| k == key)
+    }
+}
+
+/// Name suffixes of security-relevant config keys: credentials, endpoint selection and mode
+/// switches. Such keys are host-only and can never be set from a project (requirements §7.5
+/// rule 2).
+pub const HOST_ONLY_CONFIG_KEY_SUFFIXES: &[&str] = &[
+    "_api_key",
+    "_key",
+    "_token",
+    "_password",
+    "_secret",
+    "_dsn",
+    "_url",
+    "_address",
+    "_host",
+    "_port",
+    "_mode",
+    "_username",
+    "_user",
+];
+
+/// Returns true if `key` names a credential, endpoint or mode switch (host-only).
+#[must_use]
+pub fn is_host_only_config_key(key: &str) -> bool {
+    // Normalize `-`/`.` to `_` and prefix `_`, so bare (`password`, `url`) and hyphenated
+    // (`api-key`, `base-url`) names match the same suffixes.
+    let normalized: String = std::iter::once('_')
+        .chain(key.trim().chars().map(|c| match c {
+            '-' | '.' => '_',
+            other => other.to_ascii_lowercase(),
+        }))
+        .collect();
+    HOST_ONLY_CONFIG_KEY_SUFFIXES
+        .iter()
+        .any(|suffix| normalized.ends_with(suffix))
 }
 
 /// Optional host policy overrides for a specific tool (may only tighten safety hints).
@@ -358,6 +403,29 @@ impl ComponentManifest {
                 return Err(RuntimeError::Manifest(
                     "config keys must not be empty".to_owned(),
                 ));
+            }
+        }
+        for key in &self.config.workspace_overridable_keys {
+            if !self.config.is_declared(key) {
+                return Err(RuntimeError::Manifest(format!(
+                    "workspace_overridable_keys lists `{key}`, which is not declared in required_keys or optional_keys"
+                )));
+            }
+            if is_host_only_config_key(key) {
+                return Err(RuntimeError::Manifest(format!(
+                    "workspace_overridable_keys must not list host-only key `{key}` (credentials, endpoints and modes are host-only)"
+                )));
+            }
+            if self
+                .permissions
+                .postgres
+                .databases
+                .iter()
+                .any(|db| db.config_key == *key)
+            {
+                return Err(RuntimeError::Manifest(format!(
+                    "workspace_overridable_keys must not list `{key}`, the config_key of a PostgreSQL database (DSNs are host-only)"
+                )));
             }
         }
         for (tool_name, ov) in &self.tool_overrides {
