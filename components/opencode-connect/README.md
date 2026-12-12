@@ -1,27 +1,33 @@
 # `opencode-connect` Connector (`wasmcp_opencode_connect.wasm`)
 
-Sandboxed **OpenCode V2 HTTP Server** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** (`http://127.0.0.1:4096`, default, optional Basic or Bearer auth) and **Cloud / Self-Hosted Remote** OpenCode servers (via `wasmcp install --allow-outbound <host:port>` with fail-closed Bearer `opencode_api_key` or Basic `opencode_password` authentication). Credentials are injected exclusively through `wasmcp:config` and scrubbed in both guest errors and host telemetry.
+Sandboxed **OpenCode v2.5 HTTP API** connector (manifest `0.3.0`) targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** (`http://127.0.0.1:49374`, the default `opencode service` background service) and **Cloud / Self-Hosted Remote** OpenCode servers (via `wasmcp install --allow-outbound <host:port>` with fail-closed Bearer `opencode_api_key` or Basic `opencode_password` authentication). Credentials are injected exclusively through `wasmcp:config` and scrubbed in both guest errors and host telemetry.
 
 ## Capabilities & Limits (`manifest.toml`)
 
+- **Manifest Version:** `0.3.0`
 - **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
-- **Outbound Network Allowlist:** `["127.0.0.1:*", "localhost:*"]` (loopback default; redirects blocked via `Policy::none()`; add cloud/self-hosted hosts with `wasmcp install --allow-outbound <host:port>`)
+- **Outbound Network Allowlist:** `["127.0.0.1:*", "localhost:*"]` (loopback default; redirects blocked via `Policy::none()`; add cloud/self-hosted hosts with `wasmcp install --allow-outbound <host:port>`).
+  > **Note:** The loopback egress allowlist remains `127.0.0.1:*` / `localhost:*` for now; narrowing to the concrete port is planned for v0.4.
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
-- **Limits:** `timeout_ms = 20000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
+- **Limits:** `timeout_ms = 20000` (`[tool_overrides.opencode_wait_session] timeout_ms = 120000`), `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
-  - **Required:** none for local default (`http://127.0.0.1:4096`); in `cloud` mode or for any non-loopback `opencode_url`, `opencode_url` and at least one of `opencode_api_key` or `opencode_password` are enforced fail-closed
-  - **Optional:** `opencode_mode` *(`"local"` default or `"cloud"`)*, `opencode_url` *(default `http://127.0.0.1:4096` in local)*, `opencode_api_key` *(Bearer token, preferred if set)*, `opencode_password` *(HTTP Basic Auth)*, `opencode_username` *(defaults to `"opencode"` when password is set)*
+  - **Required:** none for local default (`http://127.0.0.1:49374`); in `cloud` mode or for any non-loopback `opencode_url`, `opencode_url` and at least one of `opencode_api_key` or `opencode_password` are enforced fail-closed
+  - **Optional:** `opencode_mode` *(`"local"` default or `"cloud"`)*, `opencode_url` *(default `http://127.0.0.1:49374` in local)*, `opencode_api_key` *(Bearer token, preferred if set)*, `opencode_password` *(HTTP Basic Auth)*, `opencode_username` *(defaults to `"opencode"` when password is set)*
 
 ## Exported Tools
 
 | Tool | HTTP Endpoint | Access Level | Hints | Inputs |
 |---|---|---|---|---|
-| `opencode_list_sessions` | `GET /api/session` | `read_only` | `idempotent`, `open_world` | `{ "limit"?: 20, "search"?: "...", "directory"?: "..." }` |
+| `opencode_list_sessions` | `GET /api/session` | `read_only` | `idempotent`, `open_world` | `{ "limit"?: 1..200, "search"?: "...", "directory"?: "..." }` |
 | `opencode_get_session` | `GET /api/session/{id}` | `read_only` | `idempotent`, `open_world` | `{ "session_id": "<id>" }` |
-| `opencode_get_messages` | `GET /api/session/{id}/message` | `read_only` | `idempotent`, `open_world` | `{ "session_id": "<id>" }` |
-| `opencode_create_session` | `POST /api/session` | `mutating` | `open_world`, `supports_dry_run` | `{ "title"?: "...", "directory"?: "..." }` |
-| `opencode_send_prompt` | `POST /api/session/{id}/prompt` | `mutating` | `open_world`, `supports_dry_run` | `{ "session_id": "<id>", "text": "<prompt>", "model"?: "..." }` |
-| `opencode_interrupt_session` | `POST /api/session/{id}/interrupt` | `mutating` | `open_world` | `{ "session_id": "<id>" }` |
+| `opencode_get_messages` | `GET /api/session/{id}/message` | `read_only` | `idempotent`, `open_world` | `{ "session_id": "<id>", "limit"?: 1..200, "order"?: "asc" \| "desc" }` |
+| `opencode_wait_session` | `POST /api/experimental/session/{id}/wait` | `read_only` | `idempotent`, `open_world` | `{ "session_id": "<id>", "timeout_ms"?: 1000..110000 }` *(default `100000`; returns retryable `OPENCODE_STILL_RUNNING` if still active)* |
+| `opencode_list_permissions` | `GET /api/session/{id}/permission` | `read_only` | `idempotent`, `open_world` | `{ "session_id": "<id>" }` |
+| `opencode_create_session` | `POST /api/session` | `mutating` | `open_world`, `supports_dry_run` | `{ "title"?: "...", "directory"?: "/abs/path", "model"?: "provider/model", "agent"?: "...", "parent_id"?: "<id>", "id"?: "<id>" }` *(`directory` must be absolute → sent as `location.directory`)* |
+| `opencode_send_prompt` | `POST /api/session/{id}/prompt` *(+ `…/model` if `model` set)* | `mutating` | `open_world`, `supports_dry_run` | `{ "session_id": "<id>", "text": "<prompt>", "model"?: "provider/model", "delivery"?: "steer" \| "queue", "id"?: "<id>" }` |
+| `opencode_set_model` | `POST /api/session/{id}/model` | `mutating` | `idempotent`, `open_world`, `supports_dry_run` | `{ "session_id": "<id>", "model": "provider/model" }` |
+| `opencode_interrupt_session` | `POST /api/session/{id}/interrupt` | `mutating` | `idempotent`, `open_world` | `{ "session_id": "<id>", "resume"?: true \| false }` *(no request body)* |
+| `opencode_reply_permission` | `POST /api/session/{id}/permission/{requestID}/reply` | `mutating` | `open_world`, `supports_dry_run`, `requires_approval` | `{ "session_id": "<id>", "request_id": "<id>", "decision": "once" \| "always" \| "reject", "message"?: "..." }` *(HITL-gated)* |
 | `opencode_delete_session` | `DELETE /api/session/{id}` | `destructive` | `open_world`, `requires_approval` | `{ "session_id": "<id>" }` *(HITL-gated)* |
 
 ## Build & Install
@@ -38,14 +44,18 @@ wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_opencode_conn
 
 ### Local Mode (`~/.wasmcp/config.toml`)
 
-Works out-of-the-box against a local `opencode serve` on `http://127.0.0.1:4096` (optional Basic or Bearer auth):
+Targets the OpenCode v2.5 background service (`opencode service`) at `http://127.0.0.1:49374` by default (`opencode service status` prints the active address). If you run `opencode serve --port <p>` instead, set `opencode_url` to match.
+
+Authentication uses HTTP Basic with username `opencode`. For unattended use, configure a fixed password:
+- **Background service:** `opencode service set password <your-password>`
+- **Foreground server (`opencode serve`):** export `OPENCODE_PASSWORD=<your-password>` before starting; otherwise `opencode serve` generates a new random password on every start and the stored `opencode_password` stops working.
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)
 [components.opencode-connect]
 opencode_mode = "local"
-opencode_url = "http://127.0.0.1:4096"
-# Optional: Basic Auth (`Authorization: Basic ...`) when password is set:
+opencode_url = "http://127.0.0.1:49374"
+# HTTP Basic Auth (`Authorization: Basic ...`, username defaults to "opencode"):
 opencode_username = "opencode"
 opencode_password = "replace-with-opencode-server-password"
 ```
@@ -73,13 +83,41 @@ opencode_api_key = "replace-with-opencode-bearer-token"
 
 ```toml
 [profile.opencode_reader]
-description = "Read-only transcript and session inspection"
+description = "Read-only transcript, status, and permission inspection"
 max_access_level = "read_only"
 enabled_tools = [
   "opencode_list_sessions",
   "opencode_get_session",
   "opencode_get_messages",
+  "opencode_wait_session",
+  "opencode_list_permissions",
 ]
+```
+
+## Delegation Round Trip
+
+A complete delegated task lifecycle against OpenCode v2.5:
+
+```bash
+# 1. Create a session in an absolute project directory (preview first with --dry-run)
+wasmcp call opencode_create_session \
+  --input '{"title":"Fix clippy lints","directory":"/path/to/repo","model":"anthropic/claude-sonnet-5-5"}'
+
+# 2. Enqueue a prompt (returns the enqueued item immediately)
+wasmcp call opencode_send_prompt \
+  --input '{"session_id":"ses_101","text":"Run cargo clippy and fix all warnings","delivery":"steer"}'
+
+# 3. Wait until the session becomes idle (retry if it returns OPENCODE_STILL_RUNNING)
+wasmcp call opencode_wait_session --input '{"session_id":"ses_101"}'
+
+# 4. If OpenCode pauses for a tool permission, inspect and reply (HITL-gated)
+wasmcp call opencode_list_permissions --input '{"session_id":"ses_101"}'
+wasmcp call opencode_reply_permission \
+  --input '{"session_id":"ses_101","request_id":"per_1","decision":"once"}'
+
+# 5. Fetch the latest assistant reply
+wasmcp call opencode_get_messages \
+  --input '{"session_id":"ses_101","order":"desc","limit":1}'
 ```
 
 ## Usage Examples
@@ -90,20 +128,18 @@ enabled_tools = [
 # List OpenCode sessions
 wasmcp call opencode_list_sessions --input '{"limit":10}'
 
-# Create a new OpenCode session (preview first with --dry-run)
+# Preview session creation without making network calls
 wasmcp call opencode_create_session \
   --input '{"title":"Refactor parser","directory":"/path/to/repo"}' \
   --dry-run
 
-# Send a prompt to an existing session
-wasmcp call opencode_send_prompt \
-  --input '{"session_id":"ses_101","text":"Run unit tests and summarize any failures"}'
+# Switch the model on an existing session
+wasmcp call opencode_set_model \
+  --input '{"session_id":"ses_101","model":"anthropic/claude-sonnet-5-5"}'
 
-# Read session message transcript
-wasmcp call opencode_get_messages --input '{"session_id":"ses_101"}'
-
-# Interrupt an active run
-wasmcp call opencode_interrupt_session --input '{"session_id":"ses_101"}'
+# Interrupt an active run (optionally resuming queued steering input)
+wasmcp call opencode_interrupt_session \
+  --input '{"session_id":"ses_101","resume":false}'
 
 # Safely validate destructive deletion in shadow mode
 wasmcp call opencode_delete_session --input '{"session_id":"ses_101"}' --shadow
@@ -120,8 +156,25 @@ wasmcp call opencode_delete_session --input '{"session_id":"ses_101"}' --shadow
     "name": "opencode_send_prompt",
     "arguments": {
       "session_id": "ses_101",
-      "text": "Explain the failing clippy lint"
+      "text": "Explain the failing clippy lint",
+      "delivery": "steer"
     }
   }
 }
+```
+
+## Testing
+
+Contract-validated end-to-end tests verify every request body emitted by the connector against the trimmed OpenCode v2.5.1 OpenAPI 3.1 fixture (`crates/wasmcp-mcp/tests/fixtures/opencode-openapi-v2.5.1.json`):
+
+```bash
+cargo test -p wasmcp-mcp --test opencode_connect_v2_e2e_test
+```
+
+To also run the optional live check against a local OpenCode v2.5 service, set `WASMCP_OPENCODE_LIVE_URL` and `WASMCP_OPENCODE_LIVE_PASSWORD`:
+
+```bash
+WASMCP_OPENCODE_LIVE_URL="http://127.0.0.1:49374" \
+WASMCP_OPENCODE_LIVE_PASSWORD="replace-with-opencode-server-password" \
+  cargo test -p wasmcp-mcp --test opencode_connect_v2_e2e_test
 ```

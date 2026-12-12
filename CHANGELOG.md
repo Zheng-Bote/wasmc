@@ -4,6 +4,24 @@ All notable changes to `wasmcp` (`wasmc`) are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Four OpenCode Delegation Tools (`components/opencode-connect`):**
+  - Added `opencode_wait_session` (`POST /api/experimental/session/{id}/wait`, `read_only`, retryable `OPENCODE_STILL_RUNNING` on timeout), `opencode_set_model` (`POST /api/session/{id}/model`, `mutating`, dry-run), `opencode_list_permissions` (`GET /api/session/{id}/permission`, `read_only`), and `opencode_reply_permission` (`POST /api/session/{id}/permission/{requestID}/reply`, `mutating`, HITL-gated with `requires_approval`).
+  - Added OpenAPI v2.5.1 contract-validated E2E tests (`crates/wasmcp-mcp/tests/opencode_connect_v2_e2e_test.rs`) and optional live service verification (`WASMCP_OPENCODE_LIVE_URL` / `WASMCP_OPENCODE_LIVE_PASSWORD`).
+
+### Changed
+
+- **OpenCode Connector Defaults & Manifest (`components/opencode-connect`):**
+  - Updated default local URL from `http://127.0.0.1:4096` to `http://127.0.0.1:49374` (`opencode service`), bumped manifest version to `0.3.0`, and added `[tool_overrides.opencode_wait_session] timeout_ms = 120000`.
+
+### Fixed
+
+- **OpenCode v2.5.1 HTTP API Compatibility (`components/opencode-connect`):**
+  - Fixed `opencode-connect` to match the OpenCode v2.5.1 HTTP API: `opencode_create_session` now sends `location.directory`, `model: { providerID, id }`, `agent`, `parentID`, and `id`; `opencode_send_prompt` switches models via `POST /api/session/{id}/model` before sending `text`, `delivery` (`steer`/`queue`), and `id`; `opencode_get_messages` supports `limit` and `order`; and `opencode_interrupt_session` sends no request body with optional `resume` query parameter.
+
 ## [0.3.1] - 2026-12-11
 
 Host-enforced **PostgreSQL** (`wasmcp:postgres` + `components/postgres`), deny-by-default `read_only` with opt-in `read_write` modes (`--db-mode`) and 7 fine-grained tools for both **PostgreSQL & SQLite**, built-in **OpenRouter** connector (`components/openrouter-connect`), unified **Cloud & Local** support across all 5 HTTP connectors (`--allow-outbound`), and complete component documentation (`components/README.md` + per-component READMEs).

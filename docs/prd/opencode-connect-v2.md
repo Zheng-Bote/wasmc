@@ -5,6 +5,8 @@ archive-after:
 touches:
   - components/opencode-connect/**
   - crates/wasmcp-mcp/**
+  - Cargo.lock
+  - CHANGELOG.md
 ---
 
 # PRD — `opencode-connect` for the OpenCode v2.5 HTTP API

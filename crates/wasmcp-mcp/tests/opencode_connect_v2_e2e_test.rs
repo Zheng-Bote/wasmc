@@ -747,3 +747,50 @@ fn test_contract_rejects_legacy_v02_bodies() {
     assert!(validate_body(&spec, interrupt, Some(&json!({}))).is_err());
     assert!(validate_body(&spec, interrupt, None).is_ok());
 }
+
+// opencode-connect-v2 AC-7: the built wasm32-wasip2 component exports exactly the 11 documented tools with closed input schemas
+#[test]
+fn test_component_exports_documented_tool_surface() {
+    block_on(async {
+        let sink = Arc::new(BufferSink::new());
+        let (disp, _reg) = build_dispatcher(
+            "http://127.0.0.1:1".to_owned(),
+            PASSWORD,
+            Arc::new(ApprovalStore::new()),
+            sink,
+        )
+        .await;
+        let mut names: Vec<String> = disp
+            .list_tools()
+            .iter()
+            .map(|t| t.metadata.name.clone())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "opencode_create_session",
+                "opencode_delete_session",
+                "opencode_get_messages",
+                "opencode_get_session",
+                "opencode_interrupt_session",
+                "opencode_list_permissions",
+                "opencode_list_sessions",
+                "opencode_reply_permission",
+                "opencode_send_prompt",
+                "opencode_set_model",
+                "opencode_wait_session",
+            ]
+        );
+        for tool in disp.list_tools() {
+            let schema: Value =
+                serde_json::from_str(&tool.metadata.input_schema).expect("input schema JSON");
+            assert_eq!(
+                schema["additionalProperties"],
+                Value::Bool(false),
+                "{} must reject unknown parameters",
+                tool.metadata.name
+            );
+        }
+    });
+}

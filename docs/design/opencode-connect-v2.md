@@ -5,6 +5,8 @@ archive-after:
 touches:
   - components/opencode-connect/**
   - crates/wasmcp-mcp/**
+  - Cargo.lock
+  - CHANGELOG.md
 ---
 
 # Tech Spec — `opencode-connect` for the OpenCode v2.5 HTTP API
@@ -23,16 +25,16 @@ Contract source: OpenCode v2.5.1 `GET /openapi.json` (OpenAPI 3.1, "opencode Htt
 
 | Tool | Operation | Request body (v2.5.1) | Access |
 |---|---|---|---|
-| `opencode_list_sessions` | `GET /api/session` | query `limit`, `search`, `directory` | read_only |
+| `opencode_list_sessions` | `GET /api/session` | query `limit`, `search`, `directory` | read_only (AC-6) |
 | `opencode_get_session` | `GET /api/session/{id}` | — | read_only |
-| `opencode_get_messages` | `GET /api/session/{id}/message` | query `limit`, `order` | read_only |
-| `opencode_wait_session` (new) | `POST /api/experimental/session/{id}/wait` | — (204 when idle) | read_only |
-| `opencode_list_permissions` (new) | `GET /api/session/{id}/permission` | — | read_only |
-| `opencode_create_session` | `POST /api/session` | `title?`, `location{directory}?`, `model{providerID,id}?`, `agent?`, `parentID?`, `id?` | mutating, dry-run |
-| `opencode_send_prompt` | `POST /api/session/{id}/prompt` (+ `…/model` if `model` given) | `text`, `delivery?`, `id?` | mutating, dry-run |
-| `opencode_set_model` (new) | `POST /api/session/{id}/model` | `model{providerID,id}` | mutating, dry-run |
-| `opencode_interrupt_session` | `POST /api/session/{id}/interrupt` | none; query `resume?` | mutating |
-| `opencode_reply_permission` (new) | `POST /api/session/{id}/permission/{requestID}/reply` | `decision` (`once`/`always`/`reject`), `message?` | mutating, requires_approval |
+| `opencode_get_messages` | `GET /api/session/{id}/message` | query `limit`, `order` | read_only (AC-5) |
+| `opencode_wait_session` (new) | `POST /api/experimental/session/{id}/wait` | — (204 when idle) | read_only (AC-3) |
+| `opencode_list_permissions` (new) | `GET /api/session/{id}/permission` | — | read_only (AC-4) |
+| `opencode_create_session` | `POST /api/session` | `title?`, `location{directory}?`, `model{providerID,id}?`, `agent?`, `parentID?`, `id?` | mutating, dry-run (AC-1) |
+| `opencode_send_prompt` | `POST /api/session/{id}/prompt` (+ `…/model` if `model` given) | `text`, `delivery?`, `id?` | mutating, dry-run (AC-2) |
+| `opencode_set_model` (new) | `POST /api/session/{id}/model` | `model{providerID,id}` | mutating, dry-run (AC-3) |
+| `opencode_interrupt_session` | `POST /api/session/{id}/interrupt` | none; query `resume?` | mutating (AC-5) |
+| `opencode_reply_permission` (new) | `POST /api/session/{id}/permission/{requestID}/reply` | `decision` (`once`/`always`/`reject`), `message?` | mutating, requires_approval (AC-4) |
 | `opencode_delete_session` | `DELETE /api/session/{id}` | — | destructive, requires_approval |
 
 ## Interfaces & Manifest
@@ -47,7 +49,8 @@ Contract source: OpenCode v2.5.1 `GET /openapi.json` (OpenAPI 3.1, "opencode Htt
 
 ## Security & Testing Strategy
 
-- **Contract test:** fixture `crates/wasmcp-mcp/tests/fixtures/opencode-openapi-v2.5.1.json` holds the used operations plus all transitively referenced component schemas, extracted from the live server's document. The strict mock server validates each request body with `jsonschema` (already a workspace dependency, added as a dev-dependency of `wasmcp-mcp`) and answers 400 on violation, so a contract drift fails the test.
+- **Contract test (AC-6):** fixture `crates/wasmcp-mcp/tests/fixtures/opencode-openapi-v2.5.1.json` holds the used operations plus all transitively referenced component schemas, extracted from the live server's document. The strict mock server validates each request body with `jsonschema` (already a workspace dependency, added as a dev-dependency of `wasmcp-mcp`) and answers 400 on violation, so a contract drift fails the test.
 - **E2E (mock):** all 11 tools, Basic auth, dry-run without network, HITL on `opencode_reply_permission`, retryable classification of a wait timeout, secret scrubbing in telemetry.
 - **Live (optional):** runs only when `WASMCP_OPENCODE_LIVE_URL` and `WASMCP_OPENCODE_LIVE_PASSWORD` are set; lists sessions against the real service. Skipped otherwise, never in CI.
 - Existing connector tests are updated for the new tool counts only.
+- **Gates (AC-7):** `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`, component `wasm32-wasip2` clippy, `cargo test --workspace`, `sdd lint`, `sdd gate pre-merge`; a test asserts that the built component exports exactly the 11 documented tools with closed input schemas (`additionalProperties: false`).
