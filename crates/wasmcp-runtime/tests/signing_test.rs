@@ -7,9 +7,20 @@ use std::sync::{Arc, OnceLock};
 use tempfile::TempDir;
 use wasmcp_runtime::{
     Registry, RuntimeEngine, RuntimeError, SigningKeyPair, TRUSTED_KEYS_FILENAME,
-    compute_sha256_hex, verify_component_signature,
+    canonical_manifest_sha256, compute_sha256_hex, verify_component_signature,
 };
 use wasmcp_telemetry::BufferSink;
+
+/// A test-tool manifest signed with a `wasmcp-v2` signature by `key`.
+fn signed_manifest(key: &SigningKeyPair, sha: &str) -> String {
+    let unsigned = format!(
+        "id = \"test-tool\"\nversion = \"0.3.0\"\ncomponent = \"wasmcp_test_tool.wasm\"\nsha256 = \"{sha}\"\nsigner_public_key = \"{}\"\n",
+        key.public_key_hex()
+    );
+    let digest = canonical_manifest_sha256(&unsigned).expect("canonical digest");
+    let sig = key.sign_component("test-tool", "0.3.0", sha, &digest);
+    format!("{unsigned}signature = \"{sig}\"\n")
+}
 
 fn block_on<F: Future>(fut: F) -> F::Output {
     tokio::runtime::Builder::new_multi_thread()
@@ -73,7 +84,7 @@ fn test_ed25519_signing_and_trusted_key_registry_enforcement() {
 
         let wasm_bytes = fs::read(test_tool_wasm()).expect("read wasm");
         let sha = compute_sha256_hex(&wasm_bytes);
-        let sig = trusted.sign_component("test-tool", "0.3.0", &sha);
+        let sig = trusted.sign_component_v1("test-tool", "0.3.0", &sha);
 
         // Valid signature passes
         verify_component_signature(&trusted.public_key_hex(), "test-tool", "0.3.0", &sha, &sig)
@@ -145,51 +156,28 @@ component = "wasmcp_test_tool.wasm"
         assert!(matches!(err_unsigned, RuntimeError::Integrity(_)));
 
         // 2. Component signed by untrusted key rejected
-        let untrusted_sig = untrusted.sign_component("test-tool", "0.3.0", &sha);
         let untrusted_manifest = manifest_dir.path().join("untrusted.toml");
-        fs::write(
-            &untrusted_manifest,
-            format!(
-                r#"
-id = "test-tool"
-version = "0.3.0"
-component = "wasmcp_test_tool.wasm"
-sha256 = "{sha}"
-signer_public_key = "{}"
-signature = "{untrusted_sig}"
-"#,
-                untrusted.public_key_hex()
-            ),
-        )
-        .expect("write untrusted manifest");
+        fs::write(&untrusted_manifest, signed_manifest(&untrusted, &sha))
+            .expect("write untrusted manifest");
         let err_untrusted = registry
             .install(&engine, test_tool_wasm(), &untrusted_manifest)
             .await
             .expect_err("untrusted key must fail");
         assert!(matches!(err_untrusted, RuntimeError::Integrity(_)));
 
-        // 3. Component signed by trusted key installs & verifies cleanly
-        let signed_manifest = manifest_dir.path().join("signed.toml");
-        fs::write(
-            &signed_manifest,
-            format!(
-                r#"
-id = "test-tool"
-version = "0.3.0"
-component = "wasmcp_test_tool.wasm"
-sha256 = "{sha}"
-signer_public_key = "{}"
-signature = "{sig}"
-"#,
-                trusted.public_key_hex()
-            ),
-        )
-        .expect("write signed manifest");
+        // 3. Component signed (wasmcp-v2) by trusted key installs & verifies cleanly
+        let signed_manifest_path = manifest_dir.path().join("signed.toml");
+        let signed = signed_manifest(&trusted, &sha);
+        fs::write(&signed_manifest_path, &signed).expect("write signed manifest");
         let locked = registry
-            .install(&engine, test_tool_wasm(), &signed_manifest)
+            .install(&engine, test_tool_wasm(), &signed_manifest_path)
             .await
             .expect("trusted signed install succeeds");
-        assert_eq!(locked.signature.as_deref(), Some(sig.as_str()));
+        assert!(
+            locked.signature.is_some()
+                && signed.contains(locked.signature.as_deref().unwrap_or("-"))
+        );
+        assert!(locked.signed_manifest_sha256.is_some());
 
         let (verified, _) = registry
             .verify_component("test-tool")

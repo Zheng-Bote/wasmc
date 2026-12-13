@@ -97,10 +97,11 @@ pub struct ComponentManifest {
     pub kind: ComponentKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
-    /// Optional 64-char hex Ed25519 verifying key that signed `"wasmcp-v1:<id>:<version>:<sha256>"`.
+    /// Optional 64-char hex Ed25519 verifying key of the manifest signature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signer_public_key: Option<String>,
-    /// Optional 128-char hex Ed25519 signature over `"wasmcp-v1:<id>:<version>:<sha256>"`.
+    /// Optional 128-char hex Ed25519 signature over
+    /// `"wasmcp-v2:<id>:<version>:<sha256>:<manifest_sha256>"` (deprecated: `"wasmcp-v1:<id>:<version>:<sha256>"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature: Option<String>,
     #[serde(default)]
@@ -313,8 +314,31 @@ pub const HOST_ONLY_CONFIG_KEY_SUFFIXES: &[&str] = &[
 /// # Errors
 /// Returns [`RuntimeError::Manifest`] if `raw` is not valid TOML or cannot be converted.
 pub fn canonical_manifest_sha256(raw: &str) -> Result<String, RuntimeError> {
-    let mut doc: toml::Value = toml::from_str(raw)
+    let doc: toml::Value = toml::from_str(raw)
         .map_err(|e| RuntimeError::Manifest(format!("invalid manifest TOML: {e}")))?;
+    canonical_manifest_sha256_of_value(&doc)
+}
+
+/// [`canonical_manifest_sha256`] of an already parsed manifest document (used by `wasmcp sign`
+/// to digest a manifest with `sha256` / `signer_public_key` inserted).
+///
+/// # Errors
+/// Returns [`RuntimeError::Manifest`] if the document contains a non-finite float (`nan`,
+/// `inf`): those have no unambiguous canonical form.
+pub fn canonical_manifest_sha256_of_value(doc: &toml::Value) -> Result<String, RuntimeError> {
+    fn reject_non_finite(value: &toml::Value) -> Result<(), RuntimeError> {
+        match value {
+            toml::Value::Float(f) if !f.is_finite() => Err(RuntimeError::Manifest(
+                "manifest contains a non-finite float (nan/inf), which has no canonical form"
+                    .to_owned(),
+            )),
+            toml::Value::Array(items) => items.iter().try_for_each(reject_non_finite),
+            toml::Value::Table(table) => table.values().try_for_each(reject_non_finite),
+            _ => Ok(()),
+        }
+    }
+    reject_non_finite(doc)?;
+    let mut doc = doc.clone();
     if let Some(table) = doc.as_table_mut() {
         table.remove("signature");
     }

@@ -31,6 +31,7 @@ use crate::manifest::{
 };
 use crate::postgres::resolve_postgres_databases;
 use crate::registry::{LockedComponent, Registry, compute_sha256_hex};
+use crate::signing::{SIGNATURE_V1_DEPRECATION, SignatureStatus};
 use crate::sqlite::resolve_sqlite_databases;
 use crate::wasi::{
     build_scoped_wasi_ctx, build_zero_capability_wasi_ctx, parse_outbound_allowlist,
@@ -219,11 +220,14 @@ impl FileIdentity {
         })
     }
 
-    fn of_component(registry: &Registry, locked: &LockedComponent) -> [Option<Self>; 3] {
+    /// Identities of `.wasm`, `.cwasm`, manifest and the signer policy (`trusted_keys.toml`):
+    /// a changed policy re-runs the signature check on the next call, also in a running server.
+    fn of_component(registry: &Registry, locked: &LockedComponent) -> [Option<Self>; 4] {
         [
             Self::of(&registry.resolve_path(&locked.wasm_file)),
             Self::of(&registry.resolve_path(&locked.cwasm_file)),
             Self::of(&registry.resolve_path(&locked.manifest_file)),
+            Self::of(&registry.resolve_path(crate::signing::TRUSTED_KEYS_FILENAME)),
         ]
     }
 }
@@ -233,7 +237,7 @@ struct LoadedComponent {
     locked: LockedComponent,
     manifest: ComponentManifest,
     component: Component,
-    identity: [Option<FileIdentity>; 3],
+    identity: [Option<FileIdentity>; 4],
 }
 
 /// Shared Wasmtime execution engine with AOT component caching and fresh-store per-call isolation.
@@ -801,6 +805,14 @@ impl RuntimeEngine {
         }
 
         let verified = registry.verify_component_artifacts(component_id)?;
+        if verified.signature == SignatureStatus::V1Deprecated {
+            self.emit_security_warning(
+                component_id,
+                EventType::SecuritySignatureDeprecated,
+                "signature_deprecated",
+                SIGNATURE_V1_DEPRECATION,
+            );
+        }
         let manifest = verified.manifest;
         let mut locked = verified.locked;
         let fingerprint = self.engine_fingerprint();
@@ -828,9 +840,11 @@ impl RuntimeEngine {
                         manifest_pin,
                         fingerprint,
                     )?;
-                    self.emit_repinned_event(
+                    self.emit_security_warning(
                         component_id,
-                        "the registry entry had no manifest digest; pinned the verified manifest",
+                        EventType::SecurityArtifactRepinned,
+                        "artifact_repinned",
+                        "the registry entry had no manifest digest; pinned the digest of the verified manifest",
                     );
                     identity = FileIdentity::of_component(registry, &locked);
                 }
@@ -859,7 +873,14 @@ impl RuntimeEngine {
                     fingerprint,
                 )?;
                 if let Some(reason) = reason {
-                    self.emit_repinned_event(component_id, reason);
+                    self.emit_security_warning(
+                        component_id,
+                        EventType::SecurityArtifactRepinned,
+                        "artifact_repinned",
+                        &format!(
+                            "{reason}; recompiled the AOT artifact from the verified .wasm and pinned its digest"
+                        ),
+                    );
                 }
                 identity = FileIdentity::of_component(registry, &locked);
                 component
@@ -881,21 +902,25 @@ impl RuntimeEngine {
         Ok((locked, manifest, component))
     }
 
-    fn emit_repinned_event(&self, component_id: &str, reason: &str) {
+    fn emit_security_warning(
+        &self,
+        component_id: &str,
+        event_type: EventType,
+        name: &str,
+        message: &str,
+    ) {
         let digest = compute_sha256_hex(
-            format!("{component_id}|{reason}|{:?}", SystemTime::now()).as_bytes(),
+            format!("{component_id}|{message}|{:?}", SystemTime::now()).as_bytes(),
         );
         let mut event = TelemetryEvent::new(
             LogLevel::Warn,
-            EventType::SecurityArtifactRepinned,
+            event_type,
             digest.get(..32).unwrap_or(&digest),
             digest.get(32..48).unwrap_or(&digest),
-            "artifact_repinned",
+            name,
         );
         event.component = Some(component_id.to_owned());
-        event.message = Some(format!(
-            "{reason}; recompiled the AOT artifact from the verified .wasm and pinned its digest"
-        ));
+        event.message = Some(message.to_owned());
         self.telemetry.emit(&event);
     }
 
