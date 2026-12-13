@@ -1,5 +1,7 @@
 pub mod a2a;
 pub mod admin;
+mod auth;
+pub mod exposure;
 pub mod http;
 
 use std::io;
@@ -15,7 +17,11 @@ use wasmcp_runtime::AccessLevel;
 
 pub use a2a::{A2aGateway, A2aGatewayConfig, ERR_A2A_TASK_NOT_FOUND};
 pub use admin::{AdminConfig, AdminServer, SESSION_TOKEN_HEADER};
+pub use exposure::{Exposure, ListenerKind, check_exposure, is_loopback};
 pub use http::{StreamableHttpConfig, StreamableHttpServer};
+
+/// Maximum request body accepted by every HTTP listener (requirements §10.3, ADR 0003).
+pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 
 /// Latest supported MCP protocol version advertised during negotiation.
 pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-11-25";

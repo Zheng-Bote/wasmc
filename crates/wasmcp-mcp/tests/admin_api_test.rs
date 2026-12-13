@@ -228,6 +228,7 @@ fn test_two_layer_session_auth_across_mcp_http_and_a2a_gateway() {
             StreamableHttpConfig {
                 allowed_origins: Vec::new(),
                 session_store: Some(Arc::clone(&sessions)),
+                bearer_token: None,
             },
         );
         let mcp_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mcp");

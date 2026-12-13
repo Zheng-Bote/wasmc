@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Fail-Closed Network Listener Flags & Diagnostics (`crates/wasmcp-cli`, `crates/wasmcp-mcp`, `crates/wasmcp-telemetry`):**
+  - Added `--mcp-bearer-token` (env `WASMCP_MCP_BEARER_TOKEN`) for MCP Streamable HTTP (`POST`/`GET`/`DELETE /mcp`; under two-layer auth with `--require-session-token`, session tokens use `X-Wasmcp-Session-Token`).
+  - Added `--insecure-bind` override for isolated test networks and `EventType::SecurityInsecureBind` (`"security.insecure_bind"`) emitting a `WARN` telemetry event per unauthenticated non-loopback listener at startup.
+  - Added a `wasmcp doctor` network note reminding operators that listeners default to loopback, non-loopback binds require authentication (ADR 0003), and TLS must be terminated at a reverse proxy.
+
 - **Manifest `workspace_overridable_keys` Allowlist (`crates/wasmcp-runtime`, `components/*/manifest.toml`):**
   - Added `[config].workspace_overridable_keys` to `ComponentManifest` (`ConfigSpec`) and declared non-sensitive overridable keys across built-in component manifests (`agy-connect`, `claude-connect`, `git`, `ollama-connect`, `openrouter-connect`, `ref-agent`, `ref-ts`).
 - **Host-Wide `default_profile` Precedence (`crates/wasmcp-dispatcher`, `crates/wasmcp-cli`):**
@@ -17,6 +22,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added OpenAPI v2.5.1 contract-validated E2E tests (`crates/wasmcp-mcp/tests/opencode_connect_v2_e2e_test.rs`) and optional live service verification (`WASMCP_OPENCODE_LIVE_URL` / `WASMCP_OPENCODE_LIVE_PASSWORD`).
 
 ### Security
+
+- **BREAKING — Fail-Closed Non-Loopback Listeners, Constant-Time Bearer Auth & Body Limits (`crates/wasmcp-cli`, `crates/wasmcp-mcp`, `crates/wasmcp-policy`, `crates/wasmcp-telemetry`, ADR 0003):**
+  - `wasmcp serve` now refuses to start before opening any socket when MCP Streamable HTTP (`--transport http`) or A2A (`--a2a-port`) is bound to a non-loopback address (loopback = `127.0.0.0/8`, `::1`, IPv4-mapped loopback) without client authentication.
+  - **Migration / Breaking Change:** Non-loopback deployments must configure `--mcp-bearer-token` / `--require-session-token` (for MCP HTTP) or `--a2a-bearer-token` (for A2A), or pass `--insecure-bind` on isolated test networks.
+  - Replaced `==` with constant-time SHA-256 digest comparison (`constant_time_token_eq`) for Admin, A2A, and MCP Bearer tokens.
+  - Enforced a `1 MiB` request body limit (`413 Payload Too Large`) on MCP HTTP, A2A, and Admin listeners before parsing.
 
 - **BREAKING — Least-Privilege Merge of Project-Local `.wasmcp.toml` (`crates/wasmcp-runtime`, `crates/wasmcp-policy`, `crates/wasmcp-dispatcher`, `crates/wasmcp-cli`):**
   - Enforced requirements §7.5 rules 1–4 and 6: `.wasmcp.toml` may only set component config keys explicitly listed in `[config].workspace_overridable_keys`; host-only key suffixes (`_api_key`, `_key`, `_token`, `_password`, `_secret`, `_dsn`, `_url`, `_address`, `_host`, `_port`, `_mode`, `_username`, `_user`) are rejected by `wasmcp validate` and `wasmcp install`; project values starting with `secret:`, `env:`, or `keychain:` are refused; SQLite `databases` overrides may only rebind declared aliases inside `$WORKSPACE/` and lower `read_write` to `read_only` (PostgreSQL entries are not accepted); and `wasmcp doctor` validates `.wasmcp.toml` against installed manifests.

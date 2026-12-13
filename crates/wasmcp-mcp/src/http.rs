@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -21,22 +21,82 @@ use wasmcp_dispatcher::{DispatchRequest, Dispatcher, MCP_SESSION_ID_HEADER};
 use wasmcp_policy::SessionStore;
 
 use crate::admin::extract_and_validate_session;
+use crate::auth::bearer_matches;
 
 use crate::{
     DEFAULT_PROTOCOL_VERSION, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
-    ERR_PARSE, ERR_SESSION_INVALID, build_initialize_result, build_progress_notification,
-    build_tool_call_response, build_tools_list_changed_notification, build_tools_list_result,
-    extract_progress_token, generate_session_id, jsonrpc_error, jsonrpc_result,
-    normalize_request_id,
+    ERR_PARSE, ERR_SESSION_INVALID, MAX_REQUEST_BODY_BYTES, build_initialize_result,
+    build_progress_notification, build_tool_call_response, build_tools_list_changed_notification,
+    build_tools_list_result, extract_progress_token, generate_session_id, jsonrpc_error,
+    jsonrpc_result, normalize_request_id,
 };
 
 /// Configuration for the MCP `2025-11-25` Streamable HTTP server.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct StreamableHttpConfig {
     /// Additional allowed `Origin` headers beyond localhost (`localhost`, `127.0.0.1`, `[::1]`).
     pub allowed_origins: Vec<String>,
     /// Optional scoped `SessionStore` enabling two-layer session-token authentication on `/mcp`.
     pub session_store: Option<Arc<SessionStore>>,
+    /// Optional static Bearer token required on every `/mcp` request (`--mcp-bearer-token`);
+    /// never logged or included in `Debug`. Empty or whitespace-only counts as unset.
+    pub bearer_token: Option<String>,
+}
+
+impl std::fmt::Debug for StreamableHttpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamableHttpConfig")
+            .field("allowed_origins", &self.allowed_origins)
+            .field("session_store", &self.session_store)
+            .field(
+                "bearer_token",
+                &self.bearer_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
+}
+
+impl StreamableHttpConfig {
+    fn configured_bearer(&self) -> Option<&str> {
+        self.bearer_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    }
+}
+
+/// Bearer check (ADR 0003 decision 2): `401` + JSON-RPC error without echoing the token.
+fn check_mcp_bearer(headers: &HeaderMap, config: &StreamableHttpConfig) -> Option<Response> {
+    let expected = config.configured_bearer()?;
+    if bearer_matches(headers, expected) {
+        return None;
+    }
+    Some(
+        (
+            StatusCode::UNAUTHORIZED,
+            Json(jsonrpc_error(
+                Value::Null,
+                ERR_SESSION_INVALID,
+                "Unauthorized: missing or invalid MCP Bearer token",
+            )),
+        )
+            .into_response(),
+    )
+}
+
+/// Validates the scoped session token if a `SessionStore` is enforced. With a static Bearer
+/// configured, the session token must come via `X-Wasmcp-Session-Token` (two-layer model).
+fn check_mcp_session(
+    headers: &HeaderMap,
+    config: &StreamableHttpConfig,
+) -> Result<Option<wasmcp_policy::SessionSummary>, Response> {
+    match &config.session_store {
+        Some(store) => {
+            let allow_bearer_fallback = config.configured_bearer().is_none();
+            extract_and_validate_session(headers, store, allow_bearer_fallback).map(Some)
+        }
+        None => Ok(None),
+    }
 }
 
 #[derive(Debug)]
@@ -126,6 +186,7 @@ impl StreamableHttpServer {
                     .post(handle_post_mcp)
                     .delete(handle_delete_mcp),
             )
+            .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
             .with_state(Arc::clone(&self.state))
     }
 
@@ -212,13 +273,12 @@ async fn handle_post_mcp(
     if let Some(resp) = check_origin(&headers, &state.config) {
         return resp;
     }
-    let validated_scoped_session = if let Some(store) = &state.config.session_store {
-        match extract_and_validate_session(&headers, store, true) {
-            Ok(summary) => Some(summary),
-            Err(resp) => return resp,
-        }
-    } else {
-        None
+    if let Some(resp) = check_mcp_bearer(&headers, &state.config) {
+        return resp;
+    }
+    let validated_scoped_session = match check_mcp_session(&headers, &state.config) {
+        Ok(summary) => summary,
+        Err(resp) => return resp,
     };
 
     let parsed: Value = match serde_json::from_slice(&body) {
@@ -522,9 +582,10 @@ async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap)
     if let Some(resp) = check_origin(&headers, &state.config) {
         return resp;
     }
-    if let Some(store) = &state.config.session_store
-        && let Err(resp) = extract_and_validate_session(&headers, store, true)
-    {
+    if let Some(resp) = check_mcp_bearer(&headers, &state.config) {
+        return resp;
+    }
+    if let Err(resp) = check_mcp_session(&headers, &state.config) {
         return resp;
     }
 
@@ -584,9 +645,10 @@ async fn handle_delete_mcp(State(state): State<Arc<HttpState>>, headers: HeaderM
     if let Some(resp) = check_origin(&headers, &state.config) {
         return resp;
     }
-    if let Some(store) = &state.config.session_store
-        && let Err(resp) = extract_and_validate_session(&headers, store, true)
-    {
+    if let Some(resp) = check_mcp_bearer(&headers, &state.config) {
+        return resp;
+    }
+    if let Err(resp) = check_mcp_session(&headers, &state.config) {
         return resp;
     }
 

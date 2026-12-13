@@ -1278,6 +1278,131 @@ fn test_profile_precedence_cli_host_workspace() {
     assert!(err.contains("`p-ws` not found"), "{err}");
 }
 
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind free port")
+        .local_addr()
+        .expect("local addr")
+        .port()
+}
+
+// fail-closed-listeners AC-1: `serve` refuses an unauthenticated non-loopback MCP HTTP or A2A listener and names the flag to add
+#[test]
+fn test_cli_serve_refuses_unauthenticated_non_loopback() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let port = free_port().to_string();
+    for (args, flag) in [
+        (
+            vec![
+                "serve",
+                "--transport",
+                "http",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                &port,
+            ],
+            "--mcp-bearer-token",
+        ),
+        (
+            vec!["serve", "--a2a-port", &port, "--a2a-host", "0.0.0.0"],
+            "--a2a-bearer-token",
+        ),
+    ] {
+        let mut child = wasmcp_cmd(reg.path())
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn serve");
+        // A regression would start a server that never exits: fail instead of hanging.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{args:?} was not refused: the server kept running");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert!(!status.success(), "{args:?} must be refused");
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut stderr)
+            .expect("read stderr");
+        assert!(
+            stderr.contains("refusing to expose") && stderr.contains(flag),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+// fail-closed-listeners AC-4: `serve --insecure-bind` starts an unauthenticated non-loopback listener and emits a WARN security.insecure_bind event
+#[test]
+fn test_cli_serve_insecure_bind_warns() {
+    use std::io::{BufRead, BufReader};
+    let reg = TempDir::new().expect("reg tempdir");
+    let port = free_port().to_string();
+    let mut child = wasmcp_cmd(reg.path())
+        .args([
+            "serve",
+            "--transport",
+            "http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            &port,
+            "--insecure-bind",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stderr = child.stderr.take().expect("stderr");
+    let mut seen_event = None;
+    let mut listening = false;
+    for line in BufReader::new(stderr).lines().take(50) {
+        let line = line.expect("stderr line");
+        if line.contains("security.insecure_bind") {
+            seen_event = Some(line.clone());
+        }
+        if line.contains("listening on") {
+            listening = true;
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let event = seen_event.expect("security.insecure_bind event before startup");
+    let parsed: Value = serde_json::from_str(&event).expect("event is JSON");
+    assert_eq!(parsed["level"], "WARN", "{event}");
+    assert!(event.contains(&format!("0.0.0.0:{port}")), "{event}");
+    assert!(listening, "server did not start with --insecure-bind");
+}
+
+// fail-closed-listeners AC-7: `wasmcp doctor` states that TLS must be terminated at a reverse proxy
+#[test]
+fn test_cli_doctor_prints_tls_note() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let out = wasmcp_cmd(reg.path())
+        .arg("doctor")
+        .output()
+        .expect("run doctor");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("reverse proxy") && stdout.contains("ADR 0003"),
+        "{stdout}"
+    );
+}
 // workspace-config-review-followups AC-3: `wasmcp validate .wasmcp.toml` reports the dispatcher's violations against installed manifests
 #[test]
 fn test_cli_validate_workspace_config_against_manifests() {

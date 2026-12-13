@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use wasmcp_policy::{ApprovalStore, DEFAULT_SESSION_TTL, SessionStore, SessionSummary};
 
+use crate::auth::bearer_matches;
 use crate::http::is_origin_allowed;
-use crate::{ERR_SESSION_INVALID, jsonrpc_error};
+use crate::{ERR_SESSION_INVALID, MAX_REQUEST_BODY_BYTES, jsonrpc_error};
 
 /// HTTP header carrying a short-TTL scoped session token issued by `AdminServer` (`POST /sessions`).
 pub const SESSION_TOKEN_HEADER: &str = "x-wasmcp-session-token";
@@ -83,6 +84,7 @@ impl AdminServer {
                 "/approvals/{approval_id}/confirm",
                 post(handle_confirm_approval),
             )
+            .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
             .with_state(Arc::clone(&self.state))
     }
 
@@ -166,13 +168,7 @@ fn check_admin_origin(headers: &HeaderMap, config: &AdminConfig) -> Option<Respo
 }
 
 fn check_admin_bearer(headers: &HeaderMap, config: &AdminConfig) -> Option<Response> {
-    let expected = config.bearer_token.trim();
-    let provided = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim);
-    if provided != Some(expected) {
+    if !bearer_matches(headers, config.bearer_token.trim()) {
         return Some(
             (
                 StatusCode::UNAUTHORIZED,
