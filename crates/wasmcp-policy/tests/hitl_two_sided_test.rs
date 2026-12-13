@@ -157,7 +157,7 @@ fn test_list_reports_states() {
     assert!(json["approval_id"].is_string() && json["state"].is_string());
 }
 
-// hitl-two-sided-decisions AC-6: ADR 0008 is proposed and requirements/arc42 describe the implemented decisions
+// hitl-two-sided-decisions AC-6: ADR 0008 is accepted and requirements/arc42 describe the implemented decisions
 #[test]
 fn test_docs_describe_two_sided_decisions() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -167,7 +167,7 @@ fn test_docs_describe_two_sided_decisions() {
         .to_path_buf();
     let read = |p: &str| std::fs::read_to_string(root.join(p)).expect("read doc");
     let adr = read("docs/adr/0008-local-approval-channel.md");
-    assert!(adr.contains("status: proposed"));
+    assert!(adr.contains("status: accepted"));
     let requirements = read("docs/requirements.md");
     assert!(requirements.contains("`POST /approvals/{id}/reject`)"));
     assert!(requirements.contains("- `approval.rejected`"));

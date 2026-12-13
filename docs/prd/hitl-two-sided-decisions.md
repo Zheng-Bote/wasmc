@@ -40,7 +40,7 @@ Approval challenges fail closed, and decisions are two-sided: confirm, reject, o
 - A rejected challenge is consumed on the agent's next call, which gets a non-retryable `PermissionError` that says the operator rejected it.
 - Telemetry events `approval.confirmed`, `approval.rejected` and `approval.expired` are emitted by the store, so every channel (Admin API now, the IPC endpoint later) reports them the same way.
 - Admin API `GET /approvals` and `POST /approvals/{id}/reject`.
-- ADR 0008 (proposed) for the local IPC channel.
+- ADR 0008 for the local IPC channel (accepted by the owner on 2026-12-13).
 
 ## Non-Goals
 
@@ -54,4 +54,4 @@ Approval challenges fail closed, and decisions are two-sided: confirm, reject, o
 - `AC-3`: An expired challenge is reported as expired on confirm, reject or verify, and then removed. Expiry, rejection and confirmation each emit their own telemetry event (`approval.expired`, `approval.rejected`, `approval.confirmed`) carrying the tool and the `approval_id`.
 - `AC-4`: `list()` returns the non-expired challenges with their state. The Admin API serves `GET /approvals` and `POST /approvals/{id}/reject` behind the existing Origin and Bearer checks.
 - `AC-5`: No MCP or A2A request can confirm or reject an approval. The tools exposed to agents contain no approval operation.
-- `AC-6`: requirements §7.1 and §10.2, arc42, README and CHANGELOG are updated, ADR 0008 is added as proposed, and all quality and SDD gates pass.
+- `AC-6`: requirements §7.1 and §10.2, arc42, README and CHANGELOG are updated, ADR 0008 is added (accepted), and all quality and SDD gates pass.
