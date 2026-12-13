@@ -305,6 +305,26 @@ pub const HOST_ONLY_CONFIG_KEY_SUFFIXES: &[&str] = &[
     "_user",
 ];
 
+/// SHA-256 of the canonical form of a manifest (ADR 0005 decision 1/4): the TOML document is
+/// parsed, the top-level `signature` field is removed, and the result is serialized as compact
+/// JSON with sorted keys. Formatting, comments and key order therefore do not change the digest;
+/// every capability does.
+///
+/// # Errors
+/// Returns [`RuntimeError::Manifest`] if `raw` is not valid TOML or cannot be converted.
+pub fn canonical_manifest_sha256(raw: &str) -> Result<String, RuntimeError> {
+    let mut doc: toml::Value = toml::from_str(raw)
+        .map_err(|e| RuntimeError::Manifest(format!("invalid manifest TOML: {e}")))?;
+    if let Some(table) = doc.as_table_mut() {
+        table.remove("signature");
+    }
+    let json = serde_json::to_value(&doc)
+        .map_err(|e| RuntimeError::Manifest(format!("manifest is not JSON-representable: {e}")))?;
+    let canonical =
+        serde_json::to_string(&json).map_err(|e| RuntimeError::Serialization(e.to_string()))?;
+    Ok(crate::registry::compute_sha256_hex(canonical.as_bytes()))
+}
+
 /// Returns true if `key` names a credential, endpoint or mode switch (host-only).
 #[must_use]
 pub fn is_host_only_config_key(key: &str) -> bool {

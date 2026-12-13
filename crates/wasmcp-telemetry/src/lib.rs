@@ -43,6 +43,14 @@ pub enum EventType {
     /// authentication via `--insecure-bind` (ADR 0003).
     #[serde(rename = "security.insecure_bind")]
     SecurityInsecureBind,
+    /// An AOT artifact was recompiled from the verified `.wasm` and its digest re-pinned
+    /// because it was missing, tampered with, or not pinned yet (ADR 0005).
+    #[serde(rename = "security.artifact_repinned")]
+    SecurityArtifactRepinned,
+    /// The registry root or `config.toml` is more permissive than `0700` / `0600`, which the
+    /// verify-on-load trust model relies on (ADR 0005 decision 3).
+    #[serde(rename = "security.registry_permissions")]
+    SecurityRegistryPermissions,
 }
 
 /// Structured, correlation-ID-linked telemetry event emitted as compact JSON to `stderr`.

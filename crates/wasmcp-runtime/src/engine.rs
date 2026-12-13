@@ -3,10 +3,10 @@ use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 
@@ -30,7 +30,7 @@ use crate::manifest::{
     SqlitePermissions, ToolMetadata,
 };
 use crate::postgres::resolve_postgres_databases;
-use crate::registry::{LockedComponent, Registry};
+use crate::registry::{LockedComponent, Registry, compute_sha256_hex};
 use crate::sqlite::resolve_sqlite_databases;
 use crate::wasi::{
     build_scoped_wasi_ctx, build_zero_capability_wasi_ctx, parse_outbound_allowlist,
@@ -197,13 +197,53 @@ pub struct ExecutionResult {
     pub fuel_consumed: u64,
 }
 
+/// File identity used to decide whether a verified component must be re-verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileIdentity {
+    len: u64,
+    modified: Option<SystemTime>,
+    inode: u64,
+}
+
+impl FileIdentity {
+    fn of(path: &std::path::Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&meta);
+        #[cfg(not(unix))]
+        let inode = 0;
+        Some(Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            inode,
+        })
+    }
+
+    fn of_component(registry: &Registry, locked: &LockedComponent) -> [Option<Self>; 3] {
+        [
+            Self::of(&registry.resolve_path(&locked.wasm_file)),
+            Self::of(&registry.resolve_path(&locked.cwasm_file)),
+            Self::of(&registry.resolve_path(&locked.manifest_file)),
+        ]
+    }
+}
+
+/// A component whose digests were verified when it entered the cache.
+struct LoadedComponent {
+    locked: LockedComponent,
+    manifest: ComponentManifest,
+    component: Component,
+    identity: [Option<FileIdentity>; 3],
+}
+
 /// Shared Wasmtime execution engine with AOT component caching and fresh-store per-call isolation.
 pub struct RuntimeEngine {
     engine: Engine,
     linker: Linker<HostState>,
     http_client: Arc<HostHttpClient>,
     pooling_enabled: bool,
-    component_cache: RwLock<HashMap<(String, String), Component>>,
+    loaded: RwLock<HashMap<String, LoadedComponent>>,
+    verified_loads: AtomicU64,
     telemetry: Arc<dyn TelemetrySink>,
     ticker_alive: Arc<AtomicBool>,
     ticker_thread: Option<JoinHandle<()>>,
@@ -308,7 +348,8 @@ impl RuntimeEngine {
             linker,
             http_client,
             pooling_enabled,
-            component_cache: RwLock::new(HashMap::new()),
+            loaded: RwLock::new(HashMap::new()),
+            verified_loads: AtomicU64::new(0),
             telemetry,
             ticker_alive,
             ticker_thread: Some(ticker_thread),
@@ -496,8 +537,7 @@ impl RuntimeEngine {
         expected_kind: ComponentKind,
     ) -> Result<ExecutionResult, RuntimeError> {
         let start = Instant::now();
-        let (locked, manifest) = req.registry.verify_component(&req.component_id)?;
-        let component = self.load_verified_component(req.registry, &locked)?;
+        let (locked, manifest, component) = self.load_component(req.registry, &req.component_id)?;
 
         let limits = manifest.effective_limits(&req.tool_name);
         let (scoped_config, mut redactor) =
@@ -726,58 +766,146 @@ impl RuntimeEngine {
         self.telemetry.emit_with_redactor(&event, redactor);
     }
 
-    fn load_verified_component(
-        &self,
-        registry: &Registry,
-        locked: &LockedComponent,
-    ) -> Result<Component, RuntimeError> {
-        let cache_key = (locked.id.clone(), locked.sha256.clone());
-        if let Ok(guard) = self.component_cache.read()
-            && let Some(cached) = guard.get(&cache_key)
-        {
-            return Ok(cached.clone());
-        }
-
-        let component = if locked.engine_fingerprint == self.engine_fingerprint() {
-            let cwasm_path = registry.resolve_path(&locked.cwasm_file);
-            if let Ok(cwasm_bytes) = fs::read(&cwasm_path) {
-                match self.deserialize_verified_cwasm(&cwasm_bytes) {
-                    Ok(c) => c,
-                    Err(_) => self.recompile_verified_wasm(registry, locked)?,
-                }
-            } else {
-                self.recompile_verified_wasm(registry, locked)?
-            }
-        } else {
-            self.recompile_verified_wasm(registry, locked)?
-        };
-
-        if let Ok(mut guard) = self.component_cache.write() {
-            guard.insert(cache_key, component.clone());
-        }
-        Ok(component)
+    /// Number of full verifications (digest checks) performed so far; a cache hit does not
+    /// count. Exposed for diagnostics and tests (ADR 0005 decision 2).
+    #[must_use]
+    pub fn verified_loads(&self) -> u64 {
+        self.verified_loads.load(Ordering::Relaxed)
     }
 
-    fn recompile_verified_wasm(
+    /// Returns the verified lock entry, manifest and compiled component for `component_id`.
+    ///
+    /// Digests are checked when the component enters the in-memory cache; later calls only
+    /// `stat` the three files and re-verify if the lock entry or a file identity changed
+    /// (ADR 0005 decisions 1–2).
+    fn load_component(
         &self,
         registry: &Registry,
-        locked: &LockedComponent,
-    ) -> Result<Component, RuntimeError> {
-        let wasm_path = registry.resolve_path(&locked.wasm_file);
-        let wasm_bytes = fs::read(&wasm_path)?;
-        let component = self.compile_component(&wasm_bytes)?;
-        if let Ok(serialized) = component.serialize() {
-            let _ = fs::write(registry.resolve_path(&locked.cwasm_file), serialized);
+        component_id: &str,
+    ) -> Result<(LockedComponent, ComponentManifest, Component), RuntimeError> {
+        let current = registry.get(component_id)?.ok_or_else(|| {
+            RuntimeError::Load(format!("component `{component_id}` is not installed"))
+        })?;
+        // Identity is taken before any read: a change during verification forces a re-check.
+        let identity = FileIdentity::of_component(registry, &current);
+        if let Ok(guard) = self.loaded.read()
+            && let Some(hit) = guard.get(component_id)
+            && hit.locked == current
+            && hit.identity == identity
+        {
+            return Ok((
+                hit.locked.clone(),
+                hit.manifest.clone(),
+                hit.component.clone(),
+            ));
         }
-        Ok(component)
+
+        let verified = registry.verify_component_artifacts(component_id)?;
+        let manifest = verified.manifest;
+        let mut locked = verified.locked;
+        let fingerprint = self.engine_fingerprint();
+        // Pinned only from the manifest text that was just verified and parsed (never a second
+        // read), and only if the entry has no manifest digest yet (v0.3 migration).
+        let manifest_pin = match &locked.manifest_sha256 {
+            Some(_) => None,
+            None => Some(crate::manifest::canonical_manifest_sha256(
+                &verified.manifest_raw,
+            )?),
+        };
+        let verified_cwasm = if locked.engine_fingerprint == fingerprint {
+            registry.verify_cwasm(&locked)?
+        } else {
+            None
+        };
+        let mut identity = identity;
+        let component = match (verified_cwasm, &locked.cwasm_sha256) {
+            (Some(bytes), Some(cwasm_sha256)) => {
+                let component = self.deserialize_verified_cwasm(&bytes)?;
+                if manifest_pin.is_some() {
+                    locked = registry.pin_artifact_digests(
+                        component_id,
+                        cwasm_sha256.clone(),
+                        manifest_pin,
+                        fingerprint,
+                    )?;
+                    self.emit_repinned_event(
+                        component_id,
+                        "the registry entry had no manifest digest; pinned the verified manifest",
+                    );
+                    identity = FileIdentity::of_component(registry, &locked);
+                }
+                component
+            }
+            _ => {
+                // A mere engine upgrade recompiles silently; everything else is reported.
+                let reason = if locked.cwasm_sha256.is_none() || manifest_pin.is_some() {
+                    Some("migrating a v0.3 registry entry: digests were not pinned")
+                } else if locked.engine_fingerprint != fingerprint {
+                    None
+                } else {
+                    Some("AOT artifact missing or digest mismatch")
+                };
+                let component = self.compile_component(&verified.wasm_bytes)?;
+                let serialized = component.serialize().map_err(|e| {
+                    RuntimeError::Load(format!(
+                        "failed to serialize AOT artifact for `{component_id}`: {e}"
+                    ))
+                })?;
+                registry.write_cache_artifact(&locked, &serialized)?;
+                locked = registry.pin_artifact_digests(
+                    component_id,
+                    compute_sha256_hex(&serialized),
+                    manifest_pin,
+                    fingerprint,
+                )?;
+                if let Some(reason) = reason {
+                    self.emit_repinned_event(component_id, reason);
+                }
+                identity = FileIdentity::of_component(registry, &locked);
+                component
+            }
+        };
+
+        self.verified_loads.fetch_add(1, Ordering::Relaxed);
+        if let Ok(mut guard) = self.loaded.write() {
+            guard.insert(
+                component_id.to_owned(),
+                LoadedComponent {
+                    locked: locked.clone(),
+                    manifest: manifest.clone(),
+                    component: component.clone(),
+                    identity,
+                },
+            );
+        }
+        Ok((locked, manifest, component))
+    }
+
+    fn emit_repinned_event(&self, component_id: &str, reason: &str) {
+        let digest = compute_sha256_hex(
+            format!("{component_id}|{reason}|{:?}", SystemTime::now()).as_bytes(),
+        );
+        let mut event = TelemetryEvent::new(
+            LogLevel::Warn,
+            EventType::SecurityArtifactRepinned,
+            digest.get(..32).unwrap_or(&digest),
+            digest.get(32..48).unwrap_or(&digest),
+            "artifact_repinned",
+        );
+        event.component = Some(component_id.to_owned());
+        event.message = Some(format!(
+            "{reason}; recompiled the AOT artifact from the verified .wasm and pinned its digest"
+        ));
+        self.telemetry.emit(&event);
     }
 
     /// Deserializes a host-compiled `.cwasm` artifact previously produced by `Component::serialize()`.
     #[allow(unsafe_code)]
     fn deserialize_verified_cwasm(&self, cwasm_bytes: &[u8]) -> Result<Component, RuntimeError> {
-        // SAFETY: `cwasm_bytes` is loaded strictly from the local registry's own cache directory
-        // after verifying the corresponding `.wasm` binary's SHA-256 digest in `registry.lock`
-        // and confirming `engine_fingerprint` matches this Wasmtime `Engine` build.
+        // SAFETY: callers pass only bytes returned by `Registry::verify_cwasm`, i.e. bytes whose
+        // SHA-256 equals the `cwasm_sha256` this host pinned when it compiled the artifact from a
+        // verified `.wasm`, and only when the pinned `engine_fingerprint` equals this `Engine`'s.
+        // Anything else is recompiled from the verified `.wasm` instead (ADR 0005).
         unsafe { Component::deserialize(&self.engine, cwasm_bytes) }
             .map_err(|e| RuntimeError::Load(format!("failed to deserialize AOT artifact: {e}")))
     }

@@ -335,6 +335,28 @@ fn emit_insecure_bind(telemetry: &dyn TelemetrySink, kind: ListenerKind, addr: S
     telemetry.emit(&event);
 }
 
+/// Warns at `serve` startup when the registry is more permissive than the verify-on-load trust
+/// model assumes (ADR 0005 decision 3). Existing roots are never changed silently.
+fn emit_registry_permission_warnings(telemetry: &dyn TelemetrySink, registry_root: &Path) {
+    let Ok(registry) = Registry::open(registry_root) else {
+        return;
+    };
+    for problem in registry.permission_problems() {
+        let digest = wasmcp_runtime::compute_sha256_hex(
+            format!("{problem}|{:?}", std::time::SystemTime::now()).as_bytes(),
+        );
+        let mut event = TelemetryEvent::new(
+            LogLevel::Warn,
+            EventType::SecurityRegistryPermissions,
+            digest.get(..32).unwrap_or(&digest),
+            digest.get(32..48).unwrap_or(&digest),
+            "registry_permissions",
+        );
+        event.message = Some(problem);
+        telemetry.emit(&event);
+    }
+}
+
 async fn run_cli(cli: Cli) -> Result<(), String> {
     let registry_root = default_registry_path(cli.registry);
     let telemetry: Arc<dyn TelemetrySink> = Arc::new(StderrSink::new());
@@ -412,6 +434,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     emit_insecure_bind(telemetry.as_ref(), kind, addr);
                 }
             }
+            emit_registry_permission_warnings(telemetry.as_ref(), &registry_root);
 
             let guardrails = GuardrailConfig {
                 read_only_mode,
@@ -862,6 +885,11 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
 
             // 2. Registry & SHA-256 verification.
             let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+            let problems = registry.permission_problems();
+            if !problems.is_empty() {
+                return Err(format!("permissions check failed: {}", problems.join("; ")));
+            }
+            println!("permissions: ok (registry root 0700, config.toml at most 0600)");
             let installed = registry.list().map_err(|e| e.to_string())?;
             let host_config =
                 HostConfigFile::load_optional(&registry_root).map_err(|e| e.to_string())?;
@@ -876,6 +904,19 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 let (locked, manifest) = registry
                     .verify_component(&item.id)
                     .map_err(|e| format!("component `{}` check failed: {e}", item.id))?;
+                // The AOT artifact must match its pinned digest (ADR 0005); an unpinned v0.3
+                // entry is pinned on first use.
+                if locked.cwasm_sha256.is_some()
+                    && registry
+                        .verify_cwasm(&locked)
+                        .map_err(|e| e.to_string())?
+                        .is_none()
+                {
+                    return Err(format!(
+                        "component `{}` check failed: AOT artifact `{}` is missing or does not match its pinned digest (it is recompiled from the verified .wasm on next use)",
+                        item.id, locked.cwasm_file
+                    ));
+                }
                 // Check required host config keys.
                 for req_key in &manifest.config.required_keys {
                     let in_host = host_config

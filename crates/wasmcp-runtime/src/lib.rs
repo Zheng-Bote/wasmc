@@ -21,9 +21,11 @@ pub use manifest::{
     HOST_ONLY_CONFIG_KEY_SUFFIXES, Limits, NetworkPermissions, Permissions,
     PostgresDatabasePermission, PostgresMode, PostgresPermissions, ProcessPermissions,
     SqliteDatabasePermission, SqliteMode, SqlitePermissions, StatePermissions, ToolMetadata,
-    ToolOverride, is_host_only_config_key,
+    ToolOverride, canonical_manifest_sha256, is_host_only_config_key,
 };
-pub use registry::{InstallOptions, LockedComponent, Registry, RegistryLock, compute_sha256_hex};
+pub use registry::{
+    InstallOptions, LockedComponent, Registry, RegistryLock, VerifiedComponent, compute_sha256_hex,
+};
 pub use signing::{
     SigningKeyPair, TRUSTED_KEYS_FILENAME, TrustedKeyEntry, TrustedKeyStore,
     canonical_signing_payload, verify_component_signature,

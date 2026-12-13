@@ -35,6 +35,18 @@ fn fixture_wasm() -> &'static Path {
     .as_path()
 }
 
+/// A registry root with the `0700` mode that `wasmcp doctor` requires (ADR 0005). `TempDir`
+/// follows the process umask (`0755` on a default macOS setup), so the mode is set explicitly.
+fn private_registry_dir() -> TempDir {
+    let dir = TempDir::new().expect("reg tempdir");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).expect("chmod 700");
+    }
+    dir
+}
+
 fn wasmcp_cmd(registry: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_wasmcp"));
     cmd.arg("--registry").arg(registry);
@@ -57,7 +69,7 @@ fn binary_reports_version() {
 // mvp-policy-and-mcp-server AC-10: CLI install, list, info, validate, doctor, call (--dry-run), serve (STDIO), and remove work end-to-end
 #[test]
 fn test_cli_end_to_end_commands() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let ws = TempDir::new().expect("ws tempdir");
     let manifest_dir = TempDir::new().expect("manifest dir");
 
@@ -281,7 +293,7 @@ fn memory_wasm() -> &'static Path {
 // v02-guardrails-and-memory AC-9: CLI serve and call support --read-only-mode, --shadow, and --session-id end-to-end
 #[test]
 fn test_cli_guardrail_flags_and_session_id() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -415,7 +427,7 @@ fn test_cli_guardrail_flags_and_session_id() {
 // v02-streamable-http-and-remote-mcp AC-8: CLI serve --transport http runs Streamable HTTP MCP 2025-11-25 server end-to-end
 #[test]
 fn test_cli_serve_streamable_http_transport() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -525,7 +537,7 @@ fn test_cli_serve_streamable_http_transport() {
 // v02-legacy-stdio-bridge AC-6: CLI doctor, list, and call work end-to-end with a wrapped legacy Python STDIO MCP server in config.toml
 #[test]
 fn test_cli_legacy_stdio_bridge_end_to_end() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let script_dir = TempDir::new().expect("script tempdir");
     let script_path = script_dir.path().join("legacy_cli.py");
 
@@ -564,6 +576,15 @@ tool_prefix = "py"
         ),
     )
     .expect("write config.toml");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            reg.path().join("config.toml"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .expect("chmod config.toml");
+    }
 
     // 1. `wasmcp doctor` reports the configured legacy_stdio bridge.
     let doctor = wasmcp_cmd(reg.path())
@@ -603,7 +624,7 @@ tool_prefix = "py"
 // v02-pooling-and-multilang-ref AC-3: CLI doctor and call support --pooling and --pool-size end-to-end
 #[test]
 fn test_cli_pooling_flags_doctor_and_call() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -662,7 +683,7 @@ fn test_cli_pooling_flags_doctor_and_call() {
 // v03-a2a-gateway AC-5, AC-6: CLI serve --transport http --a2a-port runs MCP Streamable HTTP and A2A Gateway concurrently
 #[test]
 fn test_cli_serve_dual_protocol_mcp_and_a2a_gateway() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
@@ -790,7 +811,7 @@ fn test_cli_serve_dual_protocol_mcp_and_a2a_gateway() {
 // v03-agent-tool-and-topologies AC-6: CLI `wasmcp validate` validates valid multi-agent topologies and fails non-zero on delegation cycles or capability overlaps
 #[test]
 fn test_cli_validate_multi_agent_topologies() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let topo_dir = TempDir::new().expect("topo tempdir");
 
     // 1. Valid topology succeeds and prints topological order
@@ -896,7 +917,7 @@ write_resources = ["$WORKSPACE/db"]
 // v03-admin-api-and-signing AC-5, AC-6: CLI keygen, sign --in-place, trusted_keys require_signed install, and serve --admin-port --require-session-token end-to-end
 #[test]
 fn test_cli_signing_workflow_and_admin_two_layer_auth_serve() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let work = TempDir::new().expect("work tempdir");
 
     // 1. `wasmcp keygen --out <dir>` generates 0600 signing.key + signing.pub
@@ -1106,7 +1127,7 @@ public_key = "{pub_hex}"
 // connectors-cloud-local AC-1: CLI `wasmcp install --allow-outbound` persists explicit remote host:port and rejects wildcards
 #[test]
 fn test_cli_install_allow_outbound_flag() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let manifest_dir = TempDir::new().expect("manifest dir");
     let manifest_path = manifest_dir.path().join("test-tool.toml");
     fs::write(
@@ -1165,7 +1186,7 @@ outbound = ["127.0.0.1:*"]
 // postgres-and-db-write-modes AC-1: CLI `wasmcp install --db-mode` overrides declared SQLite/PostgreSQL alias modes and rejects invalid modes or unknown aliases
 #[test]
 fn test_cli_install_db_mode_flag() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let manifest_dir = TempDir::new().expect("manifest dir");
     let manifest_path = manifest_dir.path().join("pg-test.toml");
     fs::write(
@@ -1238,7 +1259,7 @@ databases = [
 /// Runs `wasmcp call` with optional `--profile`, host and workspace `default_profile`; no
 /// profile exists, so the error names the profile that won the precedence.
 fn profile_winner(cli: Option<&str>, host: Option<&str>, workspace: Option<&str>) -> String {
-    let reg = TempDir::new().expect("reg");
+    let reg = private_registry_dir();
     let ws = TempDir::new().expect("ws");
     std::fs::create_dir_all(reg.path().join("profiles")).expect("profiles dir");
     if let Some(h) = host {
@@ -1289,7 +1310,7 @@ fn free_port() -> u16 {
 // fail-closed-listeners AC-1: `serve` refuses an unauthenticated non-loopback MCP HTTP or A2A listener and names the flag to add
 #[test]
 fn test_cli_serve_refuses_unauthenticated_non_loopback() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let port = free_port().to_string();
     for (args, flag) in [
         (
@@ -1344,7 +1365,7 @@ fn test_cli_serve_refuses_unauthenticated_non_loopback() {
 #[test]
 fn test_cli_serve_insecure_bind_warns() {
     use std::io::{BufRead, BufReader};
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let port = free_port().to_string();
     let mut child = wasmcp_cmd(reg.path())
         .args([
@@ -1387,7 +1408,7 @@ fn test_cli_serve_insecure_bind_warns() {
 // fail-closed-listeners AC-7: `wasmcp doctor` states that TLS must be terminated at a reverse proxy
 #[test]
 fn test_cli_doctor_prints_tls_note() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let out = wasmcp_cmd(reg.path())
         .arg("doctor")
         .output()
@@ -1403,10 +1424,50 @@ fn test_cli_doctor_prints_tls_note() {
         "{stdout}"
     );
 }
+
+// artifact-digest-pinning AC-6: `wasmcp doctor` fails on a group/other-accessible registry root or a config.toml looser than 0600
+#[cfg(unix)]
+#[test]
+fn test_cli_doctor_rejects_loose_registry_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let reg = private_registry_dir();
+    let doctor = |reg: &Path| wasmcp_cmd(reg).arg("doctor").output().expect("run doctor");
+
+    fs::set_permissions(reg.path(), fs::Permissions::from_mode(0o755)).expect("chmod 755");
+    let out = doctor(reg.path());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("permissions check failed") && stderr.contains("700"),
+        "{stderr}"
+    );
+
+    fs::set_permissions(reg.path(), fs::Permissions::from_mode(0o700)).expect("chmod 700");
+    let config = reg.path().join("config.toml");
+    fs::write(&config, "").expect("config.toml");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+    let out = doctor(reg.path());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("config.toml") && stderr.contains("600"),
+        "{stderr}"
+    );
+
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    let out = doctor(reg.path());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("permissions: ok"));
+}
+
 // workspace-config-review-followups AC-3: `wasmcp validate .wasmcp.toml` reports the dispatcher's violations against installed manifests
 #[test]
 fn test_cli_validate_workspace_config_against_manifests() {
-    let reg = TempDir::new().expect("reg tempdir");
+    let reg = private_registry_dir();
     let manifest_dir = TempDir::new().expect("manifest dir");
     let manifest_path = manifest_dir.path().join("test-tool.toml");
     fs::write(

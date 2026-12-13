@@ -369,14 +369,9 @@ pub fn load_installed_manifests(
 ) -> Result<BTreeMap<String, ComponentManifest>, DispatcherError> {
     let mut manifests = BTreeMap::new();
     for locked in registry.list()? {
-        let raw =
-            fs::read_to_string(registry.resolve_path(&locked.manifest_file)).map_err(|e| {
-                DispatcherError::Runtime(RuntimeError::Manifest(format!(
-                    "failed to read manifest for `{}`: {e}",
-                    locked.id
-                )))
-            })?;
-        manifests.insert(locked.id, ComponentManifest::parse_toml(&raw)?);
+        // Digest-checked (ADR 0005): a modified manifest never drives workspace validation.
+        let manifest = registry.load_verified_manifest(&locked)?;
+        manifests.insert(locked.id, manifest);
     }
     Ok(manifests)
 }
@@ -606,14 +601,8 @@ impl Dispatcher {
         let mut installed_manifests: BTreeMap<String, ComponentManifest> = BTreeMap::new();
 
         for locked in installed {
-            let manifest_raw = fs::read_to_string(cfg.registry.resolve_path(&locked.manifest_file))
-                .map_err(|e| {
-                    DispatcherError::Runtime(RuntimeError::Manifest(format!(
-                        "failed to read manifest for `{}`: {e}",
-                        locked.id
-                    )))
-                })?;
-            let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+            // Digest-checked (ADR 0005): a modified manifest never reaches the catalog.
+            let manifest = cfg.registry.load_verified_manifest(&locked)?;
             installed_manifests.insert(locked.id.clone(), manifest.clone());
 
             for tool in locked.tools {

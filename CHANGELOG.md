@@ -23,6 +23,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Executed-Artifact Integrity: `.cwasm` and Manifest Digest Pinning (`crates/wasmcp-runtime`, `crates/wasmcp-cli`, `crates/wasmcp-telemetry`, ADR 0005):**
+  - `registry.lock` now pins `cwasm_sha256` and `manifest_sha256` (canonical manifest: TOML parsed, `signature` removed, key-sorted compact JSON) next to `sha256`.
+  - The AOT artifact is verified before every `unsafe` deserialization; a missing or mismatching `.cwasm` is recompiled from the verified `.wasm`, re-pinned and reported with a `WARN` `security.artifact_repinned` event. A modified installed manifest makes the call fail with `IntegrityError`.
+  - Digests are verified once per load into the in-memory component cache and again only when the lock entry or a file identity (size, mtime, inode) changes, replacing the per-call `.wasm` re-hash.
+  - v0.3 `registry.lock` entries are migrated on first load (fresh AOT compile, both digests pinned, `WARN` event).
+  - The dispatcher reads installed manifests only through the digest check, so a modified manifest no longer drives the tool catalog or `.wasmcp.toml` validation.
+  - `registry.lock` and AOT artifacts are written atomically (unique temporary file with `0600`, `fsync`, rename; symlinks are replaced, not followed) and lock updates are serialized by an advisory file lock (`registry.lock.guard`).
+  - `wasmcp serve` emits a `WARN` `security.registry_permissions` event at startup when the registry root or `config.toml` is too permissive.
+  - **Breaking Change:** New registry roots are created with `0700`; `wasmcp doctor` now fails when the registry root is group/other accessible or `config.toml` is looser than `0600` (fix with `chmod 700 ~/.wasmcp` and `chmod 600 ~/.wasmcp/config.toml`), and also verifies every `.cwasm` digest.
+
 - **BREAKING — Fail-Closed Non-Loopback Listeners, Constant-Time Bearer Auth & Body Limits (`crates/wasmcp-cli`, `crates/wasmcp-mcp`, `crates/wasmcp-policy`, `crates/wasmcp-telemetry`, ADR 0003):**
   - `wasmcp serve` now refuses to start before opening any socket when MCP Streamable HTTP (`--transport http`) or A2A (`--a2a-port`) is bound to a non-loopback address (loopback = `127.0.0.0/8`, `::1`, IPv4-mapped loopback) without client authentication.
   - **Migration / Breaking Change:** Non-loopback deployments must configure `--mcp-bearer-token` / `--require-session-token` (for MCP HTTP) or `--a2a-bearer-token` (for A2A), or pass `--insecure-bind` on isolated test networks.
