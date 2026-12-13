@@ -3,7 +3,9 @@ use std::fs;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use wasmcp_runtime::{ComponentManifest, Limits, SqliteDatabasePermission, SqliteMode};
+use wasmcp_runtime::{
+    ComponentManifest, Limits, SqliteDatabasePermission, SqliteMode, is_host_only_config_key,
+};
 
 use crate::error::PolicyError;
 
@@ -12,6 +14,7 @@ pub const WORKSPACE_CONFIG_FILE: &str = ".wasmcp.toml";
 
 /// Optional project-local configuration discovered under `--workspace`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceConfig {
     #[serde(default)]
     pub default_profile: Option<String>,
@@ -23,6 +26,7 @@ pub struct WorkspaceConfig {
 
 /// Resource limit overrides in `.wasmcp.toml` (merged strictly via least-privilege `min`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceLimits {
     #[serde(default)]
     pub timeout_ms: Option<u64>,
@@ -36,6 +40,7 @@ pub struct WorkspaceLimits {
 
 /// Per-component project-local configuration overrides in `.wasmcp.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct WorkspaceComponentConfig {
     #[serde(default)]
     pub databases: Vec<SqliteDatabasePermission>,
@@ -63,7 +68,12 @@ impl WorkspaceConfig {
         Self::parse_toml(&raw).map(Some)
     }
 
-    /// Validates non-zero resource limit values in `.wasmcp.toml`.
+    /// Registry-free checks of `.wasmcp.toml`: non-zero limits, no host-only config keys, no
+    /// secret references and `$WORKSPACE/`-relative database paths (requirements §7.5).
+    /// Rules that need the installed manifests live in [`Self::validate_against_manifests`].
+    ///
+    /// # Errors
+    /// Returns [`PolicyError::Manifest`] for the first violation.
     pub fn validate(&self) -> Result<(), PolicyError> {
         if let Some(limits) = &self.limits
             && (limits.timeout_ms == Some(0)
@@ -75,8 +85,81 @@ impl WorkspaceConfig {
                 "workspace `.wasmcp.toml` limits must be greater than zero".to_owned(),
             ));
         }
+        for (component_id, ws) in &self.components {
+            let mut keys: Vec<&String> = ws.config.keys().collect();
+            keys.sort();
+            for key in keys {
+                let value = ws.config.get(key).map_or("", String::as_str);
+                check_config_entry(component_id, key, value)?;
+            }
+            for db in &ws.databases {
+                check_workspace_db_path(component_id, &db.alias, &db.path)?;
+            }
+        }
         Ok(())
     }
+}
+
+fn workspace_error(component_id: &str, msg: String) -> PolicyError {
+    PolicyError::Manifest(format!(
+        "{WORKSPACE_CONFIG_FILE}: components.{component_id}: {msg}"
+    ))
+}
+
+fn is_secret_reference(value: &str) -> bool {
+    let lower = value.trim().to_ascii_lowercase();
+    SECRET_REFERENCE_PREFIXES
+        .iter()
+        .any(|p| lower.starts_with(p))
+}
+
+/// Host-only keys and secret references are never accepted from a project (§7.5 rules 2–3).
+fn check_config_entry(component_id: &str, key: &str, value: &str) -> Result<(), PolicyError> {
+    if is_host_only_config_key(key) {
+        return Err(workspace_error(
+            component_id,
+            format!(
+                "config key `{key}` is host-only and may not be set from a project (credentials, endpoints and modes)"
+            ),
+        ));
+    }
+    if is_secret_reference(value) {
+        return Err(workspace_error(
+            component_id,
+            format!("config key `{key}` must not reference a host secret"),
+        ));
+    }
+    Ok(())
+}
+
+/// A project database path names a file inside `$WORKSPACE/` (§7.5 rule 4).
+fn check_workspace_db_path(component_id: &str, alias: &str, path: &str) -> Result<(), PolicyError> {
+    let Some(rel) = path.trim().strip_prefix("$WORKSPACE/") else {
+        return Err(workspace_error(
+            component_id,
+            format!("database `{alias}` path must start with `$WORKSPACE/`"),
+        ));
+    };
+    let rel_path = Path::new(rel);
+    if rel.trim().is_empty()
+        || rel_path.is_absolute()
+        || rel_path.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err(workspace_error(
+            component_id,
+            format!(
+                "database `{alias}` path must name a file inside `$WORKSPACE/` without `..` or root components"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Value prefixes that reference host secrets; a project may never use them (§7.5 rule 3).
@@ -112,15 +195,7 @@ impl WorkspaceConfig {
                     ));
                 }
                 let value = ws.config.get(key).map_or("", String::as_str);
-                let lower = value.trim().to_ascii_lowercase();
-                if SECRET_REFERENCE_PREFIXES
-                    .iter()
-                    .any(|p| lower.starts_with(p))
-                {
-                    return fail(format!(
-                        "config key `{key}` must not reference a host secret"
-                    ));
-                }
+                check_config_entry(component_id, key, value)?;
             }
             let mut seen_aliases = std::collections::BTreeSet::new();
             for db in &ws.databases {
@@ -139,29 +214,7 @@ impl WorkspaceConfig {
                         db.alias
                     ));
                 };
-                let Some(rel) = db.path.trim().strip_prefix("$WORKSPACE/") else {
-                    return fail(format!(
-                        "database `{}` path must start with `$WORKSPACE/`",
-                        db.alias
-                    ));
-                };
-                let rel_path = Path::new(rel);
-                if rel.trim().is_empty()
-                    || rel_path.is_absolute()
-                    || rel_path.components().any(|c| {
-                        matches!(
-                            c,
-                            std::path::Component::ParentDir
-                                | std::path::Component::RootDir
-                                | std::path::Component::Prefix(_)
-                        )
-                    })
-                {
-                    return fail(format!(
-                        "database `{}` path must name a file inside `$WORKSPACE/` without `..` or root components",
-                        db.alias
-                    ));
-                }
+                check_workspace_db_path(component_id, &db.alias, &db.path)?;
                 if declared.mode == SqliteMode::ReadOnly && db.mode == SqliteMode::ReadWrite {
                     return fail(format!(
                         "database `{}` may not widen `read_only` to `read_write`",
@@ -194,7 +247,12 @@ impl WorkspaceConfig {
             .map(|c| {
                 c.config
                     .iter()
-                    .filter(|(k, _)| manifest_config.is_workspace_overridable(k))
+                    .filter(|(k, v)| {
+                        // Defense in depth: holds even if `validate_against_manifests` was skipped.
+                        manifest_config.is_workspace_overridable(k)
+                            && !is_host_only_config_key(k)
+                            && !is_secret_reference(v)
+                    })
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect()
             })

@@ -34,8 +34,7 @@ databases = [{{ alias = "main", path = "$WORKSPACE/data.db", mode = "{sqlite_mod
 
 fn check(toml: &str, sqlite_mode: &str) -> Result<(), String> {
     WorkspaceConfig::parse_toml(toml)
-        .expect("parse")
-        .validate_against_manifests(&manifests(sqlite_mode))
+        .and_then(|cfg| cfg.validate_against_manifests(&manifests(sqlite_mode)))
         .map_err(|e| e.to_string())
 }
 

@@ -1277,3 +1277,92 @@ fn test_profile_precedence_cli_host_workspace() {
     let err = profile_winner(None, None, Some("p-ws"));
     assert!(err.contains("`p-ws` not found"), "{err}");
 }
+
+// workspace-config-review-followups AC-3: `wasmcp validate .wasmcp.toml` reports the dispatcher's violations against installed manifests
+#[test]
+fn test_cli_validate_workspace_config_against_manifests() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let manifest_dir = TempDir::new().expect("manifest dir");
+    let manifest_path = manifest_dir.path().join("test-tool.toml");
+    fs::write(
+        &manifest_path,
+        r#"
+id = "test-tool"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+
+[config]
+optional_keys = ["greeting", "style"]
+workspace_overridable_keys = ["greeting"]
+"#,
+    )
+    .expect("write manifest");
+
+    let validate_ws = |registry: &Path, body: &str| {
+        let ws = TempDir::new().expect("ws tempdir");
+        let path = ws.path().join(".wasmcp.toml");
+        fs::write(&path, body).expect("write .wasmcp.toml");
+        let out = wasmcp_cmd(registry)
+            .args(["validate", path.to_str().expect("utf8")])
+            .output()
+            .expect("run validate");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    // Without a registry only the static checks run.
+    let (ok, stdout, stderr) =
+        validate_ws(reg.path(), "[components.test-tool.config]\nstyle = \"x\"\n");
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("static checks only"), "{stdout}");
+
+    let install_out = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run install");
+    assert!(
+        install_out.status.success(),
+        "install failed: {}",
+        String::from_utf8_lossy(&install_out.stderr)
+    );
+
+    let (ok, stdout, stderr) = validate_ws(
+        reg.path(),
+        "[components.test-tool.config]\ngreeting = \"hi\"\n",
+    );
+    assert!(ok, "{stderr}");
+    assert!(
+        stdout.contains("checked against 1 installed components"),
+        "{stdout}"
+    );
+
+    for (body, needle) in [
+        (
+            "[components.test-tool.config]\nstyle = \"x\"\n",
+            "workspace_overridable_keys",
+        ),
+        (
+            "[components.ghost.config]\ngreeting = \"hi\"\n",
+            "not installed",
+        ),
+        (
+            "[components.test-tool]\ndatabases = [{ alias = \"main\", path = \"$WORKSPACE/a.db\", mode = \"read_only\" }]\n",
+            "not declared",
+        ),
+    ] {
+        let (ok, _, stderr) = validate_ws(reg.path(), body);
+        assert!(!ok, "{body} must be rejected");
+        assert!(
+            stderr.contains(".wasmcp.toml") && stderr.contains(needle),
+            "{needle}: {stderr}"
+        );
+    }
+}

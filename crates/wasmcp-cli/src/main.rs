@@ -681,8 +681,26 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 .map_err(|e| format!("failed to read `{}`: {e}", path.display()))?;
             let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if file_name == ".wasmcp.toml" {
-                let _ = WorkspaceConfig::parse_toml(&raw).map_err(|e| e.to_string())?;
-                println!("valid workspace config: {}", path.display());
+                let ws = WorkspaceConfig::parse_toml(&raw).map_err(|e| e.to_string())?;
+                // Same rules as the dispatcher: cross-check installed manifests when a
+                // registry exists (requirements §7.5).
+                if registry_root.join("registry.lock").exists() {
+                    let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+                    let manifests = wasmcp_dispatcher::load_installed_manifests(&registry)
+                        .map_err(|e| e.to_string())?;
+                    ws.validate_against_manifests(&manifests)
+                        .map_err(|e| e.to_string())?;
+                    println!(
+                        "valid workspace config: {} (checked against {} installed components)",
+                        path.display(),
+                        manifests.len()
+                    );
+                } else {
+                    println!(
+                        "valid workspace config: {} (no registry; static checks only)",
+                        path.display()
+                    );
+                }
             } else if raw.contains("[topology]") {
                 let topology = TopologyManifest::parse_toml(&raw).map_err(|e| e.to_string())?;
                 let external_profiles =
