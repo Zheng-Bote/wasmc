@@ -1309,13 +1309,30 @@ fn test_cli_serve_refuses_unauthenticated_non_loopback() {
             "--a2a-bearer-token",
         ),
     ] {
-        let out = wasmcp_cmd(reg.path())
+        let mut child = wasmcp_cmd(reg.path())
             .args(&args)
             .stdin(Stdio::null())
-            .output()
-            .expect("run serve");
-        assert!(!out.status.success(), "{args:?} must be refused");
-        let stderr = String::from_utf8_lossy(&out.stderr);
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn serve");
+        // A regression would start a server that never exits: fail instead of hanging.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let status = loop {
+            if let Some(status) = child.try_wait().expect("try_wait") {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("{args:?} was not refused: the server kept running");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        assert!(!status.success(), "{args:?} must be refused");
+        let mut stderr = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut stderr)
+            .expect("read stderr");
         assert!(
             stderr.contains("refusing to expose") && stderr.contains(flag),
             "{args:?}: {stderr}"

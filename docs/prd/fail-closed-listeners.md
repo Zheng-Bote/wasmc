@@ -46,4 +46,4 @@ No configuration path yields an unauthenticated non-loopback tool-execution endp
 - `AC-4`: `--insecure-bind` lets AC-1 and AC-2 start without authentication and emits one `WARN` telemetry event per such listener at startup naming the address.
 - `AC-5`: Admin, A2A and MCP Bearer tokens are compared in constant time (equal-length SHA-256 digests with a constant-time equality); behavior for correct, wrong, empty and missing tokens is unchanged.
 - `AC-6`: MCP HTTP, A2A and Admin listeners reject request bodies above 1 MiB with `413` before parsing.
-- `AC-7`: `wasmcp doctor` prints the reverse-proxy TLS note; README, CHANGELOG (BREAKING for unauthenticated non-loopback binds) and arc42 §11 gap 1 are updated; all quality and SDD gates pass.
+- `AC-7`: `wasmcp doctor` prints the reverse-proxy TLS note; README, CHANGELOG (BREAKING for unauthenticated non-loopback binds) and the arc42 §11 listener gap are updated; all quality and SDD gates pass.

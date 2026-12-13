@@ -211,6 +211,7 @@ wasmcp sign <component.wasm> --key <signing.key> [--manifest <manifest.toml>] [-
 - **MCP Bearer token & two-layer auth:** `--mcp-bearer-token` (env `WASMCP_MCP_BEARER_TOKEN`) requires `Authorization: Bearer <token>` on `POST`/`GET`/`DELETE /mcp` (constant-time comparison). When a static Bearer token is configured alongside `--require-session-token`, pass the short-TTL session token in `X-Wasmcp-Session-Token`.
 - **Isolated test override (`--insecure-bind`):** Permits unauthenticated non-loopback binds on isolated test networks only and emits a `WARN` `security.insecure_bind` telemetry event per listener at startup.
 - **Request body limit:** MCP HTTP, A2A, and Admin listeners reject request bodies larger than `1 MiB` with `413 Payload Too Large` before parsing.
+- **Public endpoints:** `GET /healthz` (status, version, tool count, read-only flag) and the A2A Agent Card (`/.well-known/agent-card.json`, lists skills) stay unauthenticated by design; they execute nothing. Embedders using `wasmcp-mcp` directly must call `check_exposure` themselves; the fail-closed rule is enforced by `wasmcp serve`.
 - **TLS:** Native TLS is not built in; terminate TLS at a reverse proxy for non-loopback deployments (`wasmcp doctor` prints this reminder).
 
 ---

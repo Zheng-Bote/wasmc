@@ -366,6 +366,12 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             let mcp_bearer_token = non_empty(mcp_bearer_token);
             let a2a_bearer_token = non_empty(a2a_bearer_token);
             let admin_bearer_token = non_empty(admin_bearer_token);
+            if admin_port.is_some() && admin_bearer_token.is_none() {
+                return Err(
+                    "--admin-port requires --admin-bearer-token (or WASMCP_ADMIN_BEARER_TOKEN)"
+                        .to_owned(),
+                );
+            }
             // Fail closed before anything starts (ADR 0003): no dispatcher, bridge or socket
             // exists yet when an exposure is refused.
             let mut planned: Vec<(ListenerKind, SocketAddr, bool)> = Vec::new();

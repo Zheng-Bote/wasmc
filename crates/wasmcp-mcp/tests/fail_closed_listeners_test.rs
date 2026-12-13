@@ -84,6 +84,10 @@ fn test_mcp_exposure_rule() {
     for exposed in [
         "0.0.0.0:8080",
         "[::]:8080",
+        "[0:0:0:0:0:0:0:0]:8080",
+        "[::ffff:0.0.0.0]:8080",
+        "[fe80::1]:8080",
+        "[fe80::1%2]:8080",
         "192.0.2.10:8080",
         "[::ffff:192.0.2.10]:8080",
     ] {
@@ -175,16 +179,19 @@ fn test_mcp_bearer_token_enforced() {
             assert_eq!(resp.status(), reqwest::StatusCode::UNAUTHORIZED, "{method}");
         }
 
-        let ok = http
-            .post(&url)
-            .header("content-type", "application/json")
-            .header("authorization", format!("Bearer {secret}"))
-            .body(LIST)
-            .send()
-            .await
-            .expect("post");
-        assert_eq!(ok.status(), reqwest::StatusCode::OK);
-        assert!(!ok.text().await.expect("body").contains(secret));
+        // The auth scheme is case-insensitive.
+        for scheme in ["Bearer", "bearer", "BEARER"] {
+            let ok = http
+                .post(&url)
+                .header("content-type", "application/json")
+                .header("authorization", format!("{scheme} {secret}"))
+                .body(LIST)
+                .send()
+                .await
+                .expect("post");
+            assert_eq!(ok.status(), reqwest::StatusCode::OK, "{scheme}");
+            assert!(!ok.text().await.expect("body").contains(secret));
+        }
     });
 }
 

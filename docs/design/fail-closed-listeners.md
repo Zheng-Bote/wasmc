@@ -41,7 +41,8 @@ pub fn check_exposure(kind: ListenerKind, addr: SocketAddr, authenticated: bool,
 - `StreamableHttpConfig` gains `bearer_token: Option<String>` (`Debug` prints `[REDACTED]`, as in `A2aGatewayConfig`).
 - `POST /mcp`, `GET /mcp` (SSE) and `DELETE /mcp`: check the Bearer first (after Origin), `401` + JSON-RPC `-32001`-style error body without echoing the token.
 - Two-layer model (ADR 0003 decision 3): when a Bearer is configured, the session token must come via `X-Wasmcp-Session-Token`; the `Authorization: Bearer` fallback for session tokens is used only when no static Bearer is configured (same rule as A2A today).
-- `/healthz` stays unauthenticated and reveals nothing beyond liveness.
+- `/healthz` stays unauthenticated; it returns status, server version, tool count and the read-only flag, never a secret or tool argument (monitoring contract unchanged). The A2A Agent Card (`/.well-known/agent-card.json`) also stays public per the A2A protocol; it lists skills but executes nothing.
+- The exposure rule is enforced by `wasmcp serve`. Embedders that call `serve_addr` / `serve_listener` of `wasmcp-mcp` directly must call `check_exposure` themselves.
 
 ## 3. Constant-time comparison (`crates/wasmcp-policy/src/secret_eq.rs`, new) — AC-5
 
@@ -62,7 +63,7 @@ pub fn constant_time_token_eq(provided: &str, expected: &str) -> bool
 ## 5. Doctor, README, docs — AC-7
 
 - `wasmcp doctor` prints `network: listeners default to loopback; non-loopback binds require authentication (ADR 0003); TLS is not built in — terminate TLS at a reverse proxy`.
-- README "Security" / serve flags: new flags, fail-closed rule, reverse proxy. CHANGELOG `### Security` (BREAKING: unauthenticated non-loopback binds now fail; migrate with a token or `--insecure-bind`). arc42 §11 gap 1 removed, §10 quality scenario added.
+- README "Security" / serve flags: new flags, fail-closed rule, reverse proxy. CHANGELOG `### Security` (BREAKING: unauthenticated non-loopback binds now fail; migrate with a token or `--insecure-bind`). arc42 §11 listener gap removed (native TLS kept as a separate open gap), §10 quality scenario added.
 
 ## Security & Testing Strategy
 
