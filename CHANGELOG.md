@@ -23,6 +23,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **BREAKING — Signature Payload v2 Covering the Manifest (`crates/wasmcp-runtime`, `crates/wasmcp-cli`, `crates/wasmcp-telemetry`, ADR 0005):**
+  - `wasmcp sign` now signs `wasmcp-v2:{id}:{version}:{wasm_sha256}:{manifest_sha256}`, where `manifest_sha256` is the canonical manifest digest (`signature` excluded); a signed component's capabilities can no longer be widened by editing its manifest. Both `--in-place` and the printed-lines mode sign the manifest as it reads with `sha256` and `signer_public_key` in place.
+  - Install verifies the signature against the manifest as shipped and records its digest as `signed_manifest_sha256` in `registry.lock`; host install overrides (`--allow-outbound`, `--db-mode`) keep working. Load verifies against that digest.
+  - **Breaking Change:** `wasmcp-v1` signatures are rejected (install and load) when `trusted_keys.toml` sets `require_signed = true`; with `require_signed = false` they are accepted with a `WARN` `security.signature_deprecated` event and listed by `wasmcp doctor` (`signatures:` line). Re-sign with `wasmcp sign`.
+  - Library API: `SigningKeyPair::sign_component` takes the manifest digest; `TrustedKeyStore::verify_policy` takes it and returns `SignatureStatus`; new `canonical_signing_payload_v2`, `verify_component_signature_v2`, `canonical_manifest_sha256_of_value`.
+  - The canonical manifest form rejects non-finite floats (`nan`, `inf`), which would otherwise share the JSON `null` form; all other digests are unchanged (golden test).
+
 - **Executed-Artifact Integrity: `.cwasm` and Manifest Digest Pinning (`crates/wasmcp-runtime`, `crates/wasmcp-cli`, `crates/wasmcp-telemetry`, ADR 0005):**
   - `registry.lock` now pins `cwasm_sha256` and `manifest_sha256` (canonical manifest: TOML parsed, `signature` removed, key-sorted compact JSON) next to `sha256`.
   - The AOT artifact is verified before every `unsafe` deserialization; a missing or mismatching `.cwasm` is recompiled from the verified `.wasm`, re-pinned and reported with a `WARN` `security.artifact_repinned` event. A modified installed manifest makes the call fail with `IntegrityError`.

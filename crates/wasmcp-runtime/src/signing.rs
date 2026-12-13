@@ -11,13 +11,41 @@ use crate::error::RuntimeError;
 /// Filename for the host-managed trusted signing key policy under `<registry>/`.
 pub const TRUSTED_KEYS_FILENAME: &str = "trusted_keys.toml";
 
-/// Builds the canonical signing payload bound to component ID, version, and SHA-256 digest.
-///
-/// Binding `id`, `version`, and `sha256` together prevents binary tampering, version rollback,
-/// and component-swap attacks.
+/// Builds the deprecated v1 signing payload `wasmcp-v1:{id}:{version}:{sha256}`, which covers
+/// only the binary. Kept to verify existing v1 signatures (ADR 0005 decision 4).
 #[must_use]
 pub fn canonical_signing_payload(id: &str, version: &str, sha256: &str) -> Vec<u8> {
     format!("wasmcp-v1:{id}:{version}:{sha256}").into_bytes()
+}
+
+/// Builds the v2 signing payload `wasmcp-v2:{id}:{version}:{wasm_sha256}:{manifest_sha256}`.
+///
+/// Binding the binary digest and the canonical manifest digest
+/// ([`crate::canonical_manifest_sha256`], `signature` excluded) means a signature vouches for
+/// the code and for the capabilities its publisher declared; `id` and `version` prevent
+/// component swaps and rollbacks.
+#[must_use]
+pub fn canonical_signing_payload_v2(
+    id: &str,
+    version: &str,
+    wasm_sha256: &str,
+    manifest_sha256: &str,
+) -> Vec<u8> {
+    format!("wasmcp-v2:{id}:{version}:{wasm_sha256}:{manifest_sha256}").into_bytes()
+}
+
+/// Operator-facing notice for components that still carry a `wasmcp-v1` signature.
+pub const SIGNATURE_V1_DEPRECATION: &str = "deprecated wasmcp-v1 signature: it covers only the binary, not the manifest (capabilities); re-sign the component with `wasmcp sign` (wasmcp-v2) — v1 is rejected when trusted_keys.toml sets `require_signed = true`";
+
+/// Result of a successful signature policy check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureStatus {
+    /// No signature (allowed only while `require_signed = false`).
+    Unsigned,
+    /// Valid v1 signature over the binary only; accepted only while `require_signed = false`.
+    V1Deprecated,
+    /// Valid v2 signature over binary and canonical manifest.
+    V2,
 }
 
 /// Ed25519 signing keypair used by `wasmcp keygen` and `wasmcp sign`.
@@ -71,23 +99,73 @@ impl SigningKeyPair {
         hex::encode(self.signing_key.verifying_key().to_bytes())
     }
 
-    /// Signs the canonical `"wasmcp-v1:<id>:<version>:<sha256>"` payload and returns
-    /// a lowercase 128-char hex Ed25519 signature.
+    /// Signs the v2 payload ([`canonical_signing_payload_v2`]) and returns a lowercase
+    /// 128-char hex Ed25519 signature.
     #[must_use]
-    pub fn sign_component(&self, id: &str, version: &str, sha256: &str) -> String {
-        let payload = canonical_signing_payload(id, version, sha256);
+    pub fn sign_component(
+        &self,
+        id: &str,
+        version: &str,
+        wasm_sha256: &str,
+        manifest_sha256: &str,
+    ) -> String {
+        let payload = canonical_signing_payload_v2(id, version, wasm_sha256, manifest_sha256);
         let sig: Signature = self.signing_key.sign(&payload);
+        hex::encode(sig.to_bytes())
+    }
+
+    /// Signs the deprecated v1 payload. Only for tests and migration tooling.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn sign_component_v1(&self, id: &str, version: &str, sha256: &str) -> String {
+        let sig: Signature = self
+            .signing_key
+            .sign(&canonical_signing_payload(id, version, sha256));
         hex::encode(sig.to_bytes())
     }
 }
 
-/// Verifies an Ed25519 component signature strictly (`verify_strict`) against `public_key_hex`.
+/// Verifies a v1 Ed25519 component signature strictly (`verify_strict`) against `public_key_hex`.
 pub fn verify_component_signature(
     public_key_hex: &str,
     id: &str,
     version: &str,
     sha256: &str,
     signature_hex: &str,
+) -> Result<(), RuntimeError> {
+    verify_payload(
+        public_key_hex,
+        id,
+        version,
+        signature_hex,
+        &canonical_signing_payload(id, version, sha256),
+    )
+}
+
+/// Verifies a v2 Ed25519 component signature strictly (`verify_strict`) against `public_key_hex`.
+pub fn verify_component_signature_v2(
+    public_key_hex: &str,
+    id: &str,
+    version: &str,
+    wasm_sha256: &str,
+    manifest_sha256: &str,
+    signature_hex: &str,
+) -> Result<(), RuntimeError> {
+    verify_payload(
+        public_key_hex,
+        id,
+        version,
+        signature_hex,
+        &canonical_signing_payload_v2(id, version, wasm_sha256, manifest_sha256),
+    )
+}
+
+fn verify_payload(
+    public_key_hex: &str,
+    id: &str,
+    version: &str,
+    signature_hex: &str,
+    payload: &[u8],
 ) -> Result<(), RuntimeError> {
     let pk_bytes = hex::decode(public_key_hex.trim()).map_err(|e| {
         RuntimeError::Integrity(format!("invalid signer_public_key hex for `{id}`: {e}"))
@@ -110,9 +188,8 @@ pub fn verify_component_signature(
     })?;
     let signature = Signature::from_bytes(&sig_arr);
 
-    let payload = canonical_signing_payload(id, version, sha256);
     verifying_key
-        .verify_strict(&payload, &signature)
+        .verify_strict(payload, &signature)
         .map_err(|e| {
             RuntimeError::Integrity(format!(
                 "Ed25519 signature verification failed for component `{id}` v{version}: {e}"
@@ -184,24 +261,47 @@ impl TrustedKeyStore {
             .any(|entry| entry.public_key.trim().eq_ignore_ascii_case(needle))
     }
 
-    /// Enforces signature and trust-store policy for a component binary.
+    /// Enforces signature and trust-store policy for a component.
+    ///
+    /// `manifest_sha256` is the canonical digest of the manifest the publisher signed; with it a
+    /// v2 signature is accepted. A v1 signature (binary only) is accepted as
+    /// [`SignatureStatus::V1Deprecated`] while `require_signed = false` and rejected otherwise.
+    /// The payloads carry distinct domain prefixes, so trying v2 first cannot mix them up.
     pub fn verify_policy(
         &self,
         id: &str,
         version: &str,
         sha256: &str,
+        manifest_sha256: Option<&str>,
         signer_public_key: Option<&str>,
         signature: Option<&str>,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<SignatureStatus, RuntimeError> {
         match (signature, signer_public_key) {
             (Some(sig), Some(pk)) => {
-                verify_component_signature(pk, id, version, sha256, sig)?;
+                let v2 = manifest_sha256.is_some_and(|m| {
+                    verify_component_signature_v2(pk, id, version, sha256, m, sig).is_ok()
+                });
+                let status = if v2 {
+                    SignatureStatus::V2
+                } else {
+                    verify_component_signature(pk, id, version, sha256, sig).map_err(|_| {
+                        RuntimeError::Integrity(format!(
+                            "Ed25519 signature verification failed for component `{id}` v{version}: the signature matches neither the binary and manifest (wasmcp-v2) nor the binary (wasmcp-v1); was the manifest changed after signing?"
+                        ))
+                    })?;
+                    if self.require_signed {
+                        return Err(RuntimeError::Integrity(format!(
+                            "component `{id}` carries a deprecated wasmcp-v1 signature that does not cover its manifest; {TRUSTED_KEYS_FILENAME} enforces `require_signed = true`: re-sign it with `wasmcp sign`"
+                        )));
+                    }
+                    SignatureStatus::V1Deprecated
+                };
                 if (self.require_signed || !self.keys.is_empty()) && !self.is_trusted(pk) {
                     return Err(RuntimeError::Integrity(format!(
                         "component `{id}` is signed by untrusted key `{pk}` (not listed in {TRUSTED_KEYS_FILENAME})"
                     )));
                 }
-                Ok(())
+                Ok(status)
             }
             (Some(_), None) => Err(RuntimeError::Integrity(format!(
                 "component `{id}` declares `signature` without `signer_public_key`"
@@ -215,7 +315,7 @@ impl TrustedKeyStore {
                         "unsigned component `{id}` rejected: {TRUSTED_KEYS_FILENAME} enforces `require_signed = true`"
                     )));
                 }
-                Ok(())
+                Ok(SignatureStatus::Unsigned)
             }
         }
     }

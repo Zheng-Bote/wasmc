@@ -51,6 +51,10 @@ pub enum EventType {
     /// verify-on-load trust model relies on (ADR 0005 decision 3).
     #[serde(rename = "security.registry_permissions")]
     SecurityRegistryPermissions,
+    /// A component carries a deprecated `wasmcp-v1` signature that does not cover its manifest
+    /// (ADR 0005 decision 4).
+    #[serde(rename = "security.signature_deprecated")]
+    SecuritySignatureDeprecated,
 }
 
 /// Structured, correlation-ID-linked telemetry event emitted as compact JSON to `stderr`.

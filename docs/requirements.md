@@ -620,7 +620,7 @@ wasmcp install git.wasm
 
 Actions:
 1. Validate component binary (WASI Preview 2 Component Model & `wasmcp-tool` world check) and manifest schema.
-2. Compute and pin the binary's **SHA-256 digest** (matching manifest `sha256` if specified). If the component is signed, verify the Ed25519 signature over the binary digest **and** the canonical manifest digest (§10.2 layer 1, ADR 0005), so that capabilities cannot be widened by editing a signed component's manifest.
+2. Compute and pin the binary's **SHA-256 digest** (matching manifest `sha256` if specified). If the component is signed, verify the Ed25519 signature over the binary digest **and** the canonical manifest digest (§10.2 layer 1, ADR 0005), so that capabilities cannot be widened by editing a signed component's manifest. The payload is `wasmcp-v2:{id}:{version}:{wasm_sha256}:{manifest_sha256}` over the manifest as shipped (before host install overrides; its digest is recorded as `signed_manifest_sha256`). A deprecated `wasmcp-v1` signature (binary only) is accepted with a `security.signature_deprecated` warning while `require_signed = false` and rejected when `require_signed = true`.
 3. Instantiate the component in a zero-capability sandbox, invoke `get-tools()`, and validate all returned JSON Schemas (`input-schema` / `output-schema`).
 4. Pre-compile the AOT artifact (`*.cwasm`) into `~/.wasmcp/cache/`, store the component and manifest, and update `registry.lock` with pinned hashes (`sha256`, `cwasm_sha256`, `manifest_sha256`; ADR 0005) and cached tool metadata.
 
@@ -1021,7 +1021,7 @@ The MVP is considered complete when:
 - Unified `AgentTool` (local WASM sub-agents) and `A2ATool` (remote A2A skill proxies)
 - Declarative multi-agent topology manifests with static DAG cycle & capability-overlap validation
 - Isolated Admin API with Bearer auth and short-TTL scoped sessions
-- Component signing (Ed25519 over the binary digest, payload `wasmcp-v1`; binding the manifest digest follows in v0.4, ADR 0005) and remote component registry
+- Component signing (Ed25519 over the binary digest, payload `wasmcp-v1`; replaced in v0.4 by `wasmcp-v2` over the binary and canonical manifest digests, ADR 0005) and remote component registry
 
 ## Version 0.4 — Security Hardening (Prerequisite for v1.0)
 Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, tenancy, and the policy engine build on them:

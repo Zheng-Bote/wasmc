@@ -11,7 +11,7 @@ use crate::manifest::{
     ComponentKind, ComponentManifest, PostgresMode, SqliteMode, ToolMetadata,
     canonical_manifest_sha256,
 };
-use crate::signing::TrustedKeyStore;
+use crate::signing::{SignatureStatus, TrustedKeyStore};
 use crate::wasi::parse_outbound_allowlist;
 
 /// Current `registry.lock` schema version.
@@ -62,6 +62,8 @@ pub struct VerifiedComponent {
     pub wasm_bytes: Vec<u8>,
     /// The manifest text whose canonical digest was checked (if pinned).
     pub manifest_raw: String,
+    /// Outcome of the signature policy check.
+    pub signature: SignatureStatus,
 }
 
 /// Replaces `path` atomically: writes a uniquely named temporary file in the same directory
@@ -128,6 +130,10 @@ pub struct LockedComponent {
     /// `None` for entries written by v0.3; pinned on first load.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_sha256: Option<String>,
+    /// Canonical digest of the manifest the publisher signed with a `wasmcp-v2` signature
+    /// (before host install overrides). `None` for unsigned components and v1 signatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_manifest_sha256: Option<String>,
     #[serde(default)]
     pub tools: Vec<ToolMetadata>,
 }
@@ -295,6 +301,9 @@ impl Registry {
             ))
         })?;
         let mut manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+        // Digest of the manifest exactly as the publisher shipped (and possibly signed) it,
+        // before any host-side install override (ADR 0005 decision 4).
+        let publisher_manifest_sha256 = canonical_manifest_sha256(&manifest_raw)?;
 
         let trimmed_extras: Vec<String> = options
             .extra_outbound
@@ -360,10 +369,11 @@ impl Registry {
         }
 
         let trusted_keys = TrustedKeyStore::load_optional(&self.root)?;
-        trusted_keys.verify_policy(
+        let signature_status = trusted_keys.verify_policy(
             &manifest.id,
             &manifest.version,
             &sha256,
+            Some(&publisher_manifest_sha256),
             manifest.signer_public_key.as_deref(),
             manifest.signature.as_deref(),
         )?;
@@ -422,6 +432,8 @@ impl Registry {
             engine_fingerprint: engine.engine_fingerprint(),
             cwasm_sha256: Some(cwasm_sha256),
             manifest_sha256: Some(manifest_sha256),
+            signed_manifest_sha256: (signature_status == SignatureStatus::V2)
+                .then_some(publisher_manifest_sha256),
             tools: effective_tools,
         };
 
@@ -500,10 +512,11 @@ impl Registry {
         let _ = manifest.apply_tool_overrides(&locked.tools)?;
 
         let trusted_keys = TrustedKeyStore::load_optional(&self.root)?;
-        trusted_keys.verify_policy(
+        let signature = trusted_keys.verify_policy(
             &locked.id,
             &locked.version,
             &actual_sha,
+            locked.signed_manifest_sha256.as_deref(),
             locked
                 .signer_public_key
                 .as_deref()
@@ -519,6 +532,7 @@ impl Registry {
             manifest,
             wasm_bytes,
             manifest_raw,
+            signature,
         })
     }
 

@@ -19,7 +19,7 @@ use wasmcp_policy::{
 };
 use wasmcp_runtime::{
     ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine, SigningKeyPair,
-    compute_sha256_hex,
+    canonical_manifest_sha256, canonical_manifest_sha256_of_value, compute_sha256_hex,
 };
 use wasmcp_telemetry::{EventType, LogLevel, StderrSink, TelemetryEvent, TelemetrySink};
 
@@ -202,7 +202,8 @@ enum Commands {
         #[arg(long, default_value = ".")]
         out: PathBuf,
     },
-    /// Sign a compiled `.wasm` component with an Ed25519 private key over `"wasmcp-v1:<id>:<version>:<sha256>"`.
+    /// Sign a compiled `.wasm` component and its manifest with an Ed25519 private key over
+    /// `"wasmcp-v2:<id>:<version>:<sha256>:<manifest_sha256>"` (canonical manifest, ADR 0005).
     Sign {
         /// Path to the compiled `.wasm` component binary.
         component: PathBuf,
@@ -695,6 +696,13 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             if !db_mode.is_empty() {
                 extras.push(format!("db modes: {}", db_mode.join(", ")));
             }
+            if locked.signature.is_some() && locked.signed_manifest_sha256.is_none() {
+                eprintln!(
+                    "warning: component `{}`: {}",
+                    locked.id,
+                    wasmcp_runtime::SIGNATURE_V1_DEPRECATION
+                );
+            }
             if extras.is_empty() {
                 println!(
                     "installed component `{}` v{} (sha256: {}, {} tools)",
@@ -948,6 +956,26 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 installed.len(),
                 all_tools.len()
             );
+            let v2 = installed
+                .iter()
+                .filter(|c| c.signed_manifest_sha256.is_some())
+                .count();
+            let v1: Vec<&str> = installed
+                .iter()
+                .filter(|c| c.signature.is_some() && c.signed_manifest_sha256.is_none())
+                .map(|c| c.id.as_str())
+                .collect();
+            println!(
+                "signatures: {v2} wasmcp-v2, {} deprecated wasmcp-v1, {} unsigned",
+                v1.len(),
+                installed.len() - v2 - v1.len()
+            );
+            for id in v1 {
+                println!(
+                    "  warning: component `{id}`: {}",
+                    wasmcp_runtime::SIGNATURE_V1_DEPRECATION
+                );
+            }
 
             // 3. Profile consistency checks.
             let profiles = ProfileBundle::load_from_dir(&registry_root.join("profiles"))
@@ -1016,12 +1044,19 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 .map_err(|e| format!("failed to read private key `{}`: {e}", key.display()))?;
             let pair = SigningKeyPair::from_secret_hex(&key_raw).map_err(|e| e.to_string())?;
             let public_key = pair.public_key_hex();
-            let signature = pair.sign_component(&parsed.id, &parsed.version, &sha256);
-
             if in_place {
+                // Sign exactly the manifest that is written: serialize it with `sha256` and
+                // `signer_public_key` set; the canonical digest ignores `signature`.
                 parsed.sha256 = Some(sha256.clone());
                 parsed.signer_public_key = Some(public_key.clone());
-                parsed.signature = Some(signature.clone());
+                parsed.signature = None;
+                let unsigned = toml::to_string_pretty(&parsed)
+                    .map_err(|e| format!("failed to serialize signed manifest: {e}"))?;
+                let manifest_sha256 =
+                    canonical_manifest_sha256(&unsigned).map_err(|e| e.to_string())?;
+                let signature =
+                    pair.sign_component(&parsed.id, &parsed.version, &sha256, &manifest_sha256);
+                parsed.signature = Some(signature);
                 let updated = toml::to_string_pretty(&parsed)
                     .map_err(|e| format!("failed to serialize signed manifest: {e}"))?;
                 fs::write(&manifest_path, updated)
@@ -1033,6 +1068,25 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     parsed.version
                 );
             } else {
+                // Digest of the manifest as it reads once the three printed lines are added.
+                let mut doc: toml::Value = toml::from_str(&manifest_raw)
+                    .map_err(|e| format!("invalid manifest TOML: {e}"))?;
+                let table = doc
+                    .as_table_mut()
+                    .ok_or_else(|| "manifest must be a TOML table".to_owned())?;
+                table.insert("sha256".to_owned(), toml::Value::String(sha256.clone()));
+                table.insert(
+                    "signer_public_key".to_owned(),
+                    toml::Value::String(public_key.clone()),
+                );
+                let manifest_sha256 =
+                    canonical_manifest_sha256_of_value(&doc).map_err(|e| e.to_string())?;
+                let signature =
+                    pair.sign_component(&parsed.id, &parsed.version, &sha256, &manifest_sha256);
+                println!("# add these top-level lines before the first [table] of the manifest;");
+                println!(
+                    "# the signature (wasmcp-v2) covers the binary and every other manifest field"
+                );
                 println!("sha256 = \"{sha256}\"");
                 println!("signer_public_key = \"{public_key}\"");
                 println!("signature = \"{signature}\"");

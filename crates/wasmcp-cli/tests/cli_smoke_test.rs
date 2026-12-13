@@ -1464,6 +1464,128 @@ fn test_cli_doctor_rejects_loose_registry_permissions() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("permissions: ok"));
 }
 
+// manifest-signature-v2 AC-1: `wasmcp sign` with and without --in-place produces wasmcp-v2 signatures that install under require_signed = true
+#[test]
+fn test_cli_sign_v2_both_modes_install_under_require_signed() {
+    let work = TempDir::new().expect("work");
+    let keygen = wasmcp_cmd(work.path())
+        .args(["keygen", "--out", work.path().to_str().expect("utf8")])
+        .output()
+        .expect("keygen");
+    assert!(keygen.status.success());
+    let key_path = work.path().join("signing.key");
+    let pub_hex = fs::read_to_string(work.path().join("signing.pub"))
+        .expect("pub")
+        .trim()
+        .to_owned();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf();
+    let original =
+        fs::read_to_string(root.join("components/memory/manifest.toml")).expect("memory manifest");
+
+    let install_strict = |manifest: &Path| {
+        let reg = private_registry_dir();
+        fs::write(
+            reg.path().join("trusted_keys.toml"),
+            format!("require_signed = true\n\n[keys.cli]\npublic_key = \"{pub_hex}\"\n"),
+        )
+        .expect("trusted_keys.toml");
+        let out = wasmcp_cmd(reg.path())
+            .args([
+                "install",
+                memory_wasm().to_str().expect("utf8"),
+                "--manifest",
+                manifest.to_str().expect("utf8"),
+            ])
+            .output()
+            .expect("install");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            reg,
+        )
+    };
+    let sign = |manifest: &Path, in_place: bool| {
+        let mut cmd = wasmcp_cmd(work.path());
+        cmd.args([
+            "sign",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest.to_str().expect("utf8"),
+            "--key",
+            key_path.to_str().expect("utf8"),
+        ]);
+        if in_place {
+            cmd.arg("--in-place");
+        }
+        let out = cmd.output().expect("sign");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+
+    // --in-place
+    let in_place = work.path().join("in-place.toml");
+    fs::write(&in_place, &original).expect("copy");
+    sign(&in_place, true);
+    let (ok, stderr, reg) = install_strict(&in_place);
+    assert!(ok, "{stderr}");
+    assert!(!stderr.contains("deprecated"), "{stderr}");
+    // manifest-signature-v2 AC-6: doctor summarizes the signature versions
+    let doctor = wasmcp_cmd(reg.path())
+        .arg("doctor")
+        .output()
+        .expect("doctor");
+    let stdout = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        stdout.contains("signatures: 1 wasmcp-v2, 0 deprecated wasmcp-v1, 0 unsigned"),
+        "{stdout}"
+    );
+
+    // printed lines pasted before the first table
+    let pasted = work.path().join("pasted.toml");
+    fs::write(&pasted, &original).expect("copy");
+    let lines: String = sign(&pasted, false)
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let split = original.find("\n[").map_or(original.len(), |i| i + 1);
+    fs::write(
+        &pasted,
+        format!("{}{lines}{}", &original[..split], &original[split..]),
+    )
+    .expect("paste");
+    let (ok, stderr, _reg) = install_strict(&pasted);
+    assert!(ok, "{stderr}");
+
+    // a capability added after signing breaks the signature
+    let widened = work.path().join("widened.toml");
+    fs::write(
+        &widened,
+        fs::read_to_string(&in_place)
+            .expect("signed")
+            .replacen(
+                "[permissions.network]",
+                "[permissions.network]\n# widened",
+                1,
+            )
+            .replace("outbound = []", "outbound = [\"evil.example:443\"]"),
+    )
+    .expect("widen");
+    let widened_text = fs::read_to_string(&widened).expect("widened");
+    assert!(widened_text.contains("evil.example"), "{widened_text}");
+    let (ok, stderr, _reg) = install_strict(&widened);
+    assert!(!ok, "widened manifest must not install");
+    assert!(stderr.contains("signature"), "{stderr}");
+}
+
 // workspace-config-review-followups AC-3: `wasmcp validate .wasmcp.toml` reports the dispatcher's violations against installed manifests
 #[test]
 fn test_cli_validate_workspace_config_against_manifests() {

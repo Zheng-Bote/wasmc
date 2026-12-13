@@ -206,6 +206,8 @@ wasmcp keygen [--out <dir>]
 wasmcp sign <component.wasm> --key <signing.key> [--manifest <manifest.toml>] [--in-place]
 ```
 
+`wasmcp sign` produces `wasmcp-v2` signatures over the binary **and** the canonical manifest (everything except `signature`), so a signed component's capabilities cannot be widened by editing its manifest. Older `wasmcp-v1` signatures (binary only) still install with a deprecation warning while `trusted_keys.toml` sets `require_signed = false`, and are rejected when it sets `require_signed = true`; re-sign them with `wasmcp sign`.
+
 ### Network Listeners & Authentication
 
 - **Fail-closed non-loopback binds:** MCP Streamable HTTP (`--transport http`) and A2A (`--a2a-port`) default to `127.0.0.1` and refuse to start on any non-loopback address without client authentication (loopback = `127.0.0.0/8`, `::1`, and IPv4-mapped loopback). Configure `--mcp-bearer-token` or `--require-session-token` for MCP HTTP, and `--a2a-bearer-token` for A2A (the Admin API always requires `--admin-bearer-token`).
