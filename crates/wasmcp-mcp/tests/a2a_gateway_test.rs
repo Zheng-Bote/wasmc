@@ -739,3 +739,75 @@ max_access_level = "read_only"
         }
     });
 }
+
+// hitl-two-sided-decisions AC-5: the A2A channel exposes no approval operation
+#[test]
+fn test_a2a_gateway_has_no_approval_methods() {
+    block_on(async {
+        let reg_dir = TempDir::new().expect("reg dir");
+        let registry = Registry::open(reg_dir.path()).expect("open registry");
+        let sink = Arc::new(BufferSink::new());
+        let engine = Arc::new(
+            RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
+                .expect("engine"),
+        );
+        let approvals = Arc::new(ApprovalStore::new());
+        let challenge = approvals
+            .issue(
+                "wipe",
+                &json!({}),
+                None,
+                std::time::Duration::from_secs(60),
+                "destructive",
+            )
+            .expect("issue");
+        let dispatcher = Arc::new(
+            Dispatcher::new(DispatcherConfig {
+                registry,
+                engine,
+                profile: None,
+                workspace_dir: None,
+                workspace_config: None,
+                host_config: HostConfigFile::default(),
+                approval_store: Arc::clone(&approvals),
+                guardrails: GuardrailConfig::default(),
+                telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
+            })
+            .expect("dispatcher"),
+        );
+        let bearer = "a2a-approvals-secret-77";
+        let (addr, _handle) = spawn_gateway(
+            dispatcher,
+            A2aGatewayConfig {
+                bearer_token: Some(bearer.to_owned()),
+                ..A2aGatewayConfig::default()
+            },
+        )
+        .await;
+        let http = reqwest::Client::new();
+        for (i, method) in ["approvals/confirm", "approvals/reject", "approvals/list"]
+            .into_iter()
+            .enumerate()
+        {
+            let resp: Value = http
+                .post(format!("http://{addr}/"))
+                .bearer_auth(bearer)
+                .json(&json!({
+                    "jsonrpc": "2.0",
+                    "id": i,
+                    "method": method,
+                    "params": { "approval_id": challenge.approval_id },
+                }))
+                .send()
+                .await
+                .expect("post")
+                .json()
+                .await
+                .expect("json");
+            assert_eq!(resp["error"]["code"], -32601, "{method}: {resp}");
+        }
+        let entries = approvals.list().expect("list");
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].state, wasmcp_policy::ApprovalState::Pending);
+    });
+}

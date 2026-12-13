@@ -51,6 +51,13 @@ fn fixture_wasm() -> &'static Path {
 }
 
 fn setup_dispatcher(profile_toml: Option<(&str, &str)>) -> (TempDir, Arc<Dispatcher>) {
+    setup_dispatcher_with_store(profile_toml, ApprovalStore::new())
+}
+
+fn setup_dispatcher_with_store(
+    profile_toml: Option<(&str, &str)>,
+    approval_store: ApprovalStore,
+) -> (TempDir, Arc<Dispatcher>) {
     let reg_dir = TempDir::new().expect("tempdir");
     let registry = Registry::open(reg_dir.path()).expect("open registry");
     let sink = Arc::new(BufferSink::new());
@@ -93,7 +100,7 @@ max_output_bytes = 65536
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile::default(),
-            approval_store: Arc::new(ApprovalStore::new()),
+            approval_store: Arc::new(approval_store),
             guardrails: GuardrailConfig::default(),
             telemetry: sink,
         })
@@ -310,4 +317,149 @@ fn test_mcp_tools_call_non_fatal_errors_and_cancellation() {
     )
     .expect("json");
     assert_eq!(cancel_body["error_category"], "CancelledError");
+}
+
+fn tool_body(response: &Value) -> Value {
+    serde_json::from_str(
+        response["result"]["content"][0]["text"]
+            .as_str()
+            .expect("text"),
+    )
+    .expect("error json")
+}
+
+// hitl-two-sided-decisions AC-5: the agent's MCP channel can neither list, confirm nor reject approvals
+#[test]
+fn test_mcp_channel_cannot_decide_approvals() {
+    let (_dir, dispatcher) = setup_dispatcher(None);
+    let server = Arc::new(McpServer::new(Arc::clone(&dispatcher)));
+    let responses = block_on(exchange_lines(
+        Arc::clone(&server),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fail_domain","arguments":{"retryable":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        ],
+    ));
+    let by_id = |id: i64| responses.iter().find(|r| r["id"] == id).expect("response");
+    let approval_id = tool_body(by_id(1))["approval"]["approval_id"]
+        .as_str()
+        .expect("approval_id")
+        .to_owned();
+    let tools = by_id(2)["result"]["tools"]
+        .as_array()
+        .expect("tools")
+        .clone();
+    assert!(
+        tools.iter().all(|t| {
+            let name = t["name"].as_str().unwrap_or_default();
+            !name.contains("approv") && !name.contains("confirm") && !name.contains("reject")
+        }),
+        "{tools:?}"
+    );
+
+    let attempts = [
+        format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"approvals/confirm","params":{{"approval_id":"{approval_id}"}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"approvals/reject","params":{{"approval_id":"{approval_id}"}}}}"#
+        ),
+        r#"{"jsonrpc":"2.0","id":5,"method":"approvals/list"}"#.to_owned(),
+        // Self-approval via the call itself must not work either.
+        format!(
+            r#"{{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{{"name":"fail_domain","arguments":{{"retryable":true}},"_meta":{{"approval_id":"{approval_id}"}}}}}}"#
+        ),
+    ];
+    let refs: Vec<&str> = attempts.iter().map(String::as_str).collect();
+    let responses = block_on(exchange_lines(Arc::clone(&server), &refs));
+    let by_id = |id: i64| responses.iter().find(|r| r["id"] == id).expect("response");
+    for id in [3, 4, 5] {
+        assert_eq!(by_id(id)["error"]["code"], -32601, "{:?}", by_id(id));
+    }
+    let self_approval = tool_body(by_id(6));
+    assert_eq!(self_approval["error_category"], "PermissionError");
+    assert!(
+        self_approval["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not been confirmed"),
+        "{self_approval}"
+    );
+}
+
+// hitl-two-sided-decisions AC-2: an operator rejection reaches the agent as a non-retryable PermissionError and consumes the challenge
+#[test]
+fn test_rejected_approval_reaches_agent_once() {
+    let (_dir, dispatcher) = setup_dispatcher(None);
+    let server = Arc::new(McpServer::new(Arc::clone(&dispatcher)));
+    let first = block_on(exchange_lines(
+        Arc::clone(&server),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fail_domain","arguments":{"retryable":true}}}"#,
+        ],
+    ));
+    let approval_id = tool_body(&first[0])["approval"]["approval_id"]
+        .as_str()
+        .expect("approval_id")
+        .to_owned();
+    // Out of band (operator): reject.
+    dispatcher
+        .approval_store()
+        .reject(&approval_id)
+        .expect("reject");
+
+    let call = format!(
+        r#"{{"jsonrpc":"2.0","id":ID,"method":"tools/call","params":{{"name":"fail_domain","arguments":{{"retryable":true}},"_meta":{{"approval_id":"{approval_id}"}}}}}}"#
+    );
+    // Sequential calls: the server handles concurrent tools/call requests in parallel.
+    let rejected = tool_body(
+        &block_on(exchange_lines(
+            Arc::clone(&server),
+            &[&call.replace("ID", "2")],
+        ))[0],
+    );
+    assert_eq!(rejected["error_category"], "PermissionError");
+    assert_eq!(rejected["retryable"], false);
+    assert!(
+        rejected["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("rejected by the operator"),
+        "{rejected}"
+    );
+    let consumed = tool_body(
+        &block_on(exchange_lines(
+            Arc::clone(&server),
+            &[&call.replace("ID", "3")],
+        ))[0],
+    );
+    assert!(
+        consumed["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("already consumed"),
+        "{consumed}"
+    );
+}
+
+fn failing_csprng(_: &mut [u8]) -> Result<(), getrandom::Error> {
+    Err(getrandom::Error::UNSUPPORTED)
+}
+
+// hitl-two-sided-decisions AC-1: without a CSPRNG nonce the destructive call is refused (fail closed) and nothing is pending
+#[test]
+fn test_destructive_call_fails_closed_without_csprng() {
+    let (_dir, dispatcher) =
+        setup_dispatcher_with_store(None, ApprovalStore::new().with_nonce_source(failing_csprng));
+    let server = Arc::new(McpServer::new(Arc::clone(&dispatcher)));
+    let responses = block_on(exchange_lines(
+        Arc::clone(&server),
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fail_domain","arguments":{"retryable":true}}}"#,
+        ],
+    ));
+    let body = tool_body(&responses[0]);
+    assert_eq!(body["error_category"], "PermissionError", "{body}");
+    assert!(body.get("approval").is_none());
+    assert!(dispatcher.approval_store().list().expect("list").is_empty());
 }

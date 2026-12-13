@@ -1135,6 +1135,8 @@ impl Dispatcher {
                     if let Some(cb) = &self.circuit_breakers {
                         cb.cancel_probe(&entry.metadata.name);
                     }
+                    // Fails closed: without a CSPRNG nonce no challenge exists and the
+                    // call is refused.
                     let challenge = self.approval_store.issue(
                         &entry.metadata.name,
                         &req.arguments,
@@ -1145,7 +1147,7 @@ impl Dispatcher {
                             entry.metadata.name,
                             entry.metadata.access_level.as_str()
                         ),
-                    );
+                    )?;
                     let mut ev = TelemetryEvent::new(
                         LogLevel::Warn,
                         EventType::ApprovalRequested,

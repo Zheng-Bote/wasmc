@@ -234,13 +234,15 @@ fn test_hitl_approval_lifecycle_and_tamper_resistance() {
     let store = ApprovalStore::new();
     let input = json!({"sql": "DELETE FROM users WHERE id = 1", "dry_run": false});
 
-    let challenge = store.issue(
-        "execute",
-        &input,
-        Some("fixer"),
-        Duration::from_secs(60),
-        "destructive SQL requires approval",
-    );
+    let challenge = store
+        .issue(
+            "execute",
+            &input,
+            Some("fixer"),
+            Duration::from_secs(60),
+            "destructive SQL requires approval",
+        )
+        .expect("issue challenge");
     assert_eq!(challenge.approval_id.len(), 64);
 
     // Unconfirmed token must be rejected.
@@ -280,13 +282,15 @@ fn test_hitl_approval_lifecycle_and_tamper_resistance() {
     ));
 
     // Expired token must fail.
-    let short = store.issue(
-        "execute",
-        &input,
-        Some("fixer"),
-        Duration::from_millis(20),
-        "short ttl",
-    );
+    let short = store
+        .issue(
+            "execute",
+            &input,
+            Some("fixer"),
+            Duration::from_millis(20),
+            "short ttl",
+        )
+        .expect("issue challenge");
     store
         .confirm(&short.approval_id)
         .expect("confirm before expiry");

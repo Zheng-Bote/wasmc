@@ -7,6 +7,7 @@
     "docs/adr/0004-legacy-stdio-bridge-host-process-execution.md": "767254d2ea741bf55cb7b13c0a5d8e62c1eff26b1c24629511b79d722bf548cf",
     "docs/adr/0005-artifact-integrity-and-signing.md": "fe3df0a21c06fc3636b74424c14a39446d2c3eac8d5fdeb1ccfb837f4036fb6a",
     "docs/adr/0006-policy-without-active-profile.md": "3701df6309861850088d8c7209eeb56689a7dba54ef2c985ab5a7b02fcce59fc",
-    "docs/adr/0007-encrypted-host-secret-store-and-secret-handles.md": "61170b5c2acdd67f4b77407803d02b4c64c908c4b6f528b319bd49a98311a7ac"
+    "docs/adr/0007-encrypted-host-secret-store-and-secret-handles.md": "61170b5c2acdd67f4b77407803d02b4c64c908c4b6f528b319bd49a98311a7ac",
+    "docs/adr/0008-local-approval-channel.md": "3a21f06a6146dab3fa16e88c53119818dcbe31c07b3b232a9acf8747861de13f"
   }
 }
