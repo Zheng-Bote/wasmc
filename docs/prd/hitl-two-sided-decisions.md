@@ -8,6 +8,7 @@ touches:
   - crates/wasmcp-mcp/**
   - crates/wasmcp-telemetry/**
   - crates/wasmcp-cli/**
+  - Cargo.lock
   - docs/adr/0008-local-approval-channel.md
   - docs/requirements.md
   - docs/arc42.md
