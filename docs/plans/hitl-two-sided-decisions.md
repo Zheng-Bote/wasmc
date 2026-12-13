@@ -12,4 +12,4 @@ archive-after:
 - [x] AC-2, AC-3 States, `reject`, expiry outcome, telemetry events; tests.
 - [x] AC-4 `list`, Admin API `GET /approvals` and `POST /approvals/{id}/reject`; tests.
 - [x] AC-5 Separation test for MCP/A2A.
-- [x] AC-6 ADR 0008 (proposed), requirements, arc42, README, CHANGELOG; all gates.
+- [x] AC-6 ADR 0008 (accepted), requirements, arc42, README, CHANGELOG; all gates.

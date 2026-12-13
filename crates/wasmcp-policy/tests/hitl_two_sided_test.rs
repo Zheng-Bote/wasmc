@@ -48,7 +48,7 @@ fn test_issue_fails_closed_without_csprng() {
         .expect_err("no challenge without a CSPRNG nonce");
     assert!(matches!(err, PolicyError::Permission(_)));
     assert!(err.to_string().contains("CSPRNG"), "{err}");
-    assert!(store.list().is_empty());
+    assert!(store.list().expect("list").is_empty());
 }
 
 // hitl-two-sided-decisions AC-1: identical requests get distinct 256-bit-nonce challenges
@@ -58,7 +58,7 @@ fn test_challenges_for_identical_input_differ() {
     let a = issue(&store, Duration::from_secs(60));
     let b = issue(&store, Duration::from_secs(60));
     assert_ne!(a, b);
-    assert_eq!(store.list().len(), 2);
+    assert_eq!(store.list().expect("list").len(), 2);
 }
 
 // hitl-two-sided-decisions AC-2: a rejected challenge fails the agent's call once, is consumed, and cannot be confirmed
@@ -70,7 +70,10 @@ fn test_reject_consumes_and_blocks_confirm() {
     store.reject(&id).expect("reject after confirm, before use");
     store.reject(&id).expect("reject is idempotent");
     assert!(store.confirm(&id).is_err(), "rejected cannot be confirmed");
-    assert_eq!(store.list()[0].state, ApprovalState::Rejected);
+    assert_eq!(
+        store.list().expect("list")[0].state,
+        ApprovalState::Rejected
+    );
 
     let err = store
         .verify_and_consume(&id, "wipe", &json!({"target": "x"}), Some("fixer"))
@@ -108,7 +111,7 @@ fn test_expiry_is_a_distinct_outcome() {
         assert!(err.to_string().contains("expired"), "{err}");
     }
     assert!(
-        store.list().is_empty(),
+        store.list().expect("list").is_empty(),
         "list sweeps the last expired entry"
     );
     assert_eq!(events(&sink, EventType::ApprovalExpired), 4);
@@ -135,6 +138,84 @@ fn test_decision_events_carry_tool_and_id() {
         confirmed[0].message.as_deref(),
         Some(format!("approval_id={id}").as_str())
     );
+    store.reject(&id).expect("reject");
+    let short = issue(&store, Duration::from_millis(20));
+    thread::sleep(Duration::from_millis(40));
+    assert!(
+        store
+            .list()
+            .expect("list")
+            .iter()
+            .all(|e| e.challenge.approval_id != short)
+    );
+    for (event_type, expected_id) in [
+        (EventType::ApprovalRejected, &id),
+        (EventType::ApprovalExpired, &short),
+    ] {
+        let found: Vec<_> = sink
+            .events()
+            .into_iter()
+            .filter(|e| e.event_type == event_type)
+            .collect();
+        assert_eq!(found.len(), 1, "{event_type:?}");
+        assert_eq!(found[0].tool.as_deref(), Some("wipe"));
+        assert_eq!(found[0].agent_profile.as_deref(), Some("fixer"));
+        assert_eq!(
+            found[0].message.as_deref(),
+            Some(format!("approval_id={expected_id}").as_str())
+        );
+    }
+}
+
+#[derive(Debug)]
+struct PanickingSink;
+
+impl TelemetrySink for PanickingSink {
+    fn emit(&self, _event: &wasmcp_telemetry::TelemetryEvent) {
+        panic!("sink failure");
+    }
+}
+
+// hitl-two-sided-decisions AC-1: a panicking telemetry sink cannot poison the store (events are emitted outside the lock)
+#[test]
+fn test_panicking_sink_does_not_poison_store() {
+    let store = ApprovalStore::with_telemetry(Arc::new(PanickingSink));
+    let id = issue(&store, Duration::from_secs(60));
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = store.confirm(&id);
+    }));
+    assert!(panicked.is_err(), "the sink panics");
+    assert!(store.list().is_ok(), "store still usable");
+    let second = issue(&store, Duration::from_secs(60));
+    assert!(
+        store
+            .list()
+            .expect("list")
+            .iter()
+            .any(|e| e.challenge.approval_id == second)
+    );
+}
+
+fn zero_csprng(buf: &mut [u8]) -> Result<(), getrandom::Error> {
+    buf.fill(0);
+    Ok(())
+}
+
+// hitl-two-sided-decisions AC-1: an all-zero nonce is refused and an out-of-range TTL errors instead of panicking
+#[test]
+fn test_zero_nonce_and_huge_ttl_fail_closed() {
+    let store = ApprovalStore::new().with_nonce_source(zero_csprng);
+    let err = store
+        .issue("wipe", &json!({}), None, Duration::from_secs(60), "d")
+        .expect_err("zero nonce");
+    assert!(err.to_string().contains("all-zero"), "{err}");
+    let store = ApprovalStore::new();
+    assert!(
+        store
+            .issue("wipe", &json!({}), None, Duration::MAX, "d")
+            .is_err()
+    );
+    assert!(store.list().expect("list").is_empty());
 }
 
 // hitl-two-sided-decisions AC-4: list shows pending challenges with their state
@@ -144,7 +225,7 @@ fn test_list_reports_states() {
     let pending = issue(&store, Duration::from_secs(60));
     let confirmed = issue(&store, Duration::from_secs(61));
     store.confirm(&confirmed).expect("confirm");
-    let list = store.list();
+    let list = store.list().expect("list");
     assert_eq!(list.len(), 2);
     let state_of = |id: &str| {
         list.iter()

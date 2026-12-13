@@ -134,17 +134,46 @@ impl ApprovalStore {
                 "cannot issue an approval challenge for tool `{tool}`: OS CSPRNG unavailable ({e}); the call is refused"
             ))
         })?;
+        if nonce_bytes == [0u8; 32] {
+            return Err(PolicyError::Permission(format!(
+                "cannot issue an approval challenge for tool `{tool}`: the nonce source returned an all-zero nonce; the call is refused"
+            )));
+        }
         let nonce_hex = hex::encode(nonce_bytes);
 
+        // The enforced deadline is never later than the advertised one: whole seconds for
+        // TTLs of at least one second (truncated), the exact TTL below that.
+        let enforced_ttl = if ttl >= Duration::from_secs(1) {
+            Duration::from_secs(ttl.as_secs())
+        } else {
+            ttl
+        };
+        let expires_at = Instant::now().checked_add(enforced_ttl).ok_or_else(|| {
+            PolicyError::Permission(format!(
+                "cannot issue an approval challenge for tool `{tool}`: TTL out of range"
+            ))
+        })?;
         let now_unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
         let expires_at_unix = now_unix.saturating_add(ttl.as_secs().max(1));
 
-        let preimage =
-            format!("{tool}|{canonical_input_json}|{profile_str}|{nonce_hex}|{expires_at_unix}");
-        let approval_id = compute_sha256_hex(preimage.as_bytes());
+        // JSON-array encoding keeps the preimage unambiguous: field contents cannot shift a
+        // separator.
+        let preimage = serde_json::to_vec(&serde_json::json!([
+            tool,
+            canonical_input_json,
+            profile_str,
+            nonce_hex,
+            expires_at_unix
+        ]))
+        .map_err(|e| {
+            PolicyError::Permission(format!(
+                "cannot issue an approval challenge for tool `{tool}`: {e}"
+            ))
+        })?;
+        let approval_id = compute_sha256_hex(&preimage);
 
         let challenge = ApprovalChallenge {
             approval_id: approval_id.clone(),
@@ -160,38 +189,46 @@ impl ApprovalStore {
             PendingApproval {
                 challenge: challenge.clone(),
                 state: ApprovalState::Pending,
-                expires_at: Instant::now() + ttl,
+                expires_at,
             },
         );
         Ok(challenge)
     }
 
-    /// Returns the entry for `approval_id`, removing it (and reporting `approval.expired`) if
-    /// its TTL has passed.
-    fn live_entry<'a>(
-        &self,
-        guard: &'a mut HashMap<String, PendingApproval>,
+    /// Removes and returns the challenge for `approval_id` if its TTL has passed.
+    fn take_expired(
+        guard: &mut HashMap<String, PendingApproval>,
         approval_id: &str,
-    ) -> Result<&'a mut PendingApproval, PolicyError> {
-        let expired = match guard.get(approval_id) {
-            None => {
-                return Err(PolicyError::Permission(format!(
-                    "unknown or already consumed approval_id `{approval_id}`"
-                )));
-            }
-            Some(entry) => Instant::now() > entry.expires_at,
-        };
+    ) -> Option<ApprovalChallenge> {
+        let expired = guard
+            .get(approval_id)
+            .is_some_and(|entry| Instant::now() > entry.expires_at);
         if expired {
-            if let Some(entry) = guard.remove(approval_id) {
-                self.emit(EventType::ApprovalExpired, LogLevel::Info, &entry.challenge);
-            }
-            return Err(PolicyError::Permission(format!(
-                "approval_id `{approval_id}` has expired"
-            )));
+            guard.remove(approval_id).map(|entry| entry.challenge)
+        } else {
+            None
         }
-        guard
-            .get_mut(approval_id)
-            .ok_or_else(|| PolicyError::Permission(format!("unknown approval_id `{approval_id}`")))
+    }
+
+    /// Reports an expired challenge (call only after the store lock is released) and returns
+    /// the error for the caller.
+    fn expired(&self, challenge: &ApprovalChallenge) -> PolicyError {
+        self.emit(
+            EventType::ApprovalExpired,
+            LogLevel::Info,
+            "approval_expired",
+            challenge,
+        );
+        PolicyError::Permission(format!(
+            "approval_id `{}` has expired",
+            challenge.approval_id
+        ))
+    }
+
+    fn unknown(approval_id: &str) -> PolicyError {
+        PolicyError::Permission(format!(
+            "unknown or already consumed approval_id `{approval_id}`"
+        ))
     }
 
     /// Confirms a pending challenge out of band (host/user action only). Idempotent.
@@ -200,7 +237,13 @@ impl ApprovalStore {
     /// Unknown, expired, or already rejected `approval_id`.
     pub fn confirm(&self, approval_id: &str) -> Result<(), PolicyError> {
         let mut guard = self.lock()?;
-        let entry = self.live_entry(&mut guard, approval_id)?;
+        if let Some(challenge) = Self::take_expired(&mut guard, approval_id) {
+            drop(guard);
+            return Err(self.expired(&challenge));
+        }
+        let entry = guard
+            .get_mut(approval_id)
+            .ok_or_else(|| Self::unknown(approval_id))?;
         match entry.state {
             ApprovalState::Rejected => Err(PolicyError::Permission(format!(
                 "approval_id `{approval_id}` was rejected and cannot be confirmed"
@@ -210,7 +253,12 @@ impl ApprovalStore {
                 entry.state = ApprovalState::Confirmed;
                 let challenge = entry.challenge.clone();
                 drop(guard);
-                self.emit(EventType::ApprovalConfirmed, LogLevel::Info, &challenge);
+                self.emit(
+                    EventType::ApprovalConfirmed,
+                    LogLevel::Info,
+                    "approval_confirmed",
+                    &challenge,
+                );
                 Ok(())
             }
         }
@@ -223,35 +271,46 @@ impl ApprovalStore {
     /// Unknown or expired `approval_id`.
     pub fn reject(&self, approval_id: &str) -> Result<(), PolicyError> {
         let mut guard = self.lock()?;
-        let entry = self.live_entry(&mut guard, approval_id)?;
+        if let Some(challenge) = Self::take_expired(&mut guard, approval_id) {
+            drop(guard);
+            return Err(self.expired(&challenge));
+        }
+        let entry = guard
+            .get_mut(approval_id)
+            .ok_or_else(|| Self::unknown(approval_id))?;
         if entry.state == ApprovalState::Rejected {
             return Ok(());
         }
         entry.state = ApprovalState::Rejected;
         let challenge = entry.challenge.clone();
         drop(guard);
-        self.emit(EventType::ApprovalRejected, LogLevel::Warn, &challenge);
+        self.emit(
+            EventType::ApprovalRejected,
+            LogLevel::Warn,
+            "approval_rejected",
+            &challenge,
+        );
         Ok(())
     }
 
     /// Lists the non-expired challenges with their state, oldest expiry first; expired entries
     /// are removed and reported.
-    #[must_use]
-    pub fn list(&self) -> Vec<ApprovalEntry> {
-        let Ok(mut guard) = self.lock() else {
-            return Vec::new();
-        };
+    ///
+    /// # Errors
+    /// The store is unusable (poisoned lock). The caller must not present this as "nothing
+    /// pending".
+    pub fn list(&self) -> Result<Vec<ApprovalEntry>, PolicyError> {
+        let mut guard = self.lock()?;
         let now = Instant::now();
-        let expired: Vec<String> = guard
+        let expired_ids: Vec<String> = guard
             .iter()
             .filter(|(_, e)| now > e.expires_at)
             .map(|(id, _)| id.clone())
             .collect();
-        for id in expired {
-            if let Some(entry) = guard.remove(&id) {
-                self.emit(EventType::ApprovalExpired, LogLevel::Info, &entry.challenge);
-            }
-        }
+        let expired: Vec<ApprovalChallenge> = expired_ids
+            .iter()
+            .filter_map(|id| guard.remove(id).map(|e| e.challenge))
+            .collect();
         let mut entries: Vec<ApprovalEntry> = guard
             .values()
             .map(|e| ApprovalEntry {
@@ -259,8 +318,17 @@ impl ApprovalStore {
                 state: e.state,
             })
             .collect();
+        drop(guard);
+        for challenge in &expired {
+            self.emit(
+                EventType::ApprovalExpired,
+                LogLevel::Info,
+                "approval_expired",
+                challenge,
+            );
+        }
         entries.sort_by_key(|e| (e.challenge.expires_at_unix, e.challenge.approval_id.clone()));
-        entries
+        Ok(entries)
     }
 
     /// Verifies that `approval_id` exists, was confirmed out-of-band, has not expired,
@@ -279,7 +347,13 @@ impl ApprovalStore {
         agent_profile: Option<&str>,
     ) -> Result<(), PolicyError> {
         let mut guard = self.lock()?;
-        let entry = self.live_entry(&mut guard, approval_id)?;
+        if let Some(challenge) = Self::take_expired(&mut guard, approval_id) {
+            drop(guard);
+            return Err(self.expired(&challenge));
+        }
+        let entry = guard
+            .get_mut(approval_id)
+            .ok_or_else(|| Self::unknown(approval_id))?;
 
         match entry.state {
             ApprovalState::Rejected => {
@@ -310,16 +384,19 @@ impl ApprovalStore {
         Ok(())
     }
 
-    fn emit(&self, event_type: EventType, level: LogLevel, challenge: &ApprovalChallenge) {
+    /// Emits one approval outcome event. Never call while holding the store lock: a slow or
+    /// panicking sink must not stall or poison the store.
+    fn emit(
+        &self,
+        event_type: EventType,
+        level: LogLevel,
+        name: &str,
+        challenge: &ApprovalChallenge,
+    ) {
         let Some(sink) = &self.telemetry else {
             return;
         };
         let id = &challenge.approval_id;
-        let name = match event_type {
-            EventType::ApprovalConfirmed => "approval_confirmed",
-            EventType::ApprovalRejected => "approval_rejected",
-            _ => "approval_expired",
-        };
         let mut event = TelemetryEvent::new(
             level,
             event_type,
@@ -354,5 +431,31 @@ fn sort_value(value: &Value) -> Value {
         }
         Value::Array(items) => Value::Array(items.iter().map(sort_value).collect()),
         other => other.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // hitl-two-sided-decisions AC-1: a poisoned store issues nothing and list reports an error instead of "nothing pending"
+    #[test]
+    fn test_poisoned_store_fails_closed() {
+        let store = ApprovalStore::new();
+        let _ = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _guard = store.entries.lock();
+                panic!("poison the store");
+            })
+            .join()
+        });
+        assert!(
+            store
+                .issue("wipe", &Value::Null, None, Duration::from_secs(60), "d")
+                .is_err()
+        );
+        assert!(store.list().is_err());
+        assert!(store.confirm("x").is_err());
+        assert!(store.reject("x").is_err());
     }
 }

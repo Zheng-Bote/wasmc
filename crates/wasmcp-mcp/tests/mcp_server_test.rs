@@ -461,5 +461,5 @@ fn test_destructive_call_fails_closed_without_csprng() {
     let body = tool_body(&responses[0]);
     assert_eq!(body["error_category"], "PermissionError", "{body}");
     assert!(body.get("approval").is_none());
-    assert!(dispatcher.approval_store().list().is_empty());
+    assert!(dispatcher.approval_store().list().expect("list").is_empty());
 }

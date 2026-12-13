@@ -312,11 +312,15 @@ async fn handle_list_approvals(
     if let Some(resp) = check_admin_bearer(&headers, &state.config) {
         return resp;
     }
-    (
-        StatusCode::OK,
-        Json(json!({ "approvals": state.approval_store.list() })),
-    )
-        .into_response()
+    match state.approval_store.list() {
+        Ok(approvals) => (StatusCode::OK, Json(json!({ "approvals": approvals }))).into_response(),
+        // Never answer "nothing pending" when the store cannot be read.
+        Err(e) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": e.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn handle_reject_approval(
