@@ -14,4 +14,4 @@ Ordered implementation steps. Each task names the acceptance criteria it fulfill
 - [x] AC-1 `load_installed_manifests`, `validate_workspace` before discovery in `new_async`; integration test.
 - [x] AC-3 `wasmcp validate .wasmcp.toml` against installed manifests; CLI smoke test.
 - [x] AC-6 `opencode-connect` comment; OpenAPI digests in `docs/design/opencode-connect-v2.md`.
-- [ ] AC-7 arc42 gap list, CHANGELOG; all quality and SDD gates.
+- [x] AC-7 arc42 gap list, CHANGELOG; all quality and SDD gates.
