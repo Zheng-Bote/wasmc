@@ -36,7 +36,8 @@ jobs:
         with:
           cache: true
 
-      - name: Generate CycloneDX & SPDX SBOMs and verify
+      - name: Generate CycloneDX & SPDX SBOMs and checksums
+        id: generate
         shell: bash
         env:
           RAW_TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
@@ -67,9 +68,6 @@ jobs:
             --output "$spdx" \
             .
 
-          # Cross-check generated CycloneDX SBOM for HIGH/CRITICAL vulnerabilities
-          trivy sbom --severity HIGH,CRITICAL --exit-code 1 "$cdx"
-
           (cd "$out_dir" && sha256sum "$(basename "$cdx")" "$(basename "$spdx")" > "$(basename "$sums")")
 
           {
@@ -78,7 +76,6 @@ jobs:
             echo "spdx=${spdx}"
             echo "sums=${sums}"
           } >> "$GITHUB_OUTPUT"
-        id: generate
 
       - name: Upload SBOM workflow artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -102,3 +99,11 @@ jobs:
         run: |
           set -euo pipefail
           gh release upload "$RELEASE_TAG" "$CDX" "$SPDX" "$SUMS" --clobber
+
+      - name: Verify CycloneDX SBOM for HIGH/CRITICAL vulnerabilities
+        shell: bash
+        env:
+          CDX: ${{ steps.generate.outputs.cdx }}
+        run: |
+          set -euo pipefail
+          trivy sbom --severity HIGH,CRITICAL --exit-code 1 "$CDX"
