@@ -155,6 +155,7 @@ pub struct SqlitePermissions {
 
 /// Single scoped SQLite database access entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SqliteDatabasePermission {
     pub alias: String,
     pub path: String,

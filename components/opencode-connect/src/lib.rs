@@ -288,6 +288,9 @@ fn opencode_request(
     } else if let Some(ref pass) = password {
         let username = config::get("opencode_username").unwrap_or_else(|| "opencode".to_owned());
         let encoded = base64_encode(format!("{username}:{pass}").as_bytes());
+        // Only this guest scrubs the Base64 form: the host `Redactor` is seeded with the raw
+        // `opencode_password`, not with `base64(user:password)`. Harmless while the host logs no
+        // request headers; any host-side header logging must add the encoded form first.
         secrets.push(pass.clone());
         secrets.push(encoded.clone());
         headers.push(HttpHeader {

@@ -867,3 +867,27 @@ fn test_component_exports_documented_tool_surface() {
         }
     });
 }
+
+// workspace-config-review-followups AC-6: the OpenAPI fixture digest equals the provenance recorded in the opencode-connect-v2 tech spec
+#[test]
+fn test_openapi_fixture_digest_matches_design() {
+    let fixture = std::fs::read(
+        workspace_root().join("crates/wasmcp-mcp/tests/fixtures/opencode-openapi-v2.5.1.json"),
+    )
+    .expect("fixture");
+    let design =
+        std::fs::read_to_string(workspace_root().join("docs/design/opencode-connect-v2.md"))
+            .expect("tech spec");
+    let digest = wasmcp_runtime::compute_sha256_hex(&fixture);
+    assert!(
+        design.contains(&format!("the fixture has SHA-256 `{digest}`")),
+        "fixture digest {digest} is not recorded in docs/design/opencode-connect-v2.md"
+    );
+    let lib =
+        std::fs::read_to_string(workspace_root().join("components/opencode-connect/src/lib.rs"))
+            .expect("component source");
+    assert!(
+        lib.contains("Only this guest scrubs the Base64 form"),
+        "Basic header note missing"
+    );
+}

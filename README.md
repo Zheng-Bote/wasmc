@@ -96,6 +96,7 @@ A repository's `.wasmcp.toml` is treated as untrusted input and validated agains
 - **No secret references:** Values starting with `secret:`, `env:`, or `keychain:` are refused in `.wasmcp.toml`, even for overridable keys.
 - **Databases narrow only:** `[components.<id>].databases` may only rebind a SQLite alias already declared by the component manifest to a path inside `$WORKSPACE/`, and may only keep or lower the host mode (`read_write` → `read_only`, never the reverse). PostgreSQL entries are not accepted from `.wasmcp.toml`.
 - **Fail-closed validation:** Any violation (unknown component, non-overridable key, secret reference, undeclared alias, path outside `$WORKSPACE/`, or mode widening) stops `wasmcp serve` and `wasmcp call` with an error naming the component, key/alias, and `.wasmcp.toml`.
+- **Strict schema & CLI validation:** Unknown tables, keys, and database fields are rejected; `wasmcp validate <dir>/.wasmcp.toml` checks the file against installed manifests when a registry exists (or runs static checks only otherwise).
 - **Profile precedence:** `--profile` → host `default_profile` in `~/.wasmcp/config.toml` → workspace `default_profile` in `.wasmcp.toml` → none. Profile names resolve exclusively among host-defined profiles in `~/.wasmcp/profiles/`.
 
 Example `<workspace>/.wasmcp.toml`:
