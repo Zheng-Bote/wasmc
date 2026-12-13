@@ -14,4 +14,4 @@ Ordered implementation steps. Each task names the acceptance criteria it fulfill
 - [x] AC-1, AC-2, AC-4 `exposure.rs` (`check_exposure`, `is_loopback`), `EventType::SecurityInsecureBind`, CLI checks before bind, `--insecure-bind`; unit and CLI smoke tests.
 - [x] AC-3 `--mcp-bearer-token`, `StreamableHttpConfig.bearer_token`, MCP Bearer check with session-token header rule; integration tests.
 - [x] AC-6 `MAX_REQUEST_BODY_BYTES` and `DefaultBodyLimit` on all three routers; integration tests.
-- [ ] AC-7 `wasmcp doctor` note; README, CHANGELOG, arc42; all quality and SDD gates.
+- [x] AC-7 `wasmcp doctor` note; README, CHANGELOG, arc42; all quality and SDD gates.

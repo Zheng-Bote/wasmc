@@ -74,7 +74,7 @@ flowchart TD
 | **1. Scoped WASI & Integrity** | SHA-256 pinning in `~/.wasmcp/registry.lock`; explicit `$WORKSPACE` & `/state` preopens, egress `host:port` allowlists, `process.execute = false` | Install & `wasmcp-runtime` |
 | **2. Role Separation & Kill Switch** | Named Agent Profiles (`--profile <name>`) with mutually exclusive `enabled_tools` / `disabled_tools`, `max_access_level`, plus runtime `--read-only-mode` kill switch | Load-time, `wasmcp-policy` & `wasmcp-dispatcher` |
 | **3. Resource & Resilience Guardrails** | Strict JSON Schema (`additionalProperties: false`), per-tool Circuit Breakers & Rate Limiters, Tool Shadowing (`--shadow`), fuel/memory/Epoch timeouts (`notifications/cancelled`), `max_output_bytes` truncation | `wasmcp-policy`, `wasmcp-dispatcher` & `wasmcp-runtime` |
-| **4. Credential Isolation & HTTP Hardening** | Host-injected secrets (`wasmcp:config`, remote `bearer_token`, legacy `secrets`) automatically redacted via `Redactor`; Streamable HTTP `Origin` DNS-rebinding guard (`403 Forbidden`); host-only `[legacy_stdio.*]` opt-in | `wasmcp-runtime`, `wasmcp-dispatcher`, `wasmcp-mcp`, `wasmcp-telemetry` |
+| **4. Credential Isolation & HTTP Hardening** | Host-injected secrets (`wasmcp:config`, remote `bearer_token`, legacy `secrets`) automatically redacted via `Redactor`; fail-closed non-loopback listeners with constant-time Bearer auth (`--mcp-bearer-token`, `--a2a-bearer-token`, `--admin-bearer-token`), `1 MiB` body limit (`413`), `Origin` DNS-rebinding guard (`403 Forbidden`); host-only `[legacy_stdio.*]` opt-in | `wasmcp-runtime`, `wasmcp-dispatcher`, `wasmcp-mcp`, `wasmcp-telemetry` |
 | **5. Tamper-Resistant HITL** | `destructive` / `requires_approval` tools return `ApprovalRequiredError` with short-lived single-use SHA-256 `approval_id` verified out-of-band on re-execution | `wasmcp-policy` & `wasmcp-dispatcher` |
 | **6. Non-Fatal Containment** | Guest traps, panics, OOMs, timeouts, legacy subprocess crashes, and policy denials return MCP `isError: true` with `retryable` metadata—never crashing the host runtime | `wasmcp-runtime`, `wasmcp-dispatcher` & `wasmcp-mcp` |
 
@@ -184,7 +184,9 @@ npm --prefix components/ref-ts ci && npm --prefix components/ref-ts run build
 
 ```bash
 wasmcp serve [--transport stdio|http] [--host 127.0.0.1] [--port 8080] \
-             [--a2a-port 9999] [--a2a-host 127.0.0.1] [--agent-name wasmcp] \
+             [--mcp-bearer-token <key>] [--insecure-bind] \
+             [--a2a-port 9999] [--a2a-host 127.0.0.1] [--a2a-bearer-token <key>] \
+             [--agent-name wasmcp] \
              [--admin-port 9998] [--admin-host 127.0.0.1] [--admin-bearer-token <key>] \
              [--require-session-token] [--profile <name>] [--workspace <dir>] \
              [--read-only-mode] [--shadow] [--pooling] [--pool-size <n>] [--session-id <id>]
@@ -202,6 +204,14 @@ wasmcp doctor [--workspace <dir>] [--pooling] [--pool-size <n>] [--registry <dir
 wasmcp keygen [--out <dir>]
 wasmcp sign <component.wasm> --key <signing.key> [--manifest <manifest.toml>] [--in-place]
 ```
+
+### Network Listeners & Authentication
+
+- **Fail-closed non-loopback binds:** MCP Streamable HTTP (`--transport http`) and A2A (`--a2a-port`) default to `127.0.0.1` and refuse to start on any non-loopback address without client authentication (loopback = `127.0.0.0/8`, `::1`, and IPv4-mapped loopback). Configure `--mcp-bearer-token` or `--require-session-token` for MCP HTTP, and `--a2a-bearer-token` for A2A (the Admin API always requires `--admin-bearer-token`).
+- **MCP Bearer token & two-layer auth:** `--mcp-bearer-token` (env `WASMCP_MCP_BEARER_TOKEN`) requires `Authorization: Bearer <token>` on `POST`/`GET`/`DELETE /mcp` (constant-time comparison). When a static Bearer token is configured alongside `--require-session-token`, pass the short-TTL session token in `X-Wasmcp-Session-Token`.
+- **Isolated test override (`--insecure-bind`):** Permits unauthenticated non-loopback binds on isolated test networks only and emits a `WARN` `security.insecure_bind` telemetry event per listener at startup.
+- **Request body limit:** MCP HTTP, A2A, and Admin listeners reject request bodies larger than `1 MiB` with `413 Payload Too Large` before parsing.
+- **TLS:** Native TLS is not built in; terminate TLS at a reverse proxy for non-loopback deployments (`wasmcp doctor` prints this reminder).
 
 ---
 
