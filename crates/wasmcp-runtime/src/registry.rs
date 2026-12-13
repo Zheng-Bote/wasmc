@@ -7,7 +7,10 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::RuntimeEngine;
 use crate::error::RuntimeError;
-use crate::manifest::{ComponentKind, ComponentManifest, PostgresMode, SqliteMode, ToolMetadata};
+use crate::manifest::{
+    ComponentKind, ComponentManifest, PostgresMode, SqliteMode, ToolMetadata,
+    canonical_manifest_sha256,
+};
 use crate::signing::TrustedKeyStore;
 use crate::wasi::parse_outbound_allowlist;
 
@@ -66,6 +69,14 @@ pub struct LockedComponent {
     pub manifest_file: String,
     pub cwasm_file: String,
     pub engine_fingerprint: String,
+    /// SHA-256 of the AOT artifact (`.cwasm`) pinned when this host compiled it (ADR 0005).
+    /// `None` for entries written by v0.3; pinned on first load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwasm_sha256: Option<String>,
+    /// SHA-256 of the canonical stored manifest ([`canonical_manifest_sha256`], ADR 0005).
+    /// `None` for entries written by v0.3; pinned on first load.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_sha256: Option<String>,
     #[serde(default)]
     pub tools: Vec<ToolMetadata>,
 }
@@ -78,12 +89,55 @@ pub struct Registry {
 
 impl Registry {
     /// Opens (or initializes) a component registry at `root`.
+    /// A newly created root gets mode `0700` on Unix (ADR 0005 decision 3); an existing root
+    /// is left as is and reported by [`Self::permission_problems`].
     pub fn open(root: impl Into<PathBuf>) -> Result<Self, RuntimeError> {
         let root = root.into();
+        let created = !root.exists();
+        fs::create_dir_all(&root)?;
+        #[cfg(unix)]
+        if created {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+        }
+        #[cfg(not(unix))]
+        let _ = created;
         for sub in ["manifests", "tools", "cache", "state"] {
             fs::create_dir_all(root.join(sub))?;
         }
         Ok(Self { root })
+    }
+
+    /// Permission problems of the registry root (must not be group/other accessible) and of
+    /// `config.toml` (at most `0600`). Always empty on non-Unix platforms.
+    #[must_use]
+    pub fn permission_problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode_of = |p: &Path| fs::metadata(p).ok().map(|m| m.permissions().mode() & 0o777);
+            if let Some(mode) = mode_of(&self.root)
+                && mode & 0o077 != 0
+            {
+                problems.push(format!(
+                    "registry root `{}` has mode {mode:o}; expected 700 (chmod 700 {})",
+                    self.root.display(),
+                    self.root.display()
+                ));
+            }
+            let config = self.root.join("config.toml");
+            if let Some(mode) = mode_of(&config)
+                && mode & 0o177 != 0
+            {
+                problems.push(format!(
+                    "`{}` has mode {mode:o}; expected 600 (chmod 600 {})",
+                    config.display(),
+                    config.display()
+                ));
+            }
+        }
+        problems
     }
 
     /// Returns the registry root directory.
@@ -263,6 +317,9 @@ impl Registry {
             ))
         })?;
 
+        let cwasm_sha256 = compute_sha256_hex(&cwasm_bytes);
+        let manifest_sha256 = canonical_manifest_sha256(&effective_manifest_raw)?;
+
         let wasm_rel = format!("tools/{}.wasm", manifest.id);
         let manifest_rel = format!("manifests/{}.toml", manifest.id);
         let cwasm_rel = format!("cache/{}-{}.cwasm", manifest.id, &sha256[..16]);
@@ -282,6 +339,8 @@ impl Registry {
             manifest_file: manifest_rel,
             cwasm_file: cwasm_rel,
             engine_fingerprint: engine.engine_fingerprint(),
+            cwasm_sha256: Some(cwasm_sha256),
+            manifest_sha256: Some(manifest_sha256),
             tools: effective_tools,
         };
 
@@ -326,6 +385,16 @@ impl Registry {
         &self,
         component_id: &str,
     ) -> Result<(LockedComponent, ComponentManifest), RuntimeError> {
+        self.verify_component_with_wasm(component_id)
+            .map(|(locked, manifest, _)| (locked, manifest))
+    }
+
+    /// Like [`Self::verify_component`], and also returns the verified `.wasm` bytes so that a
+    /// recompile uses exactly the bytes whose digest was checked (no second read).
+    pub fn verify_component_with_wasm(
+        &self,
+        component_id: &str,
+    ) -> Result<(LockedComponent, ComponentManifest, Vec<u8>), RuntimeError> {
         let lock = self.load_lock()?;
         let locked = lock.components.get(component_id).cloned().ok_or_else(|| {
             RuntimeError::Load(format!("component `{component_id}` is not installed"))
@@ -353,6 +422,14 @@ impl Registry {
                 manifest_path.display()
             ))
         })?;
+        if let Some(pinned) = &locked.manifest_sha256 {
+            let actual = canonical_manifest_sha256(&manifest_raw)?;
+            if &actual != pinned {
+                return Err(RuntimeError::Integrity(format!(
+                    "manifest digest mismatch for component `{component_id}`: expected `{pinned}`, actual `{actual}` (the installed manifest was modified; reinstall the component)"
+                )));
+            }
+        }
         let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
         let _ = manifest.apply_tool_overrides(&locked.tools)?;
 
@@ -371,7 +448,42 @@ impl Registry {
                 .or(manifest.signature.as_deref()),
         )?;
 
-        Ok((locked, manifest))
+        Ok((locked, manifest, wasm_bytes))
+    }
+
+    /// Returns the `.cwasm` bytes only if `cwasm_sha256` is pinned and the file matches it
+    /// (ADR 0005 decision 1). `None` for a missing file, a mismatch or an unpinned entry.
+    pub fn verify_cwasm(&self, locked: &LockedComponent) -> Result<Option<Vec<u8>>, RuntimeError> {
+        let Some(pinned) = &locked.cwasm_sha256 else {
+            return Ok(None);
+        };
+        let Ok(bytes) = fs::read(self.root.join(&locked.cwasm_file)) else {
+            return Ok(None);
+        };
+        Ok((&compute_sha256_hex(&bytes) == pinned).then_some(bytes))
+    }
+
+    /// Pins new artifact digests for `component_id` (atomic lock rewrite). `manifest_sha256`
+    /// is only written if the entry has none yet (migration of v0.3 entries).
+    pub fn pin_artifact_digests(
+        &self,
+        component_id: &str,
+        cwasm_sha256: String,
+        manifest_sha256: Option<String>,
+        engine_fingerprint: String,
+    ) -> Result<LockedComponent, RuntimeError> {
+        let mut lock = self.load_lock()?;
+        let entry = lock.components.get_mut(component_id).ok_or_else(|| {
+            RuntimeError::Load(format!("component `{component_id}` is not installed"))
+        })?;
+        entry.cwasm_sha256 = Some(cwasm_sha256);
+        if entry.manifest_sha256.is_none() {
+            entry.manifest_sha256 = manifest_sha256;
+        }
+        entry.engine_fingerprint = engine_fingerprint;
+        let updated = entry.clone();
+        self.save_lock(&lock)?;
+        Ok(updated)
     }
 
     /// Resolves a registry-relative path (`.wasm`, `.cwasm`, `.toml`) to an absolute path.

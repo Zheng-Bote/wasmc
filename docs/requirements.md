@@ -643,7 +643,7 @@ Aligned with the four observability/debugging stages of agent tool use:
    - Enforce active Agent Profile (`enabled_tools`/`disabled_tools`, `max_access_level`).
    - Validate arguments against `inputSchema` (reject zombie parameters).
    - Check HITL approval / dry-run policy and (post-MVP) rate limit / circuit breaker.
-   - Load the pre-compiled `Component` from the in-memory cache; on a cache miss or a changed file identity (size, mtime, inode), verify the `.wasm`, `.cwasm`, and canonical manifest SHA-256 digests before (re)loading (§7.4). This replaces the v0.3 per-invocation `.wasm` re-hash (ADR 0005, planned v0.4); the trust assumption between loads is the `0700` registry root.
+   - Load the pre-compiled `Component` from the in-memory cache; on a cache miss or a changed file identity (size, mtime, inode), verify the `.wasm`, `.cwasm`, and canonical manifest SHA-256 digests before (re)loading (§7.4). This replaces the v0.3 per-invocation `.wasm` re-hash (ADR 0005, implemented in v0.4); the trust assumption between loads is the `0700` registry root.
    - Construct scoped WASI Context (workspace preopens, allowlisted egress, host capability bindings + injected config).
    - Create fresh Wasmtime `Store` with fuel, memory, and Epoch-Interruption deadline (wired to `notifications/cancelled`).
    - Execute `call-tool(ctx, tool, input-json)` and enforce `max_output_bytes` truncation guardrail.

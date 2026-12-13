@@ -862,6 +862,11 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
 
             // 2. Registry & SHA-256 verification.
             let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+            let problems = registry.permission_problems();
+            if !problems.is_empty() {
+                return Err(format!("permissions check failed: {}", problems.join("; ")));
+            }
+            println!("permissions: ok (registry root 0700, config.toml at most 0600)");
             let installed = registry.list().map_err(|e| e.to_string())?;
             let host_config =
                 HostConfigFile::load_optional(&registry_root).map_err(|e| e.to_string())?;
@@ -876,6 +881,19 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 let (locked, manifest) = registry
                     .verify_component(&item.id)
                     .map_err(|e| format!("component `{}` check failed: {e}", item.id))?;
+                // The AOT artifact must match its pinned digest (ADR 0005); an unpinned v0.3
+                // entry is pinned on first use.
+                if locked.cwasm_sha256.is_some()
+                    && registry
+                        .verify_cwasm(&locked)
+                        .map_err(|e| e.to_string())?
+                        .is_none()
+                {
+                    return Err(format!(
+                        "component `{}` check failed: AOT artifact `{}` is missing or does not match its pinned digest (it is recompiled from the verified .wasm on next use)",
+                        item.id, locked.cwasm_file
+                    ));
+                }
                 // Check required host config keys.
                 for req_key in &manifest.config.required_keys {
                     let in_host = host_config
