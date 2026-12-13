@@ -240,29 +240,124 @@ fn test_verify_on_load_and_reverify_on_change() {
     assert!(matches!(err, RuntimeError::Integrity(_)), "{err}");
 }
 
-// artifact-digest-pinning AC-5: a v0.3 lock entry without the new digests is migrated on first load
-#[test]
-fn test_v03_lock_entry_is_migrated() {
-    let f = fixture();
+fn strip_lock_lines(f: &Fixture, prefixes: &[&str]) {
     let lock_path = f.registry.lock_path();
     let raw = fs::read_to_string(&lock_path).expect("lock");
     let stripped: String = raw
         .lines()
-        .filter(|l| !l.starts_with("cwasm_sha256") && !l.starts_with("manifest_sha256"))
+        .filter(|l| !prefixes.iter().any(|p| l.starts_with(p)))
         .map(|l| format!("{l}\n"))
         .collect();
-    fs::write(&lock_path, stripped).expect("write v0.3 lock");
-    let before = locked(&f);
-    assert!(before.cwasm_sha256.is_none() && before.manifest_sha256.is_none());
+    fs::write(&lock_path, stripped).expect("write lock");
+}
 
-    let fresh = Fixture {
+fn restarted(f: Fixture) -> Fixture {
+    Fixture {
         engine: RuntimeEngine::new(Arc::clone(&f.sink) as Arc<dyn TelemetrySink>).expect("engine"),
         ..f
-    };
+    }
+}
+
+// artifact-digest-pinning AC-5: a v0.3 lock entry without the new digests is migrated on first load, never deserializing the unpinned .cwasm
+#[test]
+fn test_v03_lock_entry_is_migrated() {
+    let f = fixture();
+    strip_lock_lines(&f, &["cwasm_sha256", "manifest_sha256"]);
+    let before = locked(&f);
+    assert!(before.cwasm_sha256.is_none() && before.manifest_sha256.is_none());
+    // An unpinned artifact must not be trusted: garbage here would crash a deserialize.
+    fs::write(
+        f.registry.resolve_path(&before.cwasm_file),
+        b"not an AOT artifact",
+    )
+    .expect("corrupt cwasm");
+
+    let fresh = restarted(f);
     assert_eq!(call(&fresh).expect("migrated call"), r#"{"count":1}"#);
     let after = locked(&fresh);
-    assert!(after.cwasm_sha256.is_some() && after.manifest_sha256.is_some());
+    let on_disk = fs::read(fresh.registry.resolve_path(&after.cwasm_file)).expect("cwasm");
+    assert_eq!(after.cwasm_sha256, Some(compute_sha256_hex(&on_disk)));
+    let stored =
+        fs::read_to_string(fresh.registry.resolve_path(&after.manifest_file)).expect("manifest");
+    assert_eq!(
+        after.manifest_sha256,
+        Some(canonical_manifest_sha256(&stored).expect("canonical"))
+    );
     assert_eq!(repinned_warnings(&fresh.sink), 1);
+}
+
+// artifact-digest-pinning AC-5: an entry with a pinned .cwasm but no manifest digest gets the verified manifest pinned and is reported
+#[test]
+fn test_missing_manifest_digest_alone_is_pinned() {
+    let f = fixture();
+    strip_lock_lines(&f, &["manifest_sha256"]);
+    let fresh = restarted(f);
+    call(&fresh).expect("call");
+    assert!(locked(&fresh).manifest_sha256.is_some());
+    assert_eq!(repinned_warnings(&fresh.sink), 1);
+
+    // From now on the manifest is protected again.
+    let entry = locked(&fresh);
+    let path = fresh.registry.resolve_path(&entry.manifest_file);
+    let mut manifest = fs::read_to_string(&path).expect("manifest");
+    manifest.push_str("\n[permissions.network]\noutbound = [\"evil.example:443\"]\n");
+    fs::write(&path, manifest).expect("tamper manifest");
+    let again = restarted(fresh);
+    assert!(matches!(call(&again), Err(RuntimeError::Integrity(_))));
+}
+
+// artifact-digest-pinning AC-4: after a restart with unchanged files the pinned .cwasm is used (one verification, no warning); a replaced .cwasm is re-verified
+#[test]
+fn test_restart_uses_pinned_cwasm_and_reverifies_changed_cwasm() {
+    let f = fixture();
+    let fresh = restarted(f);
+    call(&fresh).expect("call");
+    call(&fresh).expect("call");
+    assert_eq!(fresh.engine.verified_loads(), 1);
+    assert_eq!(repinned_warnings(&fresh.sink), 0);
+
+    let entry = locked(&fresh);
+    fs::write(fresh.registry.resolve_path(&entry.cwasm_file), b"garbage").expect("corrupt");
+    assert_eq!(call(&fresh).expect("recompiled"), r#"{"count":1}"#);
+    assert_eq!(fresh.engine.verified_loads(), 2);
+    assert_eq!(repinned_warnings(&fresh.sink), 1);
+}
+
+// artifact-digest-pinning AC-3: outside the call path (catalog, workspace validation) a modified manifest is refused too
+#[test]
+fn test_load_verified_manifest_refuses_modified_manifest() {
+    let f = fixture();
+    let entry = locked(&f);
+    assert!(f.registry.load_verified_manifest(&entry).is_ok());
+    let path = f.registry.resolve_path(&entry.manifest_file);
+    let mut manifest = fs::read_to_string(&path).expect("manifest");
+    manifest.push_str("\n[permissions.network]\noutbound = [\"evil.example:443\"]\n");
+    fs::write(&path, manifest).expect("tamper manifest");
+    assert!(matches!(
+        f.registry.load_verified_manifest(&entry),
+        Err(RuntimeError::Integrity(_))
+    ));
+}
+
+// artifact-digest-pinning AC-2: concurrent first loads that both re-pin keep registry.lock intact
+#[test]
+fn test_concurrent_repins_keep_lock_intact() {
+    let f = fixture();
+    strip_lock_lines(&f, &["cwasm_sha256", "manifest_sha256"]);
+    let fresh = restarted(f);
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..4).map(|_| scope.spawn(|| call(&fresh))).collect();
+        for handle in handles {
+            assert_eq!(
+                handle.join().expect("thread").expect("call"),
+                r#"{"count":1}"#
+            );
+        }
+    });
+    let entry = locked(&fresh);
+    let on_disk = fs::read(fresh.registry.resolve_path(&entry.cwasm_file)).expect("cwasm");
+    assert_eq!(entry.cwasm_sha256, Some(compute_sha256_hex(&on_disk)));
+    assert!(entry.manifest_sha256.is_some());
 }
 
 // artifact-digest-pinning AC-6: a new registry root is created 0700; looser root or config.toml permissions are reported
@@ -299,6 +394,9 @@ fn test_docs_and_safety_comment_are_current() {
     assert!(requirements.contains("ADR 0005, implemented in v0.4"));
     let arc42 = read("docs/arc42.md");
     assert!(!arc42.contains("Unverified `.cwasm` AOT Artifacts"));
+    assert!(!arc42.contains("is not digest-checked before `unsafe`"));
+    assert!(arc42.contains("decisions 1–3 implemented in `v0.4`"));
+    assert!(requirements.contains("pinned in `registry.lock` as `manifest_sha256`"));
     assert!(arc42.contains("security.artifact_repinned"));
     let engine = read("crates/wasmcp-runtime/src/engine.rs");
     assert!(engine.contains("callers pass only bytes returned by `Registry::verify_cwasm`"));

@@ -53,6 +53,57 @@ impl Default for RegistryLock {
     }
 }
 
+/// Artifacts of one installed component whose digests were verified against `registry.lock`.
+#[derive(Debug)]
+pub struct VerifiedComponent {
+    pub locked: LockedComponent,
+    pub manifest: ComponentManifest,
+    /// The `.wasm` bytes whose SHA-256 was checked.
+    pub wasm_bytes: Vec<u8>,
+    /// The manifest text whose canonical digest was checked (if pinned).
+    pub manifest_raw: String,
+}
+
+/// Replaces `path` atomically: writes a uniquely named temporary file in the same directory
+/// (`create_new`, so an existing file or symlink there is never followed), syncs it, renames it
+/// over `path` and syncs the directory. A symlink planted at `path` is replaced, not followed;
+/// readers see either the old or the new content, never a torn file. Mode `0600` on Unix.
+pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), RuntimeError> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let dir = path
+        .parent()
+        .ok_or_else(|| RuntimeError::Load(format!("`{}` has no parent", path.display())))?;
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| RuntimeError::Load(format!("`{}` has no file name", path.display())))?;
+    let tmp = dir.join(format!(
+        ".{name}.{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let result = (|| -> Result<(), RuntimeError> {
+        let mut file = options.open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        fs::File::open(dir)?.sync_all()?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// Pinned registry entry for a single installed WASM component.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockedComponent {
@@ -180,10 +231,37 @@ impl Registry {
     fn save_lock(&self, lock: &RegistryLock) -> Result<(), RuntimeError> {
         let serialized =
             toml::to_string_pretty(lock).map_err(|e| RuntimeError::Serialization(e.to_string()))?;
-        let tmp_path = self.root.join("registry.lock.tmp");
-        fs::write(&tmp_path, serialized)?;
-        fs::rename(&tmp_path, self.lock_path())?;
-        Ok(())
+        write_file_atomic(&self.lock_path(), serialized.as_bytes())
+    }
+
+    /// Read-modify-write of `registry.lock` under an exclusive advisory lock on
+    /// `registry.lock.guard`, so concurrent tool calls, `install` and `remove` (in this or another
+    /// process) never lose an update or interleave their writes.
+    fn update_lock<T>(
+        &self,
+        f: impl FnOnce(&mut RegistryLock) -> Result<T, RuntimeError>,
+    ) -> Result<T, RuntimeError> {
+        let guard = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.root.join("registry.lock.guard"))?;
+        guard.lock()?;
+        let mut lock = self.load_lock()?;
+        let result = f(&mut lock)?;
+        self.save_lock(&lock)?;
+        // The advisory lock is released when `guard` is closed.
+        drop(guard);
+        Ok(result)
+    }
+
+    /// Replaces the AOT artifact of `locked` atomically (see [`write_file_atomic`]).
+    pub fn write_cache_artifact(
+        &self,
+        locked: &LockedComponent,
+        bytes: &[u8],
+    ) -> Result<(), RuntimeError> {
+        write_file_atomic(&self.root.join(&locked.cwasm_file), bytes)
     }
 
     /// Installs a WASM component following the 4-stage pipeline (`docs/requirements.md` §11.1):
@@ -324,9 +402,12 @@ impl Registry {
         let manifest_rel = format!("manifests/{}.toml", manifest.id);
         let cwasm_rel = format!("cache/{}-{}.cwasm", manifest.id, &sha256[..16]);
 
-        fs::write(self.root.join(&wasm_rel), &wasm_bytes)?;
-        fs::write(self.root.join(&manifest_rel), &effective_manifest_raw)?;
-        fs::write(self.root.join(&cwasm_rel), &cwasm_bytes)?;
+        write_file_atomic(&self.root.join(&wasm_rel), &wasm_bytes)?;
+        write_file_atomic(
+            &self.root.join(&manifest_rel),
+            effective_manifest_raw.as_bytes(),
+        )?;
+        write_file_atomic(&self.root.join(&cwasm_rel), &cwasm_bytes)?;
 
         let entry = LockedComponent {
             id: manifest.id.clone(),
@@ -344,9 +425,10 @@ impl Registry {
             tools: effective_tools,
         };
 
-        let mut lock = self.load_lock()?;
-        lock.components.insert(manifest.id.clone(), entry.clone());
-        self.save_lock(&lock)?;
+        self.update_lock(|lock| {
+            lock.components.insert(manifest.id.clone(), entry.clone());
+            Ok(())
+        })?;
 
         Ok(entry)
     }
@@ -365,8 +447,7 @@ impl Registry {
 
     /// Removes an installed component, its manifest, its AOT cache artifact, and its lock entry.
     pub fn remove(&self, component_id: &str) -> Result<bool, RuntimeError> {
-        let mut lock = self.load_lock()?;
-        let Some(entry) = lock.components.remove(component_id) else {
+        let Some(entry) = self.update_lock(|lock| Ok(lock.components.remove(component_id)))? else {
             return Ok(false);
         };
         for rel in [&entry.wasm_file, &entry.manifest_file, &entry.cwasm_file] {
@@ -375,7 +456,6 @@ impl Registry {
                 let _ = fs::remove_file(path);
             }
         }
-        self.save_lock(&lock)?;
         Ok(true)
     }
 
@@ -385,16 +465,17 @@ impl Registry {
         &self,
         component_id: &str,
     ) -> Result<(LockedComponent, ComponentManifest), RuntimeError> {
-        self.verify_component_with_wasm(component_id)
-            .map(|(locked, manifest, _)| (locked, manifest))
+        self.verify_component_artifacts(component_id)
+            .map(|v| (v.locked, v.manifest))
     }
 
-    /// Like [`Self::verify_component`], and also returns the verified `.wasm` bytes so that a
-    /// recompile uses exactly the bytes whose digest was checked (no second read).
-    pub fn verify_component_with_wasm(
+    /// Like [`Self::verify_component`], and also returns the verified `.wasm` bytes and manifest
+    /// text, so that a recompile or a digest pin uses exactly the bytes that were checked
+    /// (never a second read of a file that may have changed in between).
+    pub fn verify_component_artifacts(
         &self,
         component_id: &str,
-    ) -> Result<(LockedComponent, ComponentManifest, Vec<u8>), RuntimeError> {
+    ) -> Result<VerifiedComponent, RuntimeError> {
         let lock = self.load_lock()?;
         let locked = lock.components.get(component_id).cloned().ok_or_else(|| {
             RuntimeError::Load(format!("component `{component_id}` is not installed"))
@@ -415,22 +496,7 @@ impl Registry {
             )));
         }
 
-        let manifest_path = self.root.join(&locked.manifest_file);
-        let manifest_raw = fs::read_to_string(&manifest_path).map_err(|e| {
-            RuntimeError::Manifest(format!(
-                "manifest `{}` missing or unreadable: {e}",
-                manifest_path.display()
-            ))
-        })?;
-        if let Some(pinned) = &locked.manifest_sha256 {
-            let actual = canonical_manifest_sha256(&manifest_raw)?;
-            if &actual != pinned {
-                return Err(RuntimeError::Integrity(format!(
-                    "manifest digest mismatch for component `{component_id}`: expected `{pinned}`, actual `{actual}` (the installed manifest was modified; reinstall the component)"
-                )));
-            }
-        }
-        let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+        let (manifest_raw, manifest) = self.read_verified_manifest(&locked)?;
         let _ = manifest.apply_tool_overrides(&locked.tools)?;
 
         let trusted_keys = TrustedKeyStore::load_optional(&self.root)?;
@@ -448,7 +514,47 @@ impl Registry {
                 .or(manifest.signature.as_deref()),
         )?;
 
-        Ok((locked, manifest, wasm_bytes))
+        Ok(VerifiedComponent {
+            locked,
+            manifest,
+            wasm_bytes,
+            manifest_raw,
+        })
+    }
+
+    /// Reads and parses the installed manifest of `locked`, refusing it if it does not match the
+    /// pinned `manifest_sha256` (ADR 0005). Cheap: does not re-hash the `.wasm`. Used wherever the
+    /// host reads an installed manifest outside the call path (catalog, workspace validation).
+    pub fn load_verified_manifest(
+        &self,
+        locked: &LockedComponent,
+    ) -> Result<ComponentManifest, RuntimeError> {
+        self.read_verified_manifest(locked)
+            .map(|(_, manifest)| manifest)
+    }
+
+    fn read_verified_manifest(
+        &self,
+        locked: &LockedComponent,
+    ) -> Result<(String, ComponentManifest), RuntimeError> {
+        let manifest_path = self.root.join(&locked.manifest_file);
+        let manifest_raw = fs::read_to_string(&manifest_path).map_err(|e| {
+            RuntimeError::Manifest(format!(
+                "manifest `{}` missing or unreadable: {e}",
+                manifest_path.display()
+            ))
+        })?;
+        if let Some(pinned) = &locked.manifest_sha256 {
+            let actual = canonical_manifest_sha256(&manifest_raw)?;
+            if &actual != pinned {
+                return Err(RuntimeError::Integrity(format!(
+                    "manifest digest mismatch for component `{}`: expected `{pinned}`, actual `{actual}` (the installed manifest was modified; reinstall the component)",
+                    locked.id
+                )));
+            }
+        }
+        let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+        Ok((manifest_raw, manifest))
     }
 
     /// Returns the `.cwasm` bytes only if `cwasm_sha256` is pinned and the file matches it
@@ -472,18 +578,17 @@ impl Registry {
         manifest_sha256: Option<String>,
         engine_fingerprint: String,
     ) -> Result<LockedComponent, RuntimeError> {
-        let mut lock = self.load_lock()?;
-        let entry = lock.components.get_mut(component_id).ok_or_else(|| {
-            RuntimeError::Load(format!("component `{component_id}` is not installed"))
-        })?;
-        entry.cwasm_sha256 = Some(cwasm_sha256);
-        if entry.manifest_sha256.is_none() {
-            entry.manifest_sha256 = manifest_sha256;
-        }
-        entry.engine_fingerprint = engine_fingerprint;
-        let updated = entry.clone();
-        self.save_lock(&lock)?;
-        Ok(updated)
+        self.update_lock(|lock| {
+            let entry = lock.components.get_mut(component_id).ok_or_else(|| {
+                RuntimeError::Load(format!("component `{component_id}` is not installed"))
+            })?;
+            entry.cwasm_sha256 = Some(cwasm_sha256);
+            if entry.manifest_sha256.is_none() {
+                entry.manifest_sha256 = manifest_sha256;
+            }
+            entry.engine_fingerprint = engine_fingerprint;
+            Ok(entry.clone())
+        })
     }
 
     /// Resolves a registry-relative path (`.wasm`, `.cwasm`, `.toml`) to an absolute path.

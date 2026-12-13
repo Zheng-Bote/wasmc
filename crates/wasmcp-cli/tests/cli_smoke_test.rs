@@ -35,7 +35,8 @@ fn fixture_wasm() -> &'static Path {
     .as_path()
 }
 
-/// A registry root with the `0700` mode that `wasmcp doctor` requires (ADR 0005).
+/// A registry root with the `0700` mode that `wasmcp doctor` requires (ADR 0005). `TempDir`
+/// follows the process umask (`0755` on a default macOS setup), so the mode is set explicitly.
 fn private_registry_dir() -> TempDir {
     let dir = TempDir::new().expect("reg tempdir");
     #[cfg(unix)]
@@ -1423,6 +1424,46 @@ fn test_cli_doctor_prints_tls_note() {
         "{stdout}"
     );
 }
+
+// artifact-digest-pinning AC-6: `wasmcp doctor` fails on a group/other-accessible registry root or a config.toml looser than 0600
+#[cfg(unix)]
+#[test]
+fn test_cli_doctor_rejects_loose_registry_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let reg = private_registry_dir();
+    let doctor = |reg: &Path| wasmcp_cmd(reg).arg("doctor").output().expect("run doctor");
+
+    fs::set_permissions(reg.path(), fs::Permissions::from_mode(0o755)).expect("chmod 755");
+    let out = doctor(reg.path());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("permissions check failed") && stderr.contains("700"),
+        "{stderr}"
+    );
+
+    fs::set_permissions(reg.path(), fs::Permissions::from_mode(0o700)).expect("chmod 700");
+    let config = reg.path().join("config.toml");
+    fs::write(&config, "").expect("config.toml");
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+    let out = doctor(reg.path());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("config.toml") && stderr.contains("600"),
+        "{stderr}"
+    );
+
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).expect("chmod 600");
+    let out = doctor(reg.path());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).contains("permissions: ok"));
+}
+
 // workspace-config-review-followups AC-3: `wasmcp validate .wasmcp.toml` reports the dispatcher's violations against installed manifests
 #[test]
 fn test_cli_validate_workspace_config_against_manifests() {

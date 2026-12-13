@@ -47,6 +47,10 @@ pub enum EventType {
     /// because it was missing, tampered with, or not pinned yet (ADR 0005).
     #[serde(rename = "security.artifact_repinned")]
     SecurityArtifactRepinned,
+    /// The registry root or `config.toml` is more permissive than `0700` / `0600`, which the
+    /// verify-on-load trust model relies on (ADR 0005 decision 3).
+    #[serde(rename = "security.registry_permissions")]
+    SecurityRegistryPermissions,
 }
 
 /// Structured, correlation-ID-linked telemetry event emitted as compact JSON to `stderr`.

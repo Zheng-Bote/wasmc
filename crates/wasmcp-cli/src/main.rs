@@ -335,6 +335,28 @@ fn emit_insecure_bind(telemetry: &dyn TelemetrySink, kind: ListenerKind, addr: S
     telemetry.emit(&event);
 }
 
+/// Warns at `serve` startup when the registry is more permissive than the verify-on-load trust
+/// model assumes (ADR 0005 decision 3). Existing roots are never changed silently.
+fn emit_registry_permission_warnings(telemetry: &dyn TelemetrySink, registry_root: &Path) {
+    let Ok(registry) = Registry::open(registry_root) else {
+        return;
+    };
+    for problem in registry.permission_problems() {
+        let digest = wasmcp_runtime::compute_sha256_hex(
+            format!("{problem}|{:?}", std::time::SystemTime::now()).as_bytes(),
+        );
+        let mut event = TelemetryEvent::new(
+            LogLevel::Warn,
+            EventType::SecurityRegistryPermissions,
+            digest.get(..32).unwrap_or(&digest),
+            digest.get(32..48).unwrap_or(&digest),
+            "registry_permissions",
+        );
+        event.message = Some(problem);
+        telemetry.emit(&event);
+    }
+}
+
 async fn run_cli(cli: Cli) -> Result<(), String> {
     let registry_root = default_registry_path(cli.registry);
     let telemetry: Arc<dyn TelemetrySink> = Arc::new(StderrSink::new());
@@ -412,6 +434,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     emit_insecure_bind(telemetry.as_ref(), kind, addr);
                 }
             }
+            emit_registry_permission_warnings(telemetry.as_ref(), &registry_root);
 
             let guardrails = GuardrailConfig {
                 read_only_mode,

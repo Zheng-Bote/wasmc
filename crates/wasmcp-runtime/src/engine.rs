@@ -800,43 +800,62 @@ impl RuntimeEngine {
             ));
         }
 
-        let (mut locked, manifest, wasm_bytes) =
-            registry.verify_component_with_wasm(component_id)?;
+        let verified = registry.verify_component_artifacts(component_id)?;
+        let manifest = verified.manifest;
+        let mut locked = verified.locked;
         let fingerprint = self.engine_fingerprint();
+        // Pinned only from the manifest text that was just verified and parsed (never a second
+        // read), and only if the entry has no manifest digest yet (v0.3 migration).
+        let manifest_pin = match &locked.manifest_sha256 {
+            Some(_) => None,
+            None => Some(crate::manifest::canonical_manifest_sha256(
+                &verified.manifest_raw,
+            )?),
+        };
         let verified_cwasm = if locked.engine_fingerprint == fingerprint {
             registry.verify_cwasm(&locked)?
         } else {
             None
         };
         let mut identity = identity;
-        let component = match verified_cwasm {
-            Some(bytes) => self.deserialize_verified_cwasm(&bytes)?,
-            None => {
+        let component = match (verified_cwasm, &locked.cwasm_sha256) {
+            (Some(bytes), Some(cwasm_sha256)) => {
+                let component = self.deserialize_verified_cwasm(&bytes)?;
+                if manifest_pin.is_some() {
+                    locked = registry.pin_artifact_digests(
+                        component_id,
+                        cwasm_sha256.clone(),
+                        manifest_pin,
+                        fingerprint,
+                    )?;
+                    self.emit_repinned_event(
+                        component_id,
+                        "the registry entry had no manifest digest; pinned the verified manifest",
+                    );
+                    identity = FileIdentity::of_component(registry, &locked);
+                }
+                component
+            }
+            _ => {
                 // A mere engine upgrade recompiles silently; everything else is reported.
-                let reason = match (&locked.cwasm_sha256, &locked.manifest_sha256) {
-                    (None, _) | (_, None) => {
-                        Some("migrating a v0.3 registry entry: digests were not pinned")
-                    }
-                    _ if locked.engine_fingerprint != fingerprint => None,
-                    (Some(_), Some(_)) => Some("AOT artifact missing or digest mismatch"),
+                let reason = if locked.cwasm_sha256.is_none() || manifest_pin.is_some() {
+                    Some("migrating a v0.3 registry entry: digests were not pinned")
+                } else if locked.engine_fingerprint != fingerprint {
+                    None
+                } else {
+                    Some("AOT artifact missing or digest mismatch")
                 };
-                let component = self.compile_component(&wasm_bytes)?;
+                let component = self.compile_component(&verified.wasm_bytes)?;
                 let serialized = component.serialize().map_err(|e| {
                     RuntimeError::Load(format!(
                         "failed to serialize AOT artifact for `{component_id}`: {e}"
                     ))
                 })?;
-                fs::write(registry.resolve_path(&locked.cwasm_file), &serialized)?;
-                let manifest_sha256 = match &locked.manifest_sha256 {
-                    Some(_) => None,
-                    None => Some(crate::manifest::canonical_manifest_sha256(
-                        &fs::read_to_string(registry.resolve_path(&locked.manifest_file))?,
-                    )?),
-                };
+                registry.write_cache_artifact(&locked, &serialized)?;
                 locked = registry.pin_artifact_digests(
                     component_id,
                     compute_sha256_hex(&serialized),
-                    manifest_sha256,
+                    manifest_pin,
                     fingerprint,
                 )?;
                 if let Some(reason) = reason {
