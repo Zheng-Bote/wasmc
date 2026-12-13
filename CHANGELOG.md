@@ -29,6 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - **Breaking Change:** `wasmcp-v1` signatures are rejected (install and load) when `trusted_keys.toml` sets `require_signed = true`; with `require_signed = false` they are accepted with a `WARN` `security.signature_deprecated` event and listed by `wasmcp doctor` (`signatures:` line). Re-sign with `wasmcp sign`.
   - Library API: `SigningKeyPair::sign_component` takes the manifest digest; `TrustedKeyStore::verify_policy` takes it and returns `SignatureStatus`; new `canonical_signing_payload_v2`, `verify_component_signature_v2`, `canonical_manifest_sha256_of_value`.
   - The canonical manifest form rejects non-finite floats (`nan`, `inf`), which would otherwise share the JSON `null` form; all other digests are unchanged (golden test).
+  - No silent downgrade: a component installed with a `wasmcp-v2` signature cannot be reinstalled from an unsigned or v1-signed manifest unless it is removed first.
+  - Changes to `trusted_keys.toml` take effect on the next call of a running server (the policy file is part of the verified-load cache identity).
+  - `wasmcp sign` warns when the manifest's declared `sha256` differs from the given binary, and the printed-lines mode refuses manifests that already contain signing fields.
 
 - **Executed-Artifact Integrity: `.cwasm` and Manifest Digest Pinning (`crates/wasmcp-runtime`, `crates/wasmcp-cli`, `crates/wasmcp-telemetry`, ADR 0005):**
   - `registry.lock` now pins `cwasm_sha256` and `manifest_sha256` (canonical manifest: TOML parsed, `signature` removed, key-sorted compact JSON) next to `sha256`.

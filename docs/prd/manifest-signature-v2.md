@@ -28,7 +28,7 @@ A signature vouches for the binary and the capabilities the publisher declared; 
 - `wasmcp sign` produces v2 signatures (with and without `--in-place`).
 - Install and load verify v2; v1 signatures are accepted with a deprecation `WARN` while `require_signed = false` and rejected when `require_signed = true`.
 - Install-time host overrides (`--allow-outbound`, `--db-mode`) stay possible: the signature is verified against the publisher's manifest; `registry.lock` records that digest (`signed_manifest_sha256`).
-- Canonical form hardening (review finding 9 of #63): non-finite floats are rejected, so two different manifests can no longer share a canonical form; existing digests are unchanged.
+- Canonical form hardening (review finding 9 of #63): non-finite floats (`nan`, `inf`, all serialized as JSON `null`) are rejected, so distinct parsed values never share a canonical form; spellings of the same value (`1e3` / `1000.0`, a datetime and `toml`'s datetime sentinel table) do, by design. Existing digests are unchanged.
 
 ## Non-Goals
 

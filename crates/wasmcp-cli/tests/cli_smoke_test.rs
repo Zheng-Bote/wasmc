@@ -1565,6 +1565,21 @@ fn test_cli_sign_v2_both_modes_install_under_require_signed() {
     let (ok, stderr, _reg) = install_strict(&pasted);
     assert!(ok, "{stderr}");
 
+    // printed mode refuses a manifest that already carries signing fields
+    let out = wasmcp_cmd(work.path())
+        .args([
+            "sign",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            in_place.to_str().expect("utf8"),
+            "--key",
+            key_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("sign");
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("already contains"));
+
     // a capability added after signing breaks the signature
     let widened = work.path().join("widened.toml");
     fs::write(
@@ -1584,6 +1599,71 @@ fn test_cli_sign_v2_both_modes_install_under_require_signed() {
     let (ok, stderr, _reg) = install_strict(&widened);
     assert!(!ok, "widened manifest must not install");
     assert!(stderr.contains("signature"), "{stderr}");
+}
+
+// manifest-signature-v2 AC-3: installing a v1-signed component warns, and doctor lists it as deprecated
+#[test]
+fn test_cli_v1_signature_install_warns_and_doctor_lists_it() {
+    let reg = private_registry_dir();
+    let work = TempDir::new().expect("work");
+    let key = wasmcp_runtime::SigningKeyPair::generate().expect("key");
+    let sha = wasmcp_runtime::compute_sha256_hex(&fs::read(memory_wasm()).expect("wasm"));
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf();
+    let original =
+        fs::read_to_string(root.join("components/memory/manifest.toml")).expect("memory manifest");
+    let field = |name: &str| {
+        original
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{name} = \"")))
+            .and_then(|l| l.strip_suffix('"'))
+            .expect("manifest field")
+            .to_owned()
+    };
+    let sig = key.sign_component_v1(&field("id"), &field("version"), &sha);
+    let split = original.find("\n[").map_or(original.len(), |i| i + 1);
+    let manifest = work.path().join("v1.toml");
+    fs::write(
+        &manifest,
+        format!(
+            "{}sha256 = \"{sha}\"\nsigner_public_key = \"{}\"\nsignature = \"{sig}\"\n{}",
+            &original[..split],
+            key.public_key_hex(),
+            &original[split..]
+        ),
+    )
+    .expect("manifest");
+    let install = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            memory_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("install");
+    let stderr = String::from_utf8_lossy(&install.stderr);
+    assert!(install.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("deprecated wasmcp-v1 signature"),
+        "{stderr}"
+    );
+    let doctor = wasmcp_cmd(reg.path())
+        .arg("doctor")
+        .output()
+        .expect("doctor");
+    let stdout = String::from_utf8_lossy(&doctor.stdout);
+    assert!(
+        stdout.contains("signatures: 0 wasmcp-v2, 1 deprecated wasmcp-v1, 0 unsigned"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("re-sign the component with `wasmcp sign`"),
+        "{stdout}"
+    );
 }
 
 // workspace-config-review-followups AC-3: `wasmcp validate .wasmcp.toml` reports the dispatcher's violations against installed manifests

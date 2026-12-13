@@ -204,6 +204,8 @@ enum Commands {
     },
     /// Sign a compiled `.wasm` component and its manifest with an Ed25519 private key over
     /// `"wasmcp-v2:<id>:<version>:<sha256>:<manifest_sha256>"` (canonical manifest, ADR 0005).
+    /// `--in-place` rewrites the manifest in normalized form (comments and unknown fields are
+    /// dropped) and signs exactly what it writes.
     Sign {
         /// Path to the compiled `.wasm` component binary.
         component: PathBuf,
@@ -1039,6 +1041,14 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             let wasm_bytes = fs::read(&component)
                 .map_err(|e| format!("failed to read component `{}`: {e}", component.display()))?;
             let sha256 = compute_sha256_hex(&wasm_bytes);
+            if let Some(declared) = parsed.sha256.as_deref()
+                && declared != sha256
+            {
+                eprintln!(
+                    "warning: manifest declares sha256 `{declared}` but `{}` has `{sha256}`; signing the given binary",
+                    component.display()
+                );
+            }
 
             let key_raw = fs::read_to_string(&key)
                 .map_err(|e| format!("failed to read private key `{}`: {e}", key.display()))?;
@@ -1074,6 +1084,17 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 let table = doc
                     .as_table_mut()
                     .ok_or_else(|| "manifest must be a TOML table".to_owned())?;
+                let present: Vec<&str> = ["sha256", "signer_public_key", "signature"]
+                    .into_iter()
+                    .filter(|k| table.contains_key(*k))
+                    .collect();
+                if !present.is_empty() {
+                    return Err(format!(
+                        "manifest `{}` already contains {}; remove those lines first or use --in-place",
+                        manifest_path.display(),
+                        present.join(", ")
+                    ));
+                }
                 table.insert("sha256".to_owned(), toml::Value::String(sha256.clone()));
                 table.insert(
                     "signer_public_key".to_owned(),

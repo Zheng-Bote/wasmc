@@ -220,11 +220,14 @@ impl FileIdentity {
         })
     }
 
-    fn of_component(registry: &Registry, locked: &LockedComponent) -> [Option<Self>; 3] {
+    /// Identities of `.wasm`, `.cwasm`, manifest and the signer policy (`trusted_keys.toml`):
+    /// a changed policy re-runs the signature check on the next call, also in a running server.
+    fn of_component(registry: &Registry, locked: &LockedComponent) -> [Option<Self>; 4] {
         [
             Self::of(&registry.resolve_path(&locked.wasm_file)),
             Self::of(&registry.resolve_path(&locked.cwasm_file)),
             Self::of(&registry.resolve_path(&locked.manifest_file)),
+            Self::of(&registry.resolve_path(crate::signing::TRUSTED_KEYS_FILENAME)),
         ]
     }
 }
@@ -234,7 +237,7 @@ struct LoadedComponent {
     locked: LockedComponent,
     manifest: ComponentManifest,
     component: Component,
-    identity: [Option<FileIdentity>; 3],
+    identity: [Option<FileIdentity>; 4],
 }
 
 /// Shared Wasmtime execution engine with AOT component caching and fresh-store per-call isolation.

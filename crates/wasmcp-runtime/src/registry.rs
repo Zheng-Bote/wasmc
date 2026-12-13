@@ -377,6 +377,24 @@ impl Registry {
             manifest.signer_public_key.as_deref(),
             manifest.signature.as_deref(),
         )?;
+        // No silent downgrade: a component installed with a wasmcp-v2 signature cannot be
+        // replaced by an unsigned or v1-signed manifest of the same id (ADR 0005 decision 4).
+        if signature_status != SignatureStatus::V2
+            && self
+                .get(&manifest.id)?
+                .is_some_and(|existing| existing.signed_manifest_sha256.is_some())
+        {
+            return Err(RuntimeError::Integrity(format!(
+                "component `{}` is installed with a wasmcp-v2 signature; refusing to replace it with an {} manifest (run `wasmcp remove {}` first if this is intended)",
+                manifest.id,
+                if signature_status == SignatureStatus::Unsigned {
+                    "unsigned"
+                } else {
+                    "only wasmcp-v1 signed"
+                },
+                manifest.id
+            )));
+        }
 
         // Compile component & extract tool/agent metadata inside zero-capability sandbox.
         let component = engine.compile_component(&wasm_bytes)?;

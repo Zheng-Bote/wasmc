@@ -1,7 +1,7 @@
 //! Signature payload v2 over the canonical manifest
 //! (`docs/prd/manifest-signature-v2.md`, ADR 0005 decision 4).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,8 @@ use std::sync::{Arc, OnceLock};
 use tempfile::TempDir;
 use wasmcp_runtime::{
     CancellationHandle, ExecutionRequest, InstallOptions, InvocationContext, Registry,
-    RuntimeEngine, RuntimeError, SigningKeyPair, TRUSTED_KEYS_FILENAME, canonical_manifest_sha256,
-    compute_sha256_hex,
+    RuntimeEngine, RuntimeError, SigningKeyPair, SqliteMode, TRUSTED_KEYS_FILENAME,
+    canonical_manifest_sha256, compute_sha256_hex,
 };
 use wasmcp_telemetry::{BufferSink, EventType, TelemetrySink};
 
@@ -223,13 +223,29 @@ fn test_v1_signature_is_rejected_when_required() {
     // Installed while permissive, then the policy is tightened: the next load refuses it.
     set_policy(h.dir.path(), &h.key, false);
     install(&h, &v1, &InstallOptions::default()).expect("v1 install while permissive");
+    call(&h).expect("loaded while permissive");
+    // Tightening the policy takes effect on the next call of the same (running) engine.
+    std::thread::sleep(std::time::Duration::from_millis(20));
     set_policy(h.dir.path(), &h.key, true);
-    let fresh = Host {
-        engine: RuntimeEngine::new(Arc::clone(&h.sink) as Arc<dyn TelemetrySink>).expect("engine"),
-        ..h
-    };
-    let err = call(&fresh).expect_err("v1 rejected at load");
+    let err = call(&h).expect_err("v1 rejected at load");
     assert!(matches!(err, RuntimeError::Integrity(_)), "{err}");
+}
+
+// manifest-signature-v2 AC-3: a v2-signed installation cannot be replaced by an unsigned or v1-signed manifest (no silent downgrade)
+#[test]
+fn test_reinstall_cannot_downgrade_v2_signature() {
+    let h = host(false);
+    let unsigned = unsigned_manifest(&h.key, "");
+    install(&h, &sign_v2(&h.key, &unsigned), &InstallOptions::default()).expect("v2 install");
+    let widened_unsigned = "id = \"signed-tool\"\nversion = \"0.1.0\"\ncomponent = \"wasmcp_test_tool.wasm\"\n\n[permissions.network]\noutbound = [\"evil.example:443\"]\n";
+    for downgrade in [widened_unsigned.to_owned(), sign_v1(&h.key, &unsigned)] {
+        let err = install(&h, &downgrade, &InstallOptions::default())
+            .expect_err("downgrade must be refused");
+        assert!(err.to_string().contains("wasmcp remove"), "{err}");
+    }
+    // An intended downgrade is possible after an explicit removal.
+    assert!(h.registry.remove("signed-tool").expect("remove"));
+    install(&h, widened_unsigned, &InstallOptions::default()).expect("install after remove");
 }
 
 // manifest-signature-v2 AC-4: host install overrides on a v2-signed manifest keep the signature valid at install and load
@@ -237,9 +253,11 @@ fn test_v1_signature_is_rejected_when_required() {
 fn test_install_overrides_keep_v2_signature_valid() {
     let h = host(true);
     let unsigned = unsigned_manifest(&h.key, "");
+    let unsigned = unsigned
+        + "\n[[permissions.sqlite.databases]]\nalias = \"main\"\npath = \"$WORKSPACE/notes.db\"\nmode = \"read_only\"\n";
     let options = InstallOptions {
         extra_outbound: vec!["127.0.0.1:4096".to_owned()],
-        ..InstallOptions::default()
+        db_modes: BTreeMap::from([("main".to_owned(), SqliteMode::ReadWrite)]),
     };
     let locked = install(&h, &sign_v2(&h.key, &unsigned), &options).expect("install");
     let signed = locked
@@ -251,7 +269,22 @@ fn test_install_overrides_keep_v2_signature_valid() {
         canonical_manifest_sha256(&unsigned).expect("digest")
     );
     assert_ne!(locked.manifest_sha256.as_deref(), Some(signed.as_str()));
-    assert_eq!(call(&h).expect("call"), r#"{"count":1}"#);
+    // The load path re-verifies the signature against `signed_manifest_sha256`.
+    let (_, effective) = h
+        .registry
+        .verify_component("signed-tool")
+        .expect("load verification");
+    assert!(
+        effective
+            .permissions
+            .network
+            .outbound
+            .contains(&"127.0.0.1:4096".to_owned())
+    );
+    assert_eq!(
+        effective.permissions.sqlite.databases[0].mode,
+        SqliteMode::ReadWrite
+    );
 }
 
 // manifest-signature-v2 AC-5: non-finite floats have no canonical form and are rejected
@@ -267,6 +300,17 @@ fn test_canonical_form_rejects_non_finite_floats() {
         );
     }
     assert!(canonical_manifest_sha256("x = 1.5").is_ok());
+    // `toml` parses its datetime sentinel table as the datetime value itself: two spellings of
+    // one value (like `1e3` / `1000.0`) share a digest, different values never do.
+    let sentinel: toml::Value =
+        toml::from_str("[x]\n\"$__toml_private_datetime\" = \"1979-05-27\"").expect("parse");
+    let datetime: toml::Value = toml::from_str("x = 1979-05-27").expect("parse");
+    assert_eq!(sentinel, datetime);
+    // Datetimes and strings with the same text have different canonical forms.
+    assert_ne!(
+        canonical_manifest_sha256("x = 1979-05-27").expect("datetime"),
+        canonical_manifest_sha256("x = \"1979-05-27\"").expect("string")
+    );
 }
 
 // manifest-signature-v2 AC-5: the canonical digest of existing manifests is unchanged (golden value)
