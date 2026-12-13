@@ -56,6 +56,7 @@ fn test_parse_rejects_invalid_database_paths() {
         "/etc/x.db",
         "data.db",
         "$WORKSPACE/",
+        "$WORKSPACE/.",
         "$WORKSPACE/../outside.db",
         "$WORKSPACE//etc/x.db",
         "$WORKSPACE/a/../../x.db",

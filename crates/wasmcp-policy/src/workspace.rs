@@ -142,6 +142,9 @@ fn check_workspace_db_path(component_id: &str, alias: &str, path: &str) -> Resul
     };
     let rel_path = Path::new(rel);
     if rel.trim().is_empty()
+        || !rel_path
+            .components()
+            .any(|c| matches!(c, std::path::Component::Normal(_)))
         || rel_path.is_absolute()
         || rel_path.components().any(|c| {
             matches!(

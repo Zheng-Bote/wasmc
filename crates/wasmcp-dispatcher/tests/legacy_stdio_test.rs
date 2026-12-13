@@ -683,6 +683,9 @@ fn test_rejected_workspace_config_has_no_side_effects() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
         listener.set_nonblocking(true).expect("nonblocking");
         let addr = listener.local_addr().expect("addr");
+        let a2a_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a2a listener");
+        a2a_listener.set_nonblocking(true).expect("nonblocking");
+        let a2a_addr = a2a_listener.local_addr().expect("a2a addr");
 
         let host_config = HostConfigFile::parse_toml(&format!(
             r#"
@@ -693,6 +696,10 @@ discovery_timeout_ms = 2000
 
 [remote_mcp.probe]
 url = "http://{addr}/mcp"
+discovery_timeout_ms = 2000
+
+[remote_a2a.probe]
+url = "http://{a2a_addr}/"
 discovery_timeout_ms = 2000
 "#,
             marker = marker.display(),
@@ -735,6 +742,10 @@ discovery_timeout_ms = 2000
         assert!(
             listener.accept().is_err(),
             "remote MCP discovery connected to the probe listener"
+        );
+        assert!(
+            a2a_listener.accept().is_err(),
+            "remote A2A discovery connected to the probe listener"
         );
     });
 }
