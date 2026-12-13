@@ -1,0 +1,109 @@
+# Reusable Release SBOM Workflow (CycloneDX + SPDX + verification + Release Assets)
+# Source: agent-kit/configs/github/workflows/release-sbom.yml
+#
+# Policy: Never commit SBOM files into Git history. Generate SBOMs on release
+# (or manually via workflow_dispatch), scan them, checksum them, and attach
+# them as GitHub Release Assets.
+
+name: release-sbom
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional git tag or ref to generate SBOMs for (defaults to default branch)"
+        required: false
+        type: string
+
+permissions: {}
+
+jobs:
+  sbom:
+    name: Generate & attach SBOMs
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout target ref
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.event.release.tag_name || github.ref }}
+
+      - name: Install Trivy
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          cache: true
+
+      - name: Generate CycloneDX & SPDX SBOMs and checksums
+        id: generate
+        shell: bash
+        env:
+          RAW_TAG: ${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+        run: |
+          set -euo pipefail
+          # Sanitize tag for safe filenames (allow only [A-Za-z0-9._-], reject '..')
+          safe_tag="$(printf '%s' "$RAW_TAG" | tr -cs 'A-Za-z0-9._-' '-' | sed 's/^-*//; s/-*$//')"
+          if [[ -z "$safe_tag" || "$safe_tag" == *".."* ]]; then
+            echo "Invalid tag for SBOM filename: $RAW_TAG" >&2
+            exit 1
+          fi
+
+          out_dir=".sbom"
+          mkdir -p "$out_dir"
+          cdx="${out_dir}/sbom-${safe_tag}.cdx.json"
+          spdx="${out_dir}/sbom-${safe_tag}.spdx.json"
+          sums="${out_dir}/sbom-${safe_tag}.sha256"
+
+          trivy fs \
+            --format cyclonedx \
+            --skip-dirs target,.sbom,build,node_modules,.git \
+            --output "$cdx" \
+            .
+
+          trivy fs \
+            --format spdx-json \
+            --skip-dirs target,.sbom,build,node_modules,.git \
+            --output "$spdx" \
+            .
+
+          (cd "$out_dir" && sha256sum "$(basename "$cdx")" "$(basename "$spdx")" > "$(basename "$sums")")
+
+          {
+            echo "safe_tag=${safe_tag}"
+            echo "cdx=${cdx}"
+            echo "spdx=${spdx}"
+            echo "sums=${sums}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload SBOM workflow artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: sbom-${{ steps.generate.outputs.safe_tag }}
+          path: |
+            ${{ steps.generate.outputs.cdx }}
+            ${{ steps.generate.outputs.spdx }}
+            ${{ steps.generate.outputs.sums }}
+          retention-days: 90
+
+      - name: Attach SBOMs to GitHub Release
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          CDX: ${{ steps.generate.outputs.cdx }}
+          SPDX: ${{ steps.generate.outputs.spdx }}
+          SUMS: ${{ steps.generate.outputs.sums }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" "$CDX" "$SPDX" "$SUMS" --clobber
+
+      - name: Verify CycloneDX SBOM for HIGH/CRITICAL vulnerabilities
+        shell: bash
+        env:
+          CDX: ${{ steps.generate.outputs.cdx }}
+        run: |
+          set -euo pipefail
+          trivy sbom --severity HIGH,CRITICAL --exit-code 1 "$CDX"

@@ -48,6 +48,8 @@
     { "action": "shell", "resource": "sdd gate *", "effect": "allow" },
     { "action": "shell", "resource": "sdd next *", "effect": "allow" },
     { "action": "shell", "resource": "sdd trace *", "effect": "allow" },
+    { "action": "shell", "resource": "dev-gate", "effect": "allow" },
+    { "action": "shell", "resource": "dev-gate *", "effect": "allow" },
 
     // Local Git work on feature branches
     { "action": "shell", "resource": "git switch *", "effect": "allow" },
@@ -60,6 +62,7 @@
     { "action": "shell", "resource": "git stash *", "effect": "allow" },
     { "action": "shell", "resource": "git pull --ff-only *", "effect": "allow" },
     { "action": "shell", "resource": "git rebase origin/main", "effect": "allow" },
+    { "action": "shell", "resource": "git merge origin/main", "effect": "allow" },
     { "action": "shell", "resource": "mkdir *", "effect": "allow" },
 
     // Push feature branches
@@ -106,6 +109,8 @@
     { "action": "edit", "resource": "*.sdd/*", "effect": "deny" },
     { "action": "edit", "resource": "*opencode.json", "effect": "deny" },
     { "action": "edit", "resource": "*.github/workflows/*", "effect": "deny" },
+    { "action": "edit", "resource": "*deny.toml", "effect": "deny" },
+    { "action": "edit", "resource": "*.trivyignore", "effect": "deny" },
     { "action": "edit", "resource": "*.env*", "effect": "deny" },
     { "action": "read", "resource": "*.env", "effect": "deny" },
     { "action": "read", "resource": "*.env.*", "effect": "deny" },
