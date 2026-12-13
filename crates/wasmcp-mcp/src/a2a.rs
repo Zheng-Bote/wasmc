@@ -7,7 +7,7 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use axum::extract::State;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -24,10 +24,11 @@ use wasmcp_dispatcher::{
 use wasmcp_policy::SessionStore;
 
 use crate::admin::extract_and_validate_session;
+use crate::auth::bearer_matches;
 use crate::http::is_origin_allowed;
 use crate::{
-    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE, jsonrpc_error,
-    jsonrpc_result, normalize_request_id,
+    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE,
+    MAX_REQUEST_BODY_BYTES, jsonrpc_error, jsonrpc_result, normalize_request_id,
 };
 
 /// JSON-RPC error code for unknown A2A tasks (`Task not found`).
@@ -139,6 +140,7 @@ impl A2aGateway {
         Router::new()
             .route(AGENT_CARD_PATH, get(handle_agent_card))
             .route("/", post(handle_post_rpc))
+            .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
             .with_state(Arc::clone(&self.state))
     }
 
@@ -176,12 +178,7 @@ fn check_bearer_auth(headers: &HeaderMap, config: &A2aGatewayConfig) -> Option<R
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())?;
-    let provided = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim);
-    if provided != Some(expected) {
+    if !bearer_matches(headers, expected) {
         return Some(
             (
                 StatusCode::UNAUTHORIZED,

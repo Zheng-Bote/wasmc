@@ -1277,3 +1277,112 @@ fn test_profile_precedence_cli_host_workspace() {
     let err = profile_winner(None, None, Some("p-ws"));
     assert!(err.contains("`p-ws` not found"), "{err}");
 }
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("bind free port")
+        .local_addr()
+        .expect("local addr")
+        .port()
+}
+
+// fail-closed-listeners AC-1: `serve` refuses an unauthenticated non-loopback MCP HTTP or A2A listener and names the flag to add
+#[test]
+fn test_cli_serve_refuses_unauthenticated_non_loopback() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let port = free_port().to_string();
+    for (args, flag) in [
+        (
+            vec![
+                "serve",
+                "--transport",
+                "http",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                &port,
+            ],
+            "--mcp-bearer-token",
+        ),
+        (
+            vec!["serve", "--a2a-port", &port, "--a2a-host", "0.0.0.0"],
+            "--a2a-bearer-token",
+        ),
+    ] {
+        let out = wasmcp_cmd(reg.path())
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("run serve");
+        assert!(!out.status.success(), "{args:?} must be refused");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("refusing to expose") && stderr.contains(flag),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+// fail-closed-listeners AC-4: `serve --insecure-bind` starts an unauthenticated non-loopback listener and emits a WARN security.insecure_bind event
+#[test]
+fn test_cli_serve_insecure_bind_warns() {
+    use std::io::{BufRead, BufReader};
+    let reg = TempDir::new().expect("reg tempdir");
+    let port = free_port().to_string();
+    let mut child = wasmcp_cmd(reg.path())
+        .args([
+            "serve",
+            "--transport",
+            "http",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            &port,
+            "--insecure-bind",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn serve");
+    let stderr = child.stderr.take().expect("stderr");
+    let mut seen_event = None;
+    let mut listening = false;
+    for line in BufReader::new(stderr).lines().take(50) {
+        let line = line.expect("stderr line");
+        if line.contains("security.insecure_bind") {
+            seen_event = Some(line.clone());
+        }
+        if line.contains("listening on") {
+            listening = true;
+            break;
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    let event = seen_event.expect("security.insecure_bind event before startup");
+    let parsed: Value = serde_json::from_str(&event).expect("event is JSON");
+    assert_eq!(parsed["level"], "WARN", "{event}");
+    assert!(event.contains(&format!("0.0.0.0:{port}")), "{event}");
+    assert!(listening, "server did not start with --insecure-bind");
+}
+
+// fail-closed-listeners AC-7: `wasmcp doctor` states that TLS must be terminated at a reverse proxy
+#[test]
+fn test_cli_doctor_prints_tls_note() {
+    let reg = TempDir::new().expect("reg tempdir");
+    let out = wasmcp_cmd(reg.path())
+        .arg("doctor")
+        .output()
+        .expect("run doctor");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("reverse proxy") && stdout.contains("ADR 0003"),
+        "{stdout}"
+    );
+}

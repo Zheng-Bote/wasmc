@@ -11,8 +11,8 @@ use wasmcp_dispatcher::{
     DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
 };
 use wasmcp_mcp::{
-    A2aGateway, A2aGatewayConfig, AdminConfig, AdminServer, McpServer, StreamableHttpConfig,
-    StreamableHttpServer,
+    A2aGateway, A2aGatewayConfig, AdminConfig, AdminServer, Exposure, ListenerKind, McpServer,
+    StreamableHttpConfig, StreamableHttpServer, check_exposure,
 };
 use wasmcp_policy::{
     AgentProfile, ApprovalStore, ProfileBundle, SessionStore, TopologyManifest, WorkspaceConfig,
@@ -21,7 +21,7 @@ use wasmcp_runtime::{
     ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine, SigningKeyPair,
     compute_sha256_hex,
 };
-use wasmcp_telemetry::{StderrSink, TelemetrySink};
+use wasmcp_telemetry::{EventType, LogLevel, StderrSink, TelemetryEvent, TelemetrySink};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -106,6 +106,13 @@ enum Commands {
         /// Require valid short-TTL scoped `session_token`s on HTTP MCP & A2A endpoints.
         #[arg(long)]
         require_session_token: bool,
+        /// Static Bearer token required on every MCP Streamable HTTP request (`--transport http`).
+        #[arg(long, env = "WASMCP_MCP_BEARER_TOKEN")]
+        mcp_bearer_token: Option<String>,
+        /// Allow MCP HTTP / A2A listeners on non-loopback addresses without client
+        /// authentication (isolated test networks only; emits a WARN telemetry event).
+        #[arg(long)]
+        insecure_bind: bool,
     },
     /// Invoke a tool directly through policy, schema validation, and sandboxed runtime.
     Call {
@@ -304,6 +311,30 @@ fn resolve_profile_name(
         .map(ToOwned::to_owned)
 }
 
+/// Treats empty or whitespace-only tokens as unset.
+fn non_empty(token: Option<String>) -> Option<String> {
+    token.filter(|t| !t.trim().is_empty())
+}
+
+/// One `WARN` `security.insecure_bind` event per listener started via `--insecure-bind`.
+fn emit_insecure_bind(telemetry: &dyn TelemetrySink, kind: ListenerKind, addr: SocketAddr) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let digest = wasmcp_runtime::compute_sha256_hex(format!("{kind}|{addr}|{nanos}").as_bytes());
+    let mut event = TelemetryEvent::new(
+        LogLevel::Warn,
+        EventType::SecurityInsecureBind,
+        digest.get(..32).unwrap_or(&digest),
+        digest.get(32..48).unwrap_or(&digest),
+        "insecure_bind",
+    );
+    event.message = Some(format!(
+        "{kind} listener on non-loopback address {addr} without client authentication (--insecure-bind); use only on isolated test networks"
+    ));
+    telemetry.emit(&event);
+}
+
 async fn run_cli(cli: Cli) -> Result<(), String> {
     let registry_root = default_registry_path(cli.registry);
     let telemetry: Arc<dyn TelemetrySink> = Arc::new(StderrSink::new());
@@ -329,7 +360,53 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             admin_host,
             admin_bearer_token,
             require_session_token,
+            mcp_bearer_token,
+            insecure_bind,
         } => {
+            let mcp_bearer_token = non_empty(mcp_bearer_token);
+            let a2a_bearer_token = non_empty(a2a_bearer_token);
+            let admin_bearer_token = non_empty(admin_bearer_token);
+            // Fail closed before anything starts (ADR 0003): no dispatcher, bridge or socket
+            // exists yet when an exposure is refused.
+            let mut planned: Vec<(ListenerKind, SocketAddr, bool)> = Vec::new();
+            if matches!(transport, TransportMode::Http) {
+                let ip: IpAddr = host
+                    .parse()
+                    .map_err(|e| format!("invalid --host IP address `{host}`: {e}"))?;
+                planned.push((
+                    ListenerKind::McpHttp,
+                    SocketAddr::new(ip, port),
+                    mcp_bearer_token.is_some() || require_session_token,
+                ));
+            }
+            if let Some(p) = a2a_port {
+                let ip: IpAddr = a2a_host
+                    .parse()
+                    .map_err(|e| format!("invalid --a2a-host IP address `{a2a_host}`: {e}"))?;
+                planned.push((
+                    ListenerKind::A2a,
+                    SocketAddr::new(ip, p),
+                    a2a_bearer_token.is_some(),
+                ));
+            }
+            if let Some(p) = admin_port {
+                let ip: IpAddr = admin_host
+                    .parse()
+                    .map_err(|e| format!("invalid --admin-host IP address `{admin_host}`: {e}"))?;
+                planned.push((
+                    ListenerKind::Admin,
+                    SocketAddr::new(ip, p),
+                    admin_bearer_token.is_some(),
+                ));
+            }
+            for (kind, addr, authenticated) in planned {
+                if check_exposure(kind, addr, authenticated, insecure_bind)?
+                    == Exposure::InsecureOverride
+                {
+                    emit_insecure_bind(telemetry.as_ref(), kind, addr);
+                }
+            }
+
             let guardrails = GuardrailConfig {
                 read_only_mode,
                 shadow_mode: shadow,
@@ -359,12 +436,10 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
 
             let admin_listener = match admin_port {
                 Some(p) => {
-                    let bearer = admin_bearer_token
-                        .filter(|t| !t.trim().is_empty())
-                        .ok_or_else(|| {
-                            "--admin-port requires --admin-bearer-token (or WASMCP_ADMIN_BEARER_TOKEN)"
-                                .to_owned()
-                        })?;
+                    let bearer = admin_bearer_token.ok_or_else(|| {
+                        "--admin-port requires --admin-bearer-token (or WASMCP_ADMIN_BEARER_TOKEN)"
+                            .to_owned()
+                    })?;
                     let ip: IpAddr = admin_host.parse().map_err(|e| {
                         format!("invalid --admin-host IP address `{admin_host}`: {e}")
                     })?;
@@ -457,6 +532,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                         StreamableHttpConfig {
                             allowed_origins: Vec::new(),
                             session_store: enforced_sessions,
+                            bearer_token: mcp_bearer_token,
                         },
                     );
 
@@ -822,6 +898,9 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 host_config.remote_mcp.len(),
                 host_config.legacy_stdio.len(),
                 host_config.remote_a2a.len()
+            );
+            println!(
+                "network:  listeners default to loopback; non-loopback binds require client authentication (ADR 0003); TLS is not built in, terminate TLS at a reverse proxy"
             );
             Ok(())
         }

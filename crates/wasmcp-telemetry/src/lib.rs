@@ -39,6 +39,10 @@ pub enum EventType {
     ErrorOccurred,
     #[serde(rename = "guest.log")]
     GuestLog,
+    /// A network listener was exposed on a non-loopback address without client
+    /// authentication via `--insecure-bind` (ADR 0003).
+    #[serde(rename = "security.insecure_bind")]
+    SecurityInsecureBind,
 }
 
 /// Structured, correlation-ID-linked telemetry event emitted as compact JSON to `stderr`.
