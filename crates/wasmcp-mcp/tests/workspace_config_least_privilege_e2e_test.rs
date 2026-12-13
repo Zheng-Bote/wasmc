@@ -115,13 +115,17 @@ fn dispatcher(
         })
         .collect::<BTreeMap<_, _>>();
     let reg_dir = setup._reg_dir;
+    // Static checks already reject hostile keys at parse time; both stages count as refusal.
+    let workspace_config = workspace_toml
+        .map(WorkspaceConfig::parse_toml)
+        .transpose()
+        .map_err(|e| e.to_string())?;
     Dispatcher::new(DispatcherConfig {
         registry: setup.registry,
         engine: setup.engine,
         profile: None,
         workspace_dir: workspace_dir.map(Path::to_path_buf),
-        workspace_config: workspace_toml
-            .map(|t| WorkspaceConfig::parse_toml(t).expect("parse .wasmcp.toml")),
+        workspace_config,
         host_config: HostConfigFile {
             components,
             ..HostConfigFile::default()

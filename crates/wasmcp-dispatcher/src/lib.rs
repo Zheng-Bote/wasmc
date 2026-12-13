@@ -358,6 +358,39 @@ struct DiscoveredA2aBatch {
     skills: Vec<DiscoveredA2aSkill>,
 }
 
+/// Reads and parses the manifest of every component installed in `registry`, keyed by
+/// component id.
+///
+/// # Errors
+/// Returns [`DispatcherError`] if the registry cannot be listed or a manifest cannot be read
+/// or parsed.
+pub fn load_installed_manifests(
+    registry: &Registry,
+) -> Result<BTreeMap<String, ComponentManifest>, DispatcherError> {
+    let mut manifests = BTreeMap::new();
+    for locked in registry.list()? {
+        let raw =
+            fs::read_to_string(registry.resolve_path(&locked.manifest_file)).map_err(|e| {
+                DispatcherError::Runtime(RuntimeError::Manifest(format!(
+                    "failed to read manifest for `{}`: {e}",
+                    locked.id
+                )))
+            })?;
+        manifests.insert(locked.id, ComponentManifest::parse_toml(&raw)?);
+    }
+    Ok(manifests)
+}
+
+/// Validates the project-local `.wasmcp.toml` (if any) against the installed manifests
+/// (requirements §7.5). Runs before any external discovery, so a rejected project config
+/// causes no subprocess spawn and no outbound request.
+fn validate_workspace(cfg: &DispatcherConfig) -> Result<(), DispatcherError> {
+    if let Some(ws) = &cfg.workspace_config {
+        ws.validate_against_manifests(&load_installed_manifests(&cfg.registry)?)?;
+    }
+    Ok(())
+}
+
 impl Dispatcher {
     /// Builds a synchronous local-only `Dispatcher` from the local `Registry`, checking
     /// namespace collisions and validating the active `AgentProfile` and guardrail configs.
@@ -372,6 +405,8 @@ impl Dispatcher {
     /// Unreachable, crashing, or timed-out external servers emit a structured `WARN` telemetry
     /// event and are skipped rather than aborting startup.
     pub async fn new_async(cfg: DispatcherConfig) -> Result<Self, DispatcherError> {
+        validate_workspace(&cfg)?;
+
         let mut remote_set: JoinSet<Result<DiscoveredRemoteBatch, (String, String)>> =
             JoinSet::new();
 

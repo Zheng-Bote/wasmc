@@ -21,12 +21,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **BREAKING — Least-Privilege Merge of Project-Local `.wasmcp.toml` (`crates/wasmcp-runtime`, `crates/wasmcp-policy`, `crates/wasmcp-dispatcher`, `crates/wasmcp-cli`):**
   - Enforced requirements §7.5 rules 1–4 and 6: `.wasmcp.toml` may only set component config keys explicitly listed in `[config].workspace_overridable_keys`; host-only key suffixes (`_api_key`, `_key`, `_token`, `_password`, `_secret`, `_dsn`, `_url`, `_address`, `_host`, `_port`, `_mode`, `_username`, `_user`) are rejected by `wasmcp validate` and `wasmcp install`; project values starting with `secret:`, `env:`, or `keychain:` are refused; SQLite `databases` overrides may only rebind declared aliases inside `$WORKSPACE/` and lower `read_write` to `read_only` (PostgreSQL entries are not accepted); and `wasmcp doctor` validates `.wasmcp.toml` against installed manifests.
   - **Migration / Breaking Change:** Existing `.wasmcp.toml` files that set non-overridable keys (or target uninstalled components) now cause `wasmcp serve` and `wasmcp call` to fail at startup with an explicit `ManifestError`. Built-in components must be re-installed (`wasmcp install`) to pick up the updated manifests declaring `workspace_overridable_keys`.
+- **BREAKING — Pre-Discovery `.wasmcp.toml` Validation & Strict Schema (`crates/wasmcp-dispatcher`, `crates/wasmcp-policy`, `crates/wasmcp-runtime`, `crates/wasmcp-cli`):**
+  - `Dispatcher::new_async` now validates `.wasmcp.toml` against installed manifests before spawning any `legacy_stdio` subprocess or running remote MCP / A2A discovery.
+  - Added registry-free static checks at parse time (`WorkspaceConfig::validate`) rejecting host-only keys, secret references (`secret:`, `env:`, `keychain:`), and database paths outside `$WORKSPACE/`; added a defense-in-depth filter in `WorkspaceConfig::overridable_config`; and updated `wasmcp validate .wasmcp.toml` to cross-check installed manifests when a registry exists.
+  - **Breaking Change:** Enabled `#[serde(deny_unknown_fields)]` on `.wasmcp.toml` structs and on manifest `[permissions.sqlite]` database entries (`SqliteDatabasePermission`), rejecting unknown tables, keys, or database fields (including typos and extra fields).
 
 ### Changed
 
 - **OpenCode Connector Defaults & Manifest (`components/opencode-connect`):**
   - Updated default local URL from `http://127.0.0.1:4096` to `http://127.0.0.1:49374` (`opencode service`), bumped manifest version to `0.3.0`, and added `[tool_overrides.opencode_wait_session] timeout_ms = 120000`.
   - Upstream error bodies are truncated to 2 KiB; agent names accept any non-empty string up to 128 characters (`INVALID_AGENT`); request logs name the target origin (`scheme://host:port`, without userinfo); `opencode_reply_permission` documents that `always` persists an allow rule in OpenCode.
+  - Recorded SHA-256 provenance digests for the OpenCode v2.5.1 live `/openapi.json` document and contract test fixture in `docs/design/opencode-connect-v2.md`, and documented at the Basic `authorization` header construction in `components/opencode-connect` that Base64 credential scrubbing is performed guest-side only.
 
 ### Fixed
 

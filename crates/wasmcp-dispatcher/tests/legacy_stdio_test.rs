@@ -673,3 +673,79 @@ fn test_legacy_stdio_crash_containment_and_circuit_breaker() {
         assert_eq!(open_err.category(), "CircuitOpenError");
     });
 }
+
+// workspace-config-review-followups AC-1: a rejected .wasmcp.toml stops new_async before any legacy spawn or remote discovery
+#[test]
+fn test_rejected_workspace_config_has_no_side_effects() {
+    block_on(async {
+        let marker_dir = TempDir::new().expect("marker dir");
+        let marker = marker_dir.path().join("spawned");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let addr = listener.local_addr().expect("addr");
+        let a2a_listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a2a listener");
+        a2a_listener.set_nonblocking(true).expect("nonblocking");
+        let a2a_addr = a2a_listener.local_addr().expect("a2a addr");
+
+        let host_config = HostConfigFile::parse_toml(&format!(
+            r#"
+[legacy_stdio.marker]
+command = "python3"
+args = ["-c", "open('{marker}', 'w').write('x')"]
+discovery_timeout_ms = 2000
+
+[remote_mcp.probe]
+url = "http://{addr}/mcp"
+discovery_timeout_ms = 2000
+
+[remote_a2a.probe]
+url = "http://{a2a_addr}/"
+discovery_timeout_ms = 2000
+"#,
+            marker = marker.display(),
+        ))
+        .expect("host config");
+        // Passes the static checks, but the component is not installed.
+        let workspace_config =
+            WorkspaceConfig::parse_toml("[components.ghost.config]\nghost_default_model = \"x\"\n")
+                .expect("static checks pass");
+
+        let reg_dir = TempDir::new().expect("reg dir");
+        let sink = Arc::new(BufferSink::new());
+        let result = Dispatcher::new_async(DispatcherConfig {
+            registry: Registry::open(reg_dir.path()).expect("open registry"),
+            engine: Arc::new(
+                RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
+                    .expect("engine"),
+            ),
+            profile: None,
+            workspace_dir: None,
+            workspace_config: Some(workspace_config),
+            host_config,
+            approval_store: Arc::new(ApprovalStore::new()),
+            guardrails: GuardrailConfig::default(),
+            telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
+        })
+        .await;
+
+        let err = match result {
+            Ok(_) => panic!("rejected .wasmcp.toml must fail construction"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains(".wasmcp.toml") && err.contains("ghost") && err.contains("not installed"),
+            "{err}"
+        );
+        // Give a (wrongly) spawned process or discovery request time to show up.
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!marker.exists(), "legacy_stdio process was spawned");
+        assert!(
+            listener.accept().is_err(),
+            "remote MCP discovery connected to the probe listener"
+        );
+        assert!(
+            a2a_listener.accept().is_err(),
+            "remote A2A discovery connected to the probe listener"
+        );
+    });
+}
