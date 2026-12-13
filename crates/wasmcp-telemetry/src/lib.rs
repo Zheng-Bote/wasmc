@@ -35,6 +35,15 @@ pub enum EventType {
     GuardrailTrigger,
     #[serde(rename = "approval.requested")]
     ApprovalRequested,
+    /// An operator confirmed a pending approval out of band.
+    #[serde(rename = "approval.confirmed")]
+    ApprovalConfirmed,
+    /// An operator rejected a pending approval out of band.
+    #[serde(rename = "approval.rejected")]
+    ApprovalRejected,
+    /// A pending approval expired without being used.
+    #[serde(rename = "approval.expired")]
+    ApprovalExpired,
     #[serde(rename = "error.occurred")]
     ErrorOccurred,
     #[serde(rename = "guest.log")]

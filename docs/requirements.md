@@ -200,7 +200,7 @@ Responsibilities:
 
 ### A2A Gateway & Admin API (Post-MVP)
 - **A2A Protocol Endpoint** (dedicated port, e.g. `:9999`): serves `GET /.well-known/agent-card.json` (discovery & health probe) and `POST /` (JSON-RPC 2.0 + SSE streaming + task lifecycle).
-- **Admin & Session API** (isolated port, e.g. `:9998`): manages time-bounded scoped sessions (`POST /sessions`, `GET /sessions`, `DELETE /sessions/{token}`) and pending HITL approvals (`GET /approvals`, `POST /approvals/{id}/confirm`; `POST /approvals/{id}/reject` is planned for v0.4, §22).
+- **Admin & Session API** (isolated port, e.g. `:9998`): manages time-bounded scoped sessions (`POST /sessions`, `GET /sessions`, `DELETE /sessions/{token}`) and pending HITL approvals (`GET /approvals`, `POST /approvals/{id}/confirm`, `POST /approvals/{id}/reject`).
 
 ---
 
@@ -907,6 +907,9 @@ Standardized event taxonomy:
 - `policy.deny`
 - `guardrail.trigger`
 - `approval.requested`
+- `approval.confirmed`
+- `approval.rejected`
+- `approval.expired`
 - `error.occurred`
 
 Example structured event:

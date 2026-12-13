@@ -23,6 +23,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Two-Sided HITL Decisions & Fail-Closed Approval Challenges (`crates/wasmcp-policy`, `crates/wasmcp-dispatcher`, `crates/wasmcp-mcp`, `crates/wasmcp-telemetry`):**
+  - Approval challenges use a 256-bit OS CSPRNG nonce; if the CSPRNG (or the store) fails, no challenge is issued and the destructive call is refused instead of falling back to an all-zero nonce.
+  - Operators can now **reject** a pending or confirmed (not yet used) `approval_id`: the agent's next call with it fails with a non-retryable `PermissionError` ("rejected by the operator") and consumes it; a rejected challenge cannot be confirmed. Expiry is reported as a separate outcome.
+  - New telemetry events `approval.confirmed`, `approval.rejected` and `approval.expired` (emitted once per state change).
+  - Admin API: new `GET /approvals` (pending challenges with their state) and `POST /approvals/{id}/reject`, behind the existing Bearer and Origin checks.
+  - Library API: `ApprovalStore::issue` returns `Result`; new `ApprovalStore::{with_telemetry, reject, list}`, `ApprovalState`, `ApprovalEntry`.
+  - ADR 0008 (proposed) describes the local out-of-band channel (`wasmcp approvals` over a Unix socket) for STDIO deployments; it follows in a separate change.
+
 - **BREAKING — Signature Payload v2 Covering the Manifest (`crates/wasmcp-runtime`, `crates/wasmcp-cli`, `crates/wasmcp-telemetry`, ADR 0005):**
   - `wasmcp sign` now signs `wasmcp-v2:{id}:{version}:{wasm_sha256}:{manifest_sha256}`, where `manifest_sha256` is the canonical manifest digest (`signature` excluded); a signed component's capabilities can no longer be widened by editing its manifest. Both `--in-place` and the printed-lines mode sign the manifest as it reads with `sha256` and `signer_public_key` in place.
   - Install verifies the signature against the manifest as shipped and records its digest as `signed_manifest_sha256` in `registry.lock`; host install overrides (`--allow-outbound`, `--db-mode`) keep working. Load verifies against that digest.

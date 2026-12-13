@@ -132,13 +132,15 @@ fn test_admin_server_auth_origin_sessions_and_hitl_confirm() {
         assert!(!list_text.contains(&session_token));
 
         // 5. POST /approvals/{approval_id}/confirm confirms HITL challenge out-of-band
-        let challenge = approvals.issue(
-            "delete_session",
-            &json!({ "session_id": "old" }),
-            None,
-            std::time::Duration::from_secs(60),
-            "confirm delete".to_owned(),
-        );
+        let challenge = approvals
+            .issue(
+                "delete_session",
+                &json!({ "session_id": "old" }),
+                None,
+                std::time::Duration::from_secs(60),
+                "confirm delete".to_owned(),
+            )
+            .expect("issue challenge");
         let confirm_resp = http
             .post(format!(
                 "{base}/approvals/{}/confirm",
@@ -368,5 +370,105 @@ fn test_two_layer_session_auth_across_mcp_http_and_a2a_gateway() {
             .await
             .expect("a2a revoked");
         assert_eq!(a2a_revoked.status(), reqwest::StatusCode::UNAUTHORIZED);
+    });
+}
+
+// hitl-two-sided-decisions AC-4: the Admin API lists pending approvals and rejects them behind Bearer and Origin checks
+#[test]
+fn test_admin_lists_and_rejects_approvals() {
+    block_on(async {
+        let approvals = Arc::new(ApprovalStore::new());
+        let secret = "admin-approvals-secret-123";
+        let admin = AdminServer::new(
+            AdminConfig {
+                bearer_token: secret.to_owned(),
+                allowed_origins: Vec::new(),
+            },
+            Arc::new(SessionStore::new()),
+            Arc::clone(&approvals),
+        )
+        .expect("admin server");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = admin.serve_listener(listener).await;
+        });
+        let http = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        let challenge = approvals
+            .issue(
+                "wipe",
+                &json!({ "target": "prod" }),
+                Some("fixer"),
+                std::time::Duration::from_secs(60),
+                "destructive".to_owned(),
+            )
+            .expect("issue");
+        let id = challenge.approval_id.clone();
+
+        // Unauthenticated and foreign-origin requests are refused on the new routes too.
+        let unauth = http
+            .get(format!("{base}/approvals"))
+            .send()
+            .await
+            .expect("get");
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let unauth_reject = http
+            .post(format!("{base}/approvals/{id}/reject"))
+            .send()
+            .await
+            .expect("post");
+        assert_eq!(unauth_reject.status(), reqwest::StatusCode::UNAUTHORIZED);
+        let foreign = http
+            .post(format!("{base}/approvals/{id}/reject"))
+            .header("Origin", "https://attacker.example")
+            .bearer_auth(secret)
+            .send()
+            .await
+            .expect("post");
+        assert_eq!(foreign.status(), reqwest::StatusCode::FORBIDDEN);
+
+        let list: Value = http
+            .get(format!("{base}/approvals"))
+            .bearer_auth(secret)
+            .send()
+            .await
+            .expect("list")
+            .json()
+            .await
+            .expect("json");
+        assert_eq!(list["approvals"][0]["approval_id"], id.as_str());
+        assert_eq!(list["approvals"][0]["state"], "pending");
+        assert_eq!(list["approvals"][0]["tool"], "wipe");
+
+        let reject = http
+            .post(format!("{base}/approvals/{id}/reject"))
+            .bearer_auth(secret)
+            .send()
+            .await
+            .expect("reject");
+        assert_eq!(reject.status(), reqwest::StatusCode::OK);
+        let confirm = http
+            .post(format!("{base}/approvals/{id}/confirm"))
+            .bearer_auth(secret)
+            .send()
+            .await
+            .expect("confirm");
+        assert_eq!(confirm.status(), reqwest::StatusCode::BAD_REQUEST);
+        assert!(
+            approvals
+                .verify_and_consume(&id, "wipe", &json!({ "target": "prod" }), Some("fixer"))
+                .expect_err("rejected")
+                .to_string()
+                .contains("rejected by the operator")
+        );
+        let unknown = http
+            .post(format!("{base}/approvals/does-not-exist/reject"))
+            .bearer_auth(secret)
+            .send()
+            .await
+            .expect("reject unknown");
+        assert_eq!(unknown.status(), reqwest::StatusCode::BAD_REQUEST);
     });
 }

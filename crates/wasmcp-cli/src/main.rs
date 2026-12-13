@@ -445,7 +445,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 ..GuardrailConfig::default()
             };
             let engine_cfg = build_engine_config(pooling, pool_size);
-            let approval_store = Arc::new(ApprovalStore::new());
+            let approval_store = Arc::new(ApprovalStore::with_telemetry(Arc::clone(&telemetry)));
             let session_store = Arc::new(SessionStore::new());
             let dispatcher = Arc::new(
                 build_dispatcher(

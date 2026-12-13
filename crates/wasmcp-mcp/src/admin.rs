@@ -71,7 +71,8 @@ impl AdminServer {
         })
     }
 
-    /// Builds an `axum::Router` exposing `/healthz`, `/sessions`, `/sessions/{id}`, and `/approvals/{id}/confirm`.
+    /// Builds an `axum::Router` exposing `/healthz`, `/sessions`, `/sessions/{id}`, `/approvals`,
+    /// `/approvals/{id}/confirm`, and `/approvals/{id}/reject`.
     pub fn router(&self) -> Router {
         Router::new()
             .route("/healthz", get(handle_admin_healthz))
@@ -80,9 +81,14 @@ impl AdminServer {
                 post(handle_create_session).get(handle_list_sessions),
             )
             .route("/sessions/{id}", delete(handle_delete_session))
+            .route("/approvals", get(handle_list_approvals))
             .route(
                 "/approvals/{approval_id}/confirm",
                 post(handle_confirm_approval),
+            )
+            .route(
+                "/approvals/{approval_id}/reject",
+                post(handle_reject_approval),
             )
             .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
             .with_state(Arc::clone(&self.state))
@@ -293,6 +299,48 @@ async fn handle_delete_session(
             Json(json!({ "error": format!("session `{id}` not found or already revoked") })),
         )
             .into_response()
+    }
+}
+
+async fn handle_list_approvals(
+    State(state): State<Arc<AdminState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Some(resp) = check_admin_origin(&headers, &state.config) {
+        return resp;
+    }
+    if let Some(resp) = check_admin_bearer(&headers, &state.config) {
+        return resp;
+    }
+    (
+        StatusCode::OK,
+        Json(json!({ "approvals": state.approval_store.list() })),
+    )
+        .into_response()
+}
+
+async fn handle_reject_approval(
+    State(state): State<Arc<AdminState>>,
+    headers: HeaderMap,
+    AxumPath(approval_id): AxumPath<String>,
+) -> Response {
+    if let Some(resp) = check_admin_origin(&headers, &state.config) {
+        return resp;
+    }
+    if let Some(resp) = check_admin_bearer(&headers, &state.config) {
+        return resp;
+    }
+    match state.approval_store.reject(&approval_id) {
+        Ok(()) => (
+            StatusCode::OK,
+            Json(json!({ "rejected": true, "approval_id": approval_id })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": err.to_string() })),
+        )
+            .into_response(),
     }
 }
 
