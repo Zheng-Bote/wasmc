@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **TypeScript Reference Component Dev Dependencies (`components/ref-ts`):** Upgraded transitive `tar` (8.x) and `minimatch` (11.x) via npm `overrides` to clear 24 build-time advisories.
 - **Two-Sided HITL Decisions & Fail-Closed Approval Challenges (`crates/wasmcp-policy`, `crates/wasmcp-dispatcher`, `crates/wasmcp-mcp`, `crates/wasmcp-telemetry`):**
   - Approval challenges use a 256-bit OS CSPRNG nonce; if the CSPRNG (or the store) fails, no challenge is issued and the destructive call is refused instead of falling back to an all-zero nonce.
   - Operators can now **reject** a pending or confirmed (not yet used) `approval_id`: the agent's next call with it fails with a non-retryable `PermissionError` ("rejected by the operator") and consumes it; a rejected challenge cannot be confirmed. Expiry is reported as a separate outcome.
