@@ -794,6 +794,23 @@ impl A2aBridge {
                 let client = self.clients.get(server).ok_or_else(|| {
                     A2aClientError::permanent(format!("unknown remote A2A server `{server}`"))
                 })?;
+                if dry_run {
+                    // Previewed locally like `a2a_send_message`: a dry run never reaches the
+                    // peer, so the host enforces it (ADR 0010).
+                    let preview = json!({
+                        "dry_run": true,
+                        "server": server,
+                        "task_id": task_id,
+                        "action": "cancel",
+                    });
+                    let output_json = serde_json::to_string(&preview).map_err(|e| {
+                        A2aClientError::permanent(format!("JSON encode error: {e}"))
+                    })?;
+                    return Ok(A2aCallResult {
+                        output_json,
+                        duration_ms: 0,
+                    });
+                }
                 client
                     .cancel_task(task_id, request_id, cancel, &self.tracker)
                     .await
@@ -901,7 +918,7 @@ pub fn a2a_lifecycle_tool_specs() -> Vec<ToolMetadata> {
             access_level: AccessLevel::Mutating,
             idempotent: true,
             open_world: true,
-            supports_dry_run: false,
+            supports_dry_run: true,
             requires_approval: false,
         },
     ]

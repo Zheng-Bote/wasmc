@@ -80,6 +80,7 @@ pub struct HostState {
     postgres_dbs: HashMap<String, ScopedPostgresDb>,
     http_client: Arc<HostHttpClient>,
     outbound_allowlist: Vec<OutboundAllowEntry>,
+    dry_run: bool,
     redactor: Redactor,
     telemetry: Arc<dyn TelemetrySink>,
     trace_id: String,
@@ -111,6 +112,9 @@ pub struct HostStateConfig {
     pub postgres_dbs: HashMap<String, ScopedPostgresDb>,
     pub http_client: Arc<HostHttpClient>,
     pub outbound_allowlist: Vec<OutboundAllowEntry>,
+    /// Host-enforced dry run (ADR 0010): every effect-producing host call is refused. The
+    /// capabilities passed in must already be reduced (read-only databases, no allowlist).
+    pub dry_run: bool,
     pub redactor: Redactor,
     pub telemetry: Arc<dyn TelemetrySink>,
     pub trace_id: String,
@@ -142,6 +146,7 @@ impl HostState {
             postgres_dbs: cfg.postgres_dbs,
             http_client: cfg.http_client,
             outbound_allowlist: cfg.outbound_allowlist,
+            dry_run: cfg.dry_run,
             redactor: cfg.redactor,
             telemetry: cfg.telemetry,
             trace_id: cfg.trace_id,
@@ -255,6 +260,9 @@ impl wit_sqlite::Host for HostState {
         sql: String,
         params_json: String,
     ) -> Result<u64, String> {
+        if self.dry_run {
+            return Err(dry_run_denied("sqlite execute"));
+        }
         let Some(db) = self.sqlite_dbs.get(&db_alias) else {
             return Err(format!(
                 "unknown or unpermitted sqlite db alias `{db_alias}`"
@@ -299,6 +307,9 @@ impl wit_postgres::Host for HostState {
         sql: String,
         params_json: String,
     ) -> Result<u64, String> {
+        if self.dry_run {
+            return Err(dry_run_denied("postgres execute"));
+        }
         let Some(db) = self.postgres_dbs.get(&db_alias) else {
             return Err(format!(
                 "unknown or unpermitted postgres db alias `{db_alias}`"
@@ -318,6 +329,9 @@ impl wit_postgres::Host for HostState {
 
 impl wit_http::Host for HostState {
     async fn send(&mut self, req: wit_http::HttpRequest) -> Result<wit_http::HttpResponse, String> {
+        if self.dry_run {
+            return Err(dry_run_denied("outbound HTTP"));
+        }
         let host_req = HostHttpRequest {
             method: req.method,
             url: req.url,
@@ -345,4 +359,9 @@ impl wit_http::Host for HostState {
             body: resp.body,
         })
     }
+}
+
+/// Error returned to the guest for an effect-producing host call during a dry run.
+fn dry_run_denied(what: &str) -> String {
+    format!("{what} is denied during a dry run: the host enforces dry runs (ADR 0010)")
 }

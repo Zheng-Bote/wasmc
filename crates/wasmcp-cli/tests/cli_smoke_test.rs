@@ -1902,3 +1902,70 @@ fn approvals_socket_lifecycle_of_stdio_serve() {
     assert!(status.success(), "{status:?}");
     assert!(!socket.exists(), "socket removed on orderly shutdown");
 }
+
+// dry-run-hitl-waiver AC-5: `wasmcp approvals list` shows whether a challenge is for a dry run
+#[cfg(unix)]
+#[test]
+fn approvals_list_shows_execution_mode() {
+    use std::sync::Arc;
+    use wasmcp_mcp::approval_ipc::{ApprovalIpcServer, prepare_run_dir};
+    use wasmcp_policy::ApprovalStore;
+
+    let reg = private_registry_dir();
+    let store = Arc::new(ApprovalStore::new());
+    let ttl = std::time::Duration::from_secs(60);
+    let dry = store
+        .issue_for_mode("wipe", &serde_json::json!({}), None, true, ttl, "dry run")
+        .expect("issue dry")
+        .approval_id;
+    let real = store
+        .issue_for_mode("wipe", &serde_json::json!({}), None, false, ttl, "real")
+        .expect("issue real")
+        .approval_id;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let run = prepare_run_dir(reg.path()).expect("run dir");
+    let server = rt.block_on(async {
+        ApprovalIpcServer::bind_in(&run, 4712, Arc::clone(&store), None).expect("bind")
+    });
+    rt.spawn(async move {
+        let _ = server.serve().await;
+    });
+
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "list", "--json"])
+        .output()
+        .expect("list");
+    assert!(output.status.success(), "{output:?}");
+    let listed: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let mode_of = |id: &str| {
+        listed
+            .as_array()
+            .expect("array")
+            .iter()
+            .find(|e| e["approval_id"] == id)
+            .map(|e| e["dry_run"].clone())
+    };
+    assert_eq!(mode_of(&dry), Some(Value::Bool(true)));
+    assert_eq!(mode_of(&real), Some(Value::Bool(false)));
+
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "list"])
+        .output()
+        .expect("table");
+    assert!(output.status.success());
+    let table = String::from_utf8_lossy(&output.stdout);
+    assert!(table.contains("MODE"), "{table}");
+    let line_of = |id: &str| {
+        table
+            .lines()
+            .find(|l| l.contains(id))
+            .map(ToOwned::to_owned)
+            .unwrap_or_default()
+    };
+    assert!(line_of(&dry).contains(" dry-run "), "{table}");
+    assert!(line_of(&real).contains(" real "), "{table}");
+    drop(rt);
+}

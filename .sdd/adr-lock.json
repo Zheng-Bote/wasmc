@@ -9,6 +9,7 @@
     "docs/adr/0006-policy-without-active-profile.md": "3701df6309861850088d8c7209eeb56689a7dba54ef2c985ab5a7b02fcce59fc",
     "docs/adr/0007-encrypted-host-secret-store-and-secret-handles.md": "61170b5c2acdd67f4b77407803d02b4c64c908c4b6f528b319bd49a98311a7ac",
     "docs/adr/0008-local-approval-channel.md": "3a21f06a6146dab3fa16e88c53119818dcbe31c07b3b232a9acf8747861de13f",
-    "docs/adr/0009-approval-socket-permissions-without-umask.md": "cb2b3e16cceb893b7d0791c573fae54dee337ebc672f18a172abe218f5e390bb"
+    "docs/adr/0009-approval-socket-permissions-without-umask.md": "cb2b3e16cceb893b7d0791c573fae54dee337ebc672f18a172abe218f5e390bb",
+    "docs/adr/0010-host-enforced-dry-runs.md": "1b50173ec959e31a127c174778236ce8b8a6b28aa594f14b1ebe57461d5029a1"
   }
 }

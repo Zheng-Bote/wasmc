@@ -156,6 +156,7 @@ async fn mcp_exchange(server: Arc<McpServer>, requests: &[Value]) -> Vec<Value> 
 }
 
 // mvp-sdk-and-builtin-tools AC-4: built-in filesystem.wasm supports read_file, list_directory, write_file (incl. dry_run) within $WORKSPACE
+// dry-run-hitl-waiver AC-4: the write_file dry-run preview still works without approval under host enforcement
 #[test]
 fn test_builtin_filesystem_component() {
     let reg_dir = TempDir::new().expect("reg dir");
@@ -371,6 +372,7 @@ fn test_builtin_git_component() {
 }
 
 // mvp-sdk-and-builtin-tools AC-6: built-in sqlite.wasm runs tables, read-only query, and HITL/dry-run execute via host wasmcp:sqlite
+// dry-run-hitl-waiver AC-4: the destructive execute dry-run preview still works without approval under host enforcement
 #[test]
 fn test_builtin_sqlite_component() {
     let reg_dir = TempDir::new().expect("reg dir");

@@ -472,3 +472,55 @@ fn test_admin_lists_and_rejects_approvals() {
         assert_eq!(unknown.status(), reqwest::StatusCode::BAD_REQUEST);
     });
 }
+
+// dry-run-hitl-waiver AC-5: GET /approvals shows whether each challenge is for a dry run
+#[test]
+fn test_admin_lists_approval_mode() {
+    block_on(async {
+        let approvals = Arc::new(ApprovalStore::new());
+        let secret = "admin-mode-secret-456";
+        let admin = AdminServer::new(
+            AdminConfig {
+                bearer_token: secret.to_owned(),
+                allowed_origins: Vec::new(),
+            },
+            Arc::new(SessionStore::new()),
+            Arc::clone(&approvals),
+        )
+        .expect("admin server");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = admin.serve_listener(listener).await;
+        });
+        let ttl = std::time::Duration::from_secs(60);
+        let dry = approvals
+            .issue_for_mode("wipe", &json!({}), None, true, ttl, "dry run")
+            .expect("issue dry")
+            .approval_id;
+        let real = approvals
+            .issue_for_mode("wipe", &json!({}), None, false, ttl, "real")
+            .expect("issue real")
+            .approval_id;
+
+        let list: Value = reqwest::Client::new()
+            .get(format!("http://{addr}/approvals"))
+            .bearer_auth(secret)
+            .send()
+            .await
+            .expect("list")
+            .json()
+            .await
+            .expect("json");
+        let mode_of = |id: &str| {
+            list["approvals"]
+                .as_array()
+                .expect("array")
+                .iter()
+                .find(|e| e["approval_id"] == id)
+                .map(|e| e["dry_run"].clone())
+        };
+        assert_eq!(mode_of(&dry), Some(Value::Bool(true)));
+        assert_eq!(mode_of(&real), Some(Value::Bool(false)));
+    });
+}

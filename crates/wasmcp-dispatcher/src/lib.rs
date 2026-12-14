@@ -216,6 +216,23 @@ pub struct RegisteredTool {
     pub source: ToolSource,
 }
 
+/// Whether the host itself guarantees that a dry run of `tool` has no external effect, which is
+/// the only ground on which a dry run may skip the HITL approval (ADR 0010 decision 1). The
+/// tool's own `supports_dry_run` claim is not trusted, except for host-defined lifecycle tools.
+#[must_use]
+pub fn host_enforces_dry_run(tool: &RegisteredTool) -> bool {
+    match tool.source {
+        // The runtime reduces the capabilities of every dry-run invocation (ADR 0010 decision 2).
+        ToolSource::LocalWasm | ToolSource::LocalAgent => true,
+        // The dispatcher answers with a local preview and never contacts the peer.
+        ToolSource::RemoteA2a { .. } => true,
+        // Host-authored metadata: only tools the host previews locally claim dry-run support.
+        ToolSource::A2aLifecycle => tool.metadata.supports_dry_run,
+        // The remote side decides what a dry run does; the host cannot enforce it.
+        ToolSource::RemoteMcp { .. } | ToolSource::LegacyStdio { .. } => false,
+    }
+}
+
 #[derive(Debug, Clone)]
 enum ToolBackend {
     LocalWasm,
@@ -1116,14 +1133,16 @@ impl Dispatcher {
             }
         };
 
-        if needs_approval && !(effective_dry_run && entry.metadata.supports_dry_run) {
+        // The waiver rests on the host's enforcement, never on the tool's own claim (ADR 0010).
+        if needs_approval && !(effective_dry_run && host_enforces_dry_run(entry)) {
             match req.approval_id.as_deref() {
                 Some(token) => {
-                    if let Err(err) = self.approval_store.verify_and_consume(
+                    if let Err(err) = self.approval_store.verify_and_consume_for_mode(
                         token,
                         &entry.metadata.name,
                         &req.arguments,
                         profile_name,
+                        effective_dry_run,
                     ) {
                         if let Some(cb) = &self.circuit_breakers {
                             cb.cancel_probe(&entry.metadata.name);
@@ -1137,16 +1156,25 @@ impl Dispatcher {
                     }
                     // Fails closed: without a CSPRNG nonce no challenge exists and the
                     // call is refused.
-                    let challenge = self.approval_store.issue(
+                    let challenge = self.approval_store.issue_for_mode(
                         &entry.metadata.name,
                         &req.arguments,
                         profile_name,
+                        effective_dry_run,
                         DEFAULT_APPROVAL_TTL,
-                        format!(
-                            "tool `{}` ({}) requires out-of-band human approval",
-                            entry.metadata.name,
-                            entry.metadata.access_level.as_str()
-                        ),
+                        if effective_dry_run {
+                            format!(
+                                "dry run of tool `{}` ({}) requires out-of-band human approval: the host cannot enforce dry runs for this backend",
+                                entry.metadata.name,
+                                entry.metadata.access_level.as_str()
+                            )
+                        } else {
+                            format!(
+                                "tool `{}` ({}) requires out-of-band human approval",
+                                entry.metadata.name,
+                                entry.metadata.access_level.as_str()
+                            )
+                        },
                     )?;
                     let mut ev = TelemetryEvent::new(
                         LogLevel::Warn,

@@ -23,6 +23,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Host-Enforced Dry Runs & Mode-Bound Approvals (`crates/wasmcp-runtime`, `crates/wasmcp-dispatcher`, `crates/wasmcp-policy`, `crates/wasmcp-mcp`, `crates/wasmcp-cli`, ADR 0010):**
+  - Dry runs no longer waive HITL approval on a tool's self-declared `supports_dry_run` claim (issue #69); the claim remains a metadata hint for agents. The waiver now applies only where the host enforces the dry run.
+  - Local Wasm tool and agent components run every dry run in a fresh store with read-only filesystem preopens (an existing `/state` read-only, none created), no outbound network (`wasmcp:http` denied and WASI sockets denied), and read-only SQLite/PostgreSQL aliases; `wasmcp:http/send`, `sqlite/execute`, and `postgres/execute` return explicit dry-run denial errors.
+  - Remote A2A skills and the host lifecycle tools `a2a_send_message` and `a2a_cancel_task` dry runs are previewed locally without contacting the peer; remote MCP and legacy STDIO dry runs are not host-enforced, so a dry run of an approval-bound tool still requires approval.
+  - Approval challenges record the execution mode (`dry_run`), bind it in the `approval_id` preimage, and refuse an `approval_id` whose mode differs while leaving it unconsumed. `wasmcp approvals list` gains a `MODE` column (`dry-run` or `real`), and the Admin API and local approval channel carry `dry_run`.
+
 - **TypeScript Reference Component Dev Dependencies (`components/ref-ts`):** Upgraded transitive `tar` (8.x) and `minimatch` (11.x) via npm `overrides` to clear 24 build-time advisories.
 - **Two-Sided HITL Decisions & Fail-Closed Approval Challenges (`crates/wasmcp-policy`, `crates/wasmcp-dispatcher`, `crates/wasmcp-mcp`, `crates/wasmcp-telemetry`):**
   - Approval challenges use a 256-bit OS CSPRNG nonce; if the CSPRNG (or the store) fails, no challenge is issued and the destructive call is refused instead of falling back to an all-zero nonce.
