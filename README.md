@@ -5,6 +5,8 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 ![Rust 2024](https://img.shields.io/badge/Rust-2024%20%7C%20WASI%20Preview%202-orange.svg)
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/zheng-bote-wasmc-dyzuyj?v=e7f52e05dfb00a6ff8bd03c76619914e)](https://m8ven.ai/mcp/zheng-bote-wasmc-dyzuyj?s=readme)
+
 **Multi-Agent-Ready MCP & A2A Runtime and Tool Ecosystem based on WebAssembly Components and Wasmtime.**
 
 `wasmcp` is a lightweight, secure, cross-platform, local-first runtime for **Model Context Protocol (MCP)** tools and **multi-agent AI workloads**. Instead of spawning full-privilege OS subprocesses for each MCP server—or relying on fragile prompt instructions to enforce agent boundaries—`wasmcp` executes portable `*.wasm` tool components inside a shared Rust/Wasmtime runtime with hard capability sandboxing, deterministic guardrails, and glass-box observability.
