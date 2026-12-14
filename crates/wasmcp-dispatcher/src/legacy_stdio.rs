@@ -273,6 +273,11 @@ impl LegacyStdioClient {
                     {
                         Ok(LineRead::Line(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
                         Ok(LineRead::TooLong { kept }) => {
+                            telemetry_stderr.emit(&resource_limit_event(
+                                &bridge_comp,
+                                max_frame_bytes,
+                                "legacy STDIO stderr line truncated",
+                            ));
                             format!("{} [truncated]", String::from_utf8_lossy(&kept))
                         }
                         Ok(LineRead::Eof) | Err(_) => break,
@@ -362,12 +367,15 @@ impl LegacyStdioClient {
                     }
                 }
 
-                exited_out.store(true, Ordering::SeqCst);
-                let drained: Vec<_> = pending_out
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .drain()
-                    .collect();
+                // Close under the pending lock: a call either registers before this point and
+                // is drained here, or sees `exited` in `register_pending` and never waits.
+                let drained: Vec<_> = {
+                    let mut pending = pending_out
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    exited_out.store(true, Ordering::SeqCst);
+                    pending.drain().collect()
+                };
                 for (_, tx) in drained {
                     let _ = tx.send(Err(exit_reason.clone()));
                 }
@@ -420,6 +428,31 @@ impl LegacyStdioClient {
     #[must_use]
     pub fn has_exited(&self) -> bool {
         self.exited.load(Ordering::SeqCst)
+    }
+
+    /// Registers a waiter for response `key`, unless the stdout reader has already closed the
+    /// bridge (checked under the same lock the reader closes it with).
+    fn register_pending(
+        &self,
+        key: &str,
+        tx: oneshot::Sender<Result<Value, String>>,
+    ) -> Result<(), String> {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.exited.load(Ordering::SeqCst) {
+            return Err(self
+                .terminated
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+                .unwrap_or_else(|| {
+                    format!("legacy STDIO bridge `{}` is no longer running", self.name)
+                }));
+        }
+        pending.insert(key.to_owned(), tx);
+        Ok(())
     }
 
     /// The non-retryable `FRAME_TOO_LARGE` error if the host terminated this bridge.
@@ -577,10 +610,15 @@ impl LegacyStdioClient {
         let req_id_num = self.next_id.fetch_add(1, Ordering::SeqCst);
         let req_id_key = req_id_num.to_string();
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(req_id_key.clone(), tx);
+        if self.register_pending(&req_id_key, tx).is_err() {
+            return Err(self
+                .terminated_error()
+                .unwrap_or_else(|| RuntimeError::Invocation {
+                    code: "LEGACY_PROCESS_EXITED".to_owned(),
+                    message: format!("legacy STDIO bridge `{}` is no longer running", self.name),
+                    retryable: true,
+                }));
+        }
 
         let payload = json!({
             "jsonrpc": "2.0",
@@ -596,6 +634,9 @@ impl LegacyStdioClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&req_id_key);
+            if let Some(terminated) = self.terminated_error() {
+                return Err(terminated);
+            }
             return Err(RuntimeError::Invocation {
                 code: "LEGACY_PROCESS_EXITED".to_owned(),
                 message: redactor.redact_str(&err),
@@ -705,10 +746,7 @@ impl LegacyStdioClient {
         let req_id_num = self.next_id.fetch_add(1, Ordering::SeqCst);
         let req_id_key = req_id_num.to_string();
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(req_id_key.clone(), tx);
+        self.register_pending(&req_id_key, tx)?;
 
         let payload = json!({
             "jsonrpc": "2.0",

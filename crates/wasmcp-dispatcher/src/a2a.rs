@@ -548,18 +548,25 @@ impl A2aClient {
             .map_err(|e| redactor.redact_str(&e))?;
         let timeout = Duration::from_millis(self.config.discovery_timeout_ms);
 
-        let resp = tokio::time::timeout(timeout, self.http.get(&url).headers(headers).send())
-            .await
-            .map_err(|_| {
-                format!(
-                    "A2A discovery timed out after {}ms for `{}`",
-                    self.config.discovery_timeout_ms, self.name
-                )
-            })?
-            .map_err(|e| redactor.redact_str(&format!("A2A discovery HTTP error: {e}")))?;
-
-        let status = resp.status();
-        let body = self.read_body(resp).await.map_err(|e| e.message)?;
+        // The timeout covers the body too: a peer that stalls mid-body cannot hang startup.
+        let fetch = async {
+            let resp = self
+                .http
+                .get(&url)
+                .headers(headers)
+                .send()
+                .await
+                .map_err(|e| redactor.redact_str(&format!("A2A discovery HTTP error: {e}")))?;
+            let status = resp.status();
+            let body = self.read_body(resp).await.map_err(|e| e.message)?;
+            Ok::<_, String>((status, body))
+        };
+        let (status, body) = tokio::time::timeout(timeout, fetch).await.map_err(|_| {
+            format!(
+                "A2A discovery timed out after {}ms for `{}`",
+                self.config.discovery_timeout_ms, self.name
+            )
+        })??;
 
         if !status.is_success() {
             return Err(redactor.redact_str(&format!(
@@ -799,6 +806,7 @@ impl A2aClient {
         cancel: &CancellationHandle,
         tracker: &A2aTaskTracker,
     ) -> Result<A2aCallResult, A2aClientError> {
+        tracker.ensure_capacity(&self.name, Some(task_id))?;
         let (task, duration_ms) = self
             .rpc_call("tasks/get", json!({ "id": task_id }), request_id, cancel)
             .await?;
@@ -828,6 +836,7 @@ impl A2aClient {
         cancel: &CancellationHandle,
         tracker: &A2aTaskTracker,
     ) -> Result<A2aCallResult, A2aClientError> {
+        tracker.ensure_capacity(&self.name, Some(task_id))?;
         let (task, duration_ms) = self
             .rpc_call("tasks/cancel", json!({ "id": task_id }), request_id, cancel)
             .await?;

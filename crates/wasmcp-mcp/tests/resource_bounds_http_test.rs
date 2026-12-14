@@ -310,3 +310,42 @@ fn test_stdio_oversized_frame_is_skipped() {
         );
     });
 }
+
+struct CountingStore(std::sync::atomic::AtomicUsize);
+
+impl Sweep for CountingStore {
+    fn store_name(&self) -> &'static str {
+        "counting"
+    }
+    fn sweep(&self) -> usize {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        0
+    }
+}
+
+// host-resource-bounds AC-2: the periodic sweeper sweeps every store on its interval, holds only weak references and ends once its stores are gone; a zero interval does not panic
+#[test]
+fn test_sweeper_sweeps_and_ends_when_stores_are_dropped() {
+    block_on(async {
+        let store = Arc::new(CountingStore(std::sync::atomic::AtomicUsize::new(0)));
+        let weak: std::sync::Weak<dyn Sweep> = {
+            let as_dyn: Arc<dyn Sweep> = store.clone();
+            Arc::downgrade(&as_dyn)
+        };
+        let handle = wasmcp_mcp::spawn_sweeper(Duration::ZERO, vec![weak]);
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        assert!(
+            store.0.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+            "the sweeper ran at least once (interval clamped to 1 s)"
+        );
+        assert!(
+            !handle.is_finished(),
+            "the sweeper runs while a store lives"
+        );
+        drop(store);
+        tokio::time::timeout(Duration::from_secs(3), handle)
+            .await
+            .expect("the sweeper ends once its stores are gone")
+            .expect("the sweeper task did not panic");
+    });
+}

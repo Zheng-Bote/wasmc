@@ -78,11 +78,17 @@ impl AdminServer {
 
     /// Reports `resource.limit_reached` to `sink` when the session store is full (ADR 0011).
     #[must_use]
-    pub fn with_telemetry(mut self, sink: Arc<dyn TelemetrySink>) -> Self {
-        if let Some(state) = Arc::get_mut(&mut self.state) {
-            state.telemetry = Some(sink);
+    /// A router built before this call keeps the state it was built with.
+    pub fn with_telemetry(self, sink: Arc<dyn TelemetrySink>) -> Self {
+        let state = AdminState {
+            config: self.state.config.clone(),
+            session_store: Arc::clone(&self.state.session_store),
+            approval_store: Arc::clone(&self.state.approval_store),
+            telemetry: Some(sink),
+        };
+        Self {
+            state: Arc::new(state),
         }
-        self
     }
 
     /// Builds an `axum::Router` exposing `/healthz`, `/sessions`, `/sessions/{id}`, `/approvals`,

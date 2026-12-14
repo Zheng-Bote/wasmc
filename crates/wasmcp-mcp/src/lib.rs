@@ -291,6 +291,8 @@ impl McpServer {
                     let dispatcher = Arc::clone(&self.dispatcher);
                     let tx_clone = tx.clone();
 
+                    // Reap finished calls so the set holds only running ones (ADR 0011).
+                    while in_flight_tasks.try_join_next().is_some() {}
                     // Spawn concurrently so `notifications/cancelled` can be processed while tool runs.
                     in_flight_tasks.spawn(async move {
                         if let Some(token) = &progress_token {

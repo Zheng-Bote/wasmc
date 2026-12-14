@@ -387,6 +387,20 @@ struct DiscoveredA2aBatch {
     skills: Vec<DiscoveredA2aSkill>,
 }
 
+/// Emits `resource.limit_reached` when a peer was skipped at discovery because a response
+/// exceeded `max_frame_bytes` (ADR 0011 decision 4). The frame errors of the remote MCP and
+/// A2A clients name `max_frame_bytes`.
+fn report_discovery_frame_limit(
+    telemetry: &dyn TelemetrySink,
+    source: &str,
+    max_frame_bytes: usize,
+    reason: &str,
+) {
+    if reason.contains("max_frame_bytes") {
+        telemetry.emit(&resource_limit_event(source, max_frame_bytes, reason));
+    }
+}
+
 /// Reads and parses the manifest of every component installed in `registry`, keyed by
 /// component id.
 ///
@@ -522,6 +536,12 @@ impl Dispatcher {
                         "remote_discovery_skipped",
                     );
                     ev.component = Some(format!("remote:{server_name}"));
+                    report_discovery_frame_limit(
+                        cfg.telemetry.as_ref(),
+                        &format!("remote:{server_name}"),
+                        cfg.host_config.limits.max_frame_bytes,
+                        &reason,
+                    );
                     ev.message = Some(reason);
                     cfg.telemetry.emit(&ev);
                 }
@@ -582,6 +602,12 @@ impl Dispatcher {
                         "a2a_discovery_skipped",
                     );
                     ev.component = Some(format!("a2a:{server_name}"));
+                    report_discovery_frame_limit(
+                        cfg.telemetry.as_ref(),
+                        &format!("a2a:{server_name}"),
+                        cfg.host_config.limits.max_frame_bytes,
+                        &reason,
+                    );
                     ev.message = Some(reason);
                     cfg.telemetry.emit(&ev);
                 }

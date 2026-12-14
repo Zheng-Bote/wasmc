@@ -11,7 +11,9 @@ use wasmcp_policy::Sweep;
 ///
 /// The task holds only weak references, so it never keeps a stopped server alive; stores
 /// that are gone are dropped from the list, and the task ends when none is left.
+/// `interval` is at least one second (a zero interval would make `tokio::time::interval` panic).
 pub fn spawn_sweeper(interval: Duration, mut stores: Vec<Weak<dyn Sweep>>) -> JoinHandle<()> {
+    let interval = interval.max(Duration::from_secs(1));
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);

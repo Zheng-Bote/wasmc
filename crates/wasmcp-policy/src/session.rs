@@ -170,8 +170,8 @@ impl SessionStore {
             revoked: false,
         };
 
-        // Lock order: `by_id`, then `id_by_token_hash` (never both at once here).
-        let purged = {
+        // Lock order: `by_id`, then `id_by_token_hash`.
+        {
             let mut by_id = self
                 .by_id
                 .lock()
@@ -190,11 +190,16 @@ impl SessionStore {
                     limit: self.max_entries,
                 });
             }
+            // Both maps change under the `by_id` lock, so a concurrent sweep cannot purge the
+            // session before its token hash is indexed (which would leave a stale hash).
+            let mut idx = self
+                .id_by_token_hash
+                .lock()
+                .map_err(|_| PolicyError::Session("session store lock poisoned".to_owned()))?;
+            for hash in &purged {
+                idx.remove(hash);
+            }
             by_id.insert(session_id.clone(), stored);
-            purged
-        };
-        self.drop_token_hashes(&purged);
-        if let Ok(mut idx) = self.id_by_token_hash.lock() {
             idx.insert(token_hash, session_id.clone());
         }
 

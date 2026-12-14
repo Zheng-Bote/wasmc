@@ -363,7 +363,14 @@ fn test_oversized_legacy_frame_terminates_bridge() {
             .expect("other bridge still works");
         assert_eq!(out.text, "pong");
 
-        assert_eq!(limit_events(&f.sink, "legacy:big"), 1);
+        // One event for the truncated stderr line, one for the stdout frame that ended the bridge.
+        assert_eq!(limit_events(&f.sink, "legacy:big"), 2);
+        assert!(
+            f.sink.lines().iter().any(
+                |l| l.contains("resource.limit_reached") && l.contains("stderr line truncated")
+            ),
+            "oversized stderr line reports resource.limit_reached"
+        );
         assert!(
             f.sink.lines().iter().any(|l| l.contains("[truncated]")),
             "oversized stderr line is logged truncated"
@@ -449,6 +456,57 @@ fn test_oversized_remote_responses_fail_the_call() {
                 .count()
                 >= 2
         );
+    });
+}
+
+/// A peer whose discovery answers (Agent Card, MCP `initialize`) exceed the frame limit.
+async fn spawn_oversized_discovery_peer() -> std::net::SocketAddr {
+    let app = Router::new()
+        .route(
+            AGENT_CARD_PATH,
+            get(|| async { Json(json!({ "name": "x".repeat(100_000) })) }),
+        )
+        .route(
+            "/mcp",
+            post(|Json(body): Json<Value>| async move {
+                Json(json!({"jsonrpc": "2.0", "id": body["id"], "result": {
+                    "padding": "p".repeat(100_000)}}))
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    addr
+}
+
+// host-resource-bounds AC-5: an oversized remote MCP or A2A discovery response skips that peer and emits resource.limit_reached
+#[test]
+fn test_oversized_discovery_responses_report_frame_limit() {
+    block_on(async {
+        let addr = spawn_oversized_discovery_peer().await;
+        let mut cfg = host_config(HostLimits {
+            max_frame_bytes: FRAME,
+            ..HostLimits::default()
+        });
+        cfg.remote_mcp.insert(
+            "remote".to_owned(),
+            RemoteMcpServerConfig {
+                url: format!("http://{addr}/mcp"),
+                bearer_token: None,
+                tool_prefix: Some("remote".to_owned()),
+                discovery_timeout_ms: 3000,
+                call_timeout_ms: 5000,
+                max_output_bytes: 1024,
+                max_access_level: None,
+            },
+        );
+        cfg.remote_a2a.insert("peer".to_owned(), a2a_config(addr));
+        let f = fixture(cfg, Arc::new(ApprovalStore::new())).await;
+
+        assert_eq!(limit_events(&f.sink, "remote:remote"), 1);
+        assert_eq!(limit_events(&f.sink, "a2a:peer"), 1);
     });
 }
 

@@ -26,7 +26,8 @@ pub enum Overflow {
     DiscardRest,
 }
 
-/// Reads one `\n`-terminated line of at most `max` bytes (the `\n` not counted).
+/// Reads one `\n`-terminated line of at most `max` bytes. The `\n`, and a `\r` right before
+/// it, are not counted and not returned.
 ///
 /// A final line without `\n` before EOF is returned as a line.
 ///
@@ -37,22 +38,28 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
     max: usize,
     overflow: Overflow,
 ) -> std::io::Result<LineRead> {
+    // One extra byte of room for a `\r` that may turn out to precede the `\n`.
+    let room_with_cr = max.saturating_add(1);
     let mut line = Vec::new();
     loop {
         let available = reader.fill_buf().await?;
         if available.is_empty() {
             return Ok(if line.is_empty() {
                 LineRead::Eof
+            } else if line.len() > max {
+                line.truncate(max);
+                LineRead::TooLong { kept: line }
             } else {
                 LineRead::Line(line)
             });
         }
         let newline = available.iter().position(|b| *b == b'\n');
         let take = newline.unwrap_or(available.len());
-        if line.len() + take > max {
-            let room = max - line.len();
+        if line.len() + take > room_with_cr {
+            let room = room_with_cr - line.len();
             line.extend_from_slice(&available[..room]);
             reader.consume(room);
+            line.truncate(max);
             if overflow == Overflow::DiscardRest {
                 discard_line(reader).await?;
             }
@@ -62,6 +69,13 @@ pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
         match newline {
             Some(_) => {
                 reader.consume(take + 1);
+                if line.last() == Some(&b'\r') {
+                    line.pop();
+                }
+                if line.len() > max {
+                    line.truncate(max);
+                    return Ok(LineRead::TooLong { kept: line });
+                }
                 return Ok(LineRead::Line(line));
             }
             None => reader.consume(take),
@@ -172,11 +186,65 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn exact_limit_and_crlf_lines_fit() {
+        let got = read_all(b"abcd\nwxyz\r\nlast", 4, Overflow::Stop).await;
+        assert_eq!(
+            got,
+            vec![
+                LineRead::Line(b"abcd".to_vec()),
+                LineRead::Line(b"wxyz".to_vec()),
+                LineRead::Line(b"last".to_vec()),
+                LineRead::Eof,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn one_byte_over_the_limit_is_too_long() {
+        let got = read_all(b"abcde\nok\n", 4, Overflow::DiscardRest).await;
+        assert_eq!(
+            got,
+            vec![
+                LineRead::TooLong {
+                    kept: b"abcd".to_vec()
+                },
+                LineRead::Line(b"ok".to_vec()),
+                LineRead::Eof,
+            ]
+        );
+        let at_eof = read_all(b"abcde", 4, Overflow::DiscardRest).await;
+        assert_eq!(
+            at_eof,
+            vec![
+                LineRead::TooLong {
+                    kept: b"abcd".to_vec()
+                },
+                LineRead::Eof,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_final_line_without_newline_is_discarded() {
+        let got = read_all(b"abcdefghij", 4, Overflow::DiscardRest).await;
+        assert_eq!(
+            got,
+            vec![
+                LineRead::TooLong {
+                    kept: b"abcd".to_vec()
+                },
+                LineRead::Eof,
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn stop_leaves_the_rest_unread() {
         let mut reader = tokio::io::BufReader::with_capacity(4, &b"abcdefgh\nok\n"[..]);
         let first = read_bounded_line(&mut reader, 3, Overflow::Stop).await;
         assert!(matches!(first, Ok(LineRead::TooLong { ref kept }) if kept == b"abc"));
         let next = read_bounded_line(&mut reader, 100, Overflow::Stop).await;
-        assert!(matches!(next, Ok(LineRead::Line(ref l)) if l == b"defgh"));
+        // Up to one byte past `max` is read, in case it is the `\r` of a `\r\n`.
+        assert!(matches!(next, Ok(LineRead::Line(ref l)) if l == b"efgh"));
     }
 }

@@ -470,17 +470,19 @@ async fn handle_post_mcp(
         .and_then(|v| v.to_str().ok());
     let session: Option<Arc<HttpSession>> = match session_hdr {
         Some(sid) => {
+            // Touch under the read lock so the sweeper (write lock) cannot expire the session
+            // between lookup and touch.
             let found = state
                 .sessions
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(sid)
-                .cloned();
-            match found {
-                Some(s) => {
+                .map(|s| {
                     s.touch();
-                    Some(s)
-                }
+                    Arc::clone(s)
+                });
+            match found {
+                Some(s) => Some(s),
                 None => {
                     return (
                         StatusCode::NOT_FOUND,
@@ -704,13 +706,17 @@ async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap)
             .into_response();
     };
 
-    let session = state
+    // Touch and subscribe under the read lock: once subscribed, the sweeper keeps the session.
+    let subscribed = state
         .sessions
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(sid)
-        .cloned();
-    let Some(session) = session else {
+        .map(|s| {
+            s.touch();
+            s.notify_tx.subscribe()
+        });
+    let Some(rx) = subscribed else {
         return (
             StatusCode::NOT_FOUND,
             Json(jsonrpc_error(
@@ -722,8 +728,6 @@ async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap)
             .into_response();
     };
 
-    session.touch();
-    let rx = session.notify_tx.subscribe();
     let sse_stream = stream::unfold(rx, |mut rx| async move {
         loop {
             match rx.recv().await {
