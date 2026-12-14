@@ -1,3 +1,5 @@
+mod approvals;
+
 use std::env;
 use std::fs;
 use std::net::{IpAddr, SocketAddr};
@@ -195,6 +197,12 @@ enum Commands {
         /// Maximum concurrent pooled component instances (implies `--pooling`).
         #[arg(long)]
         pool_size: Option<u32>,
+    },
+    /// List, confirm or reject pending HITL approvals of running `wasmcp serve` processes
+    /// over the local user-private approval channel (Unix only; ADR 0008).
+    Approvals {
+        #[command(subcommand)]
+        command: approvals::ApprovalsCommand,
     },
     /// Generate a fresh Ed25519 signing keypair (`signing.key` with 0600 perms + `signing.pub`).
     Keygen {
@@ -455,10 +463,42 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     guardrails,
                     engine_cfg,
                     Arc::clone(&approval_store),
-                    telemetry,
+                    Arc::clone(&telemetry),
                 )
                 .await?,
             );
+
+            // Local out-of-band approval channel (ADR 0008, ADR 0009). Failing to create it
+            // never stops the server: approvals then expire unless decided via the Admin API.
+            #[cfg(unix)]
+            let approval_channel = match wasmcp_mcp::ApprovalIpcServer::bind(
+                &registry_root,
+                Arc::clone(&approval_store),
+                Some(Arc::clone(&telemetry)),
+            ) {
+                Ok(server) => {
+                    eprintln!(
+                        "wasmcp: approval channel on {} (wasmcp approvals list|confirm|reject)",
+                        server.path().display()
+                    );
+                    Some(server)
+                }
+                Err(reason) => {
+                    wasmcp_mcp::approval_ipc::report_unavailable(&telemetry, &reason);
+                    None
+                }
+            };
+            #[cfg(not(unix))]
+            let approval_channel: Option<()> = None;
+            let approval_fut = async move {
+                match approval_channel {
+                    #[cfg(unix)]
+                    Some(server) => server.serve().await,
+                    #[cfg(not(unix))]
+                    Some(()) => Ok(()),
+                    None => std::future::pending::<Result<(), String>>().await,
+                }
+            };
 
             let enforced_sessions = if require_session_token {
                 Some(Arc::clone(&session_store))
@@ -529,7 +569,9 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                         Some(id) => McpServer::with_session_id(dispatcher, id),
                         None => McpServer::new(dispatcher),
                     };
-                    let mut bg_handles = Vec::new();
+                    let mut bg_handles = vec![tokio::spawn(async move {
+                        let _ = approval_fut.await;
+                    })];
                     if let Some((gateway, a2a_l)) = a2a_listener {
                         bg_handles.push(tokio::spawn(async move {
                             let _ = gateway.serve_listener(a2a_l).await;
@@ -592,7 +634,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                             None => std::future::pending::<Result<(), String>>().await,
                         }
                     };
-                    tokio::try_join!(mcp_fut, a2a_fut, admin_fut)?;
+                    tokio::try_join!(mcp_fut, a2a_fut, admin_fut, approval_fut)?;
                 }
             }
             Ok(())
@@ -999,6 +1041,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             );
             Ok(())
         }
+        Commands::Approvals { command } => approvals::run(&registry_root, command).await,
         Commands::Keygen { out } => {
             fs::create_dir_all(&out)
                 .map_err(|e| format!("failed to create key output dir `{}`: {e}", out.display()))?;

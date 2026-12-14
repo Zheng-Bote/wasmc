@@ -463,3 +463,60 @@ fn test_destructive_call_fails_closed_without_csprng() {
     assert!(body.get("approval").is_none());
     assert!(dispatcher.approval_store().list().expect("list").is_empty());
 }
+
+// local-approval-ipc AC-6: the agent cannot reach the approval socket's operations over MCP; only the local channel decides, and the agent's retry then runs
+#[cfg(unix)]
+#[test]
+fn test_stdio_hitl_round_trip_through_local_channel() {
+    use wasmcp_mcp::approval_ipc::{ApprovalIpcServer, IpcRequest, client};
+    use wasmcp_policy::ApprovalDecision;
+
+    let (dir, dispatcher) = setup_dispatcher(None);
+    let server = Arc::new(McpServer::new(Arc::clone(&dispatcher)));
+    block_on(async {
+        let ipc =
+            ApprovalIpcServer::bind(dir.path(), Arc::clone(dispatcher.approval_store()), None)
+                .expect("bind approval channel");
+        let ipc_task = tokio::spawn(async move {
+            let _ = ipc.serve().await;
+        });
+
+        let responses = exchange_lines(
+            Arc::clone(&server),
+            &[r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"fail_domain","arguments":{"retryable":true}}}"#],
+        )
+        .await;
+        let approval_id = tool_body(&responses[0])["approval"]["approval_id"]
+            .as_str()
+            .expect("approval_id")
+            .to_owned();
+
+        // The agent's own channel cannot decide.
+        let attempt = format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"approvals/confirm","params":{{"approval_id":"{approval_id}"}}}}"#
+        );
+        let responses = exchange_lines(Arc::clone(&server), &[attempt.as_str()]).await;
+        assert_eq!(responses[0]["error"]["code"], -32601);
+
+        // The operator decides over the local channel.
+        let scan = client::query_all(
+            dir.path(),
+            &IpcRequest::decide(ApprovalDecision::Confirm, &approval_id),
+        )
+        .await
+        .expect("query");
+        assert!(
+            scan.live()
+                .any(|r| r.result.as_ref().is_ok_and(|resp| resp.ok))
+        );
+
+        let retry = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"fail_domain","arguments":{{"retryable":true}},"_meta":{{"approval_id":"{approval_id}"}}}}}}"#
+        );
+        let responses = exchange_lines(Arc::clone(&server), &[retry.as_str()]).await;
+        let body = tool_body(&responses[0]);
+        assert_ne!(body["error_category"], "ApprovalRequiredError", "{body}");
+        assert_ne!(body["error_category"], "PermissionError", "{body}");
+        ipc_task.abort();
+    });
+}

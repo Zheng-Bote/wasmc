@@ -1754,3 +1754,151 @@ workspace_overridable_keys = ["greeting"]
         );
     }
 }
+
+// local-approval-ipc AC-5: without a running server, list says so (exit 0) and confirm fails (exit 1)
+#[cfg(unix)]
+#[test]
+fn approvals_without_running_server() {
+    let reg = private_registry_dir();
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "list"])
+        .output()
+        .expect("run list");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("no running wasmcp server"));
+
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "confirm", "abc"])
+        .output()
+        .expect("run confirm");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no running wasmcp server"));
+}
+
+// local-approval-ipc AC-5: the CLI lists, rejects and refuses against a live approval channel
+#[cfg(unix)]
+#[test]
+fn approvals_cli_against_live_channel() {
+    use std::sync::Arc;
+    use wasmcp_mcp::approval_ipc::{ApprovalIpcServer, prepare_run_dir};
+    use wasmcp_policy::ApprovalStore;
+
+    let reg = private_registry_dir();
+    let store = Arc::new(ApprovalStore::new());
+    let id = store
+        .issue(
+            "wipe",
+            &serde_json::json!({"path": "/tmp/x"}),
+            Some("dev"),
+            std::time::Duration::from_secs(60),
+            "destructive",
+        )
+        .expect("issue")
+        .approval_id;
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let run = prepare_run_dir(reg.path()).expect("run dir");
+    let server = rt.block_on(async {
+        ApprovalIpcServer::bind_in(&run, 4711, Arc::clone(&store), None).expect("bind")
+    });
+    rt.spawn(async move {
+        let _ = server.serve().await;
+    });
+
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "list", "--json"])
+        .output()
+        .expect("list");
+    assert!(output.status.success(), "{output:?}");
+    let listed: Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(listed[0]["approval_id"], id.as_str());
+    assert_eq!(listed[0]["pid"], 4711);
+    assert_eq!(listed[0]["state"], "pending");
+
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "list"])
+        .output()
+        .expect("table");
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&id));
+
+    let confirm_id = store
+        .issue(
+            "drop_table",
+            &serde_json::json!({}),
+            None,
+            std::time::Duration::from_secs(60),
+            "destructive",
+        )
+        .expect("issue")
+        .approval_id;
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "confirm", &confirm_id])
+        .output()
+        .expect("confirm");
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("confirmed"));
+    assert_eq!(
+        store
+            .list()
+            .expect("list")
+            .iter()
+            .find(|e| e.challenge.approval_id == confirm_id)
+            .map(|e| e.state),
+        Some(wasmcp_policy::ApprovalState::Confirmed)
+    );
+
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "reject", &id])
+        .output()
+        .expect("reject");
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("rejected"));
+
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "confirm", &id])
+        .output()
+        .expect("confirm rejected");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("refused"));
+
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "confirm", "0000"])
+        .output()
+        .expect("confirm unknown");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown on all 1"));
+}
+
+// local-approval-ipc AC-4: `wasmcp serve` over STDIO creates its 0600 socket and removes it when stdin closes
+#[cfg(unix)]
+#[test]
+fn approvals_socket_lifecycle_of_stdio_serve() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let reg = private_registry_dir();
+    let mut child = wasmcp_cmd(reg.path())
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let socket = reg
+        .path()
+        .join("run")
+        .join(format!("approvals-{}.sock", child.id()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !socket.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let meta = fs::symlink_metadata(&socket).expect("socket created");
+    assert!(meta.file_type().is_socket());
+    assert_eq!(meta.mode() & 0o777, 0o600);
+
+    drop(child.stdin.take());
+    let status = child.wait().expect("serve exits on EOF");
+    assert!(status.success(), "{status:?}");
+    assert!(!socket.exists(), "socket removed on orderly shutdown");
+}

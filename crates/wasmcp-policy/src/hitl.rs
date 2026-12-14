@@ -40,6 +40,49 @@ pub struct ApprovalEntry {
     pub state: ApprovalState,
 }
 
+/// An operator decision on a pending approval challenge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    Confirm,
+    Reject,
+}
+
+/// Why an operator decision was not applied; lets a channel that fans out to several stores
+/// tell "not mine" (`Unknown`) from a real refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalErrorKind {
+    /// No such `approval_id` in this store (never issued here, or already consumed).
+    Unknown,
+    /// The challenge's TTL has passed; it was removed.
+    Expired,
+    /// The decision contradicts the current state (confirming a rejected challenge).
+    Conflict,
+    /// The store cannot be used (poisoned lock).
+    Unavailable,
+}
+
+/// A typed, operator-facing decision error. Converts into `PolicyError::Permission`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApprovalDecisionError {
+    pub kind: ApprovalErrorKind,
+    pub message: String,
+}
+
+impl std::fmt::Display for ApprovalDecisionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ApprovalDecisionError {}
+
+impl From<ApprovalDecisionError> for PolicyError {
+    fn from(err: ApprovalDecisionError) -> Self {
+        PolicyError::Permission(err.message)
+    }
+}
+
 #[derive(Debug, Clone)]
 struct PendingApproval {
     challenge: ApprovalChallenge,
@@ -212,23 +255,18 @@ impl ApprovalStore {
 
     /// Reports an expired challenge (call only after the store lock is released) and returns
     /// the error for the caller.
-    fn expired(&self, challenge: &ApprovalChallenge) -> PolicyError {
+    fn expired(&self, challenge: &ApprovalChallenge) -> String {
         self.emit(
             EventType::ApprovalExpired,
             LogLevel::Info,
             "approval_expired",
             challenge,
         );
-        PolicyError::Permission(format!(
-            "approval_id `{}` has expired",
-            challenge.approval_id
-        ))
+        format!("approval_id `{}` has expired", challenge.approval_id)
     }
 
-    fn unknown(approval_id: &str) -> PolicyError {
-        PolicyError::Permission(format!(
-            "unknown or already consumed approval_id `{approval_id}`"
-        ))
+    fn unknown(approval_id: &str) -> String {
+        format!("unknown or already consumed approval_id `{approval_id}`")
     }
 
     /// Confirms a pending challenge out of band (host/user action only). Idempotent.
@@ -236,32 +274,8 @@ impl ApprovalStore {
     /// # Errors
     /// Unknown, expired, or already rejected `approval_id`.
     pub fn confirm(&self, approval_id: &str) -> Result<(), PolicyError> {
-        let mut guard = self.lock()?;
-        if let Some(challenge) = Self::take_expired(&mut guard, approval_id) {
-            drop(guard);
-            return Err(self.expired(&challenge));
-        }
-        let entry = guard
-            .get_mut(approval_id)
-            .ok_or_else(|| Self::unknown(approval_id))?;
-        match entry.state {
-            ApprovalState::Rejected => Err(PolicyError::Permission(format!(
-                "approval_id `{approval_id}` was rejected and cannot be confirmed"
-            ))),
-            ApprovalState::Confirmed => Ok(()),
-            ApprovalState::Pending => {
-                entry.state = ApprovalState::Confirmed;
-                let challenge = entry.challenge.clone();
-                drop(guard);
-                self.emit(
-                    EventType::ApprovalConfirmed,
-                    LogLevel::Info,
-                    "approval_confirmed",
-                    &challenge,
-                );
-                Ok(())
-            }
-        }
+        self.decide(approval_id, ApprovalDecision::Confirm)
+            .map_err(Into::into)
     }
 
     /// Rejects a pending or confirmed (not yet consumed) challenge out of band. Idempotent.
@@ -270,26 +284,70 @@ impl ApprovalStore {
     /// # Errors
     /// Unknown or expired `approval_id`.
     pub fn reject(&self, approval_id: &str) -> Result<(), PolicyError> {
-        let mut guard = self.lock()?;
+        self.decide(approval_id, ApprovalDecision::Reject)
+            .map_err(Into::into)
+    }
+
+    /// Applies an operator decision out of band (Admin API, local approval channel). Both
+    /// decisions are idempotent; a state change emits `approval.confirmed` or
+    /// `approval.rejected`.
+    ///
+    /// # Errors
+    /// A typed [`ApprovalDecisionError`]: `Unknown` (not in this store), `Expired`, `Conflict`
+    /// (confirming a rejected challenge) or `Unavailable` (poisoned store).
+    pub fn decide(
+        &self,
+        approval_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<(), ApprovalDecisionError> {
+        let mut guard = self.entries.lock().map_err(|_| ApprovalDecisionError {
+            kind: ApprovalErrorKind::Unavailable,
+            message: "approval store lock poisoned".to_owned(),
+        })?;
         if let Some(challenge) = Self::take_expired(&mut guard, approval_id) {
             drop(guard);
-            return Err(self.expired(&challenge));
+            return Err(ApprovalDecisionError {
+                kind: ApprovalErrorKind::Expired,
+                message: self.expired(&challenge),
+            });
         }
         let entry = guard
             .get_mut(approval_id)
-            .ok_or_else(|| Self::unknown(approval_id))?;
-        if entry.state == ApprovalState::Rejected {
-            return Ok(());
-        }
-        entry.state = ApprovalState::Rejected;
+            .ok_or_else(|| ApprovalDecisionError {
+                kind: ApprovalErrorKind::Unknown,
+                message: Self::unknown(approval_id),
+            })?;
+        let event = match (decision, entry.state) {
+            (ApprovalDecision::Confirm, ApprovalState::Rejected) => {
+                return Err(ApprovalDecisionError {
+                    kind: ApprovalErrorKind::Conflict,
+                    message: format!(
+                        "approval_id `{approval_id}` was rejected and cannot be confirmed"
+                    ),
+                });
+            }
+            (ApprovalDecision::Confirm, ApprovalState::Confirmed)
+            | (ApprovalDecision::Reject, ApprovalState::Rejected) => return Ok(()),
+            (ApprovalDecision::Confirm, ApprovalState::Pending) => {
+                entry.state = ApprovalState::Confirmed;
+                (
+                    EventType::ApprovalConfirmed,
+                    LogLevel::Info,
+                    "approval_confirmed",
+                )
+            }
+            (ApprovalDecision::Reject, ApprovalState::Pending | ApprovalState::Confirmed) => {
+                entry.state = ApprovalState::Rejected;
+                (
+                    EventType::ApprovalRejected,
+                    LogLevel::Warn,
+                    "approval_rejected",
+                )
+            }
+        };
         let challenge = entry.challenge.clone();
         drop(guard);
-        self.emit(
-            EventType::ApprovalRejected,
-            LogLevel::Warn,
-            "approval_rejected",
-            &challenge,
-        );
+        self.emit(event.0, event.1, event.2, &challenge);
         Ok(())
     }
 
@@ -349,11 +407,11 @@ impl ApprovalStore {
         let mut guard = self.lock()?;
         if let Some(challenge) = Self::take_expired(&mut guard, approval_id) {
             drop(guard);
-            return Err(self.expired(&challenge));
+            return Err(PolicyError::Permission(self.expired(&challenge)));
         }
         let entry = guard
             .get_mut(approval_id)
-            .ok_or_else(|| Self::unknown(approval_id))?;
+            .ok_or_else(|| PolicyError::Permission(Self::unknown(approval_id)))?;
 
         match entry.state {
             ApprovalState::Rejected => {
@@ -457,5 +515,53 @@ mod tests {
         assert!(store.list().is_err());
         assert!(store.confirm("x").is_err());
         assert!(store.reject("x").is_err());
+    }
+
+    // local-approval-ipc AC-3: decide reports unknown, expired, conflict and unavailable as distinct kinds
+    #[test]
+    fn test_decide_error_kinds() {
+        let store = ApprovalStore::new();
+        let id = store
+            .issue("wipe", &Value::Null, None, Duration::from_secs(60), "d")
+            .expect("issue")
+            .approval_id;
+        let kind = |r: Result<(), ApprovalDecisionError>| r.err().map(|e| e.kind);
+        assert_eq!(
+            kind(store.decide("nope", ApprovalDecision::Confirm)),
+            Some(ApprovalErrorKind::Unknown)
+        );
+        assert_eq!(kind(store.decide(&id, ApprovalDecision::Reject)), None);
+        assert_eq!(kind(store.decide(&id, ApprovalDecision::Reject)), None);
+        assert_eq!(
+            kind(store.decide(&id, ApprovalDecision::Confirm)),
+            Some(ApprovalErrorKind::Conflict)
+        );
+        let short = store
+            .issue("wipe", &Value::Null, None, Duration::from_millis(1), "d")
+            .expect("issue")
+            .approval_id;
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(
+            kind(store.decide(&short, ApprovalDecision::Confirm)),
+            Some(ApprovalErrorKind::Expired)
+        );
+        // The PolicyError wrappers keep the #67 messages.
+        let err = store.confirm(&id).expect_err("conflict");
+        assert!(
+            err.to_string()
+                .contains("was rejected and cannot be confirmed")
+        );
+
+        let _ = std::thread::scope(|s| {
+            s.spawn(|| {
+                let _guard = store.entries.lock();
+                panic!("poison the store");
+            })
+            .join()
+        });
+        assert_eq!(
+            kind(store.decide(&id, ApprovalDecision::Confirm)),
+            Some(ApprovalErrorKind::Unavailable)
+        );
     }
 }
