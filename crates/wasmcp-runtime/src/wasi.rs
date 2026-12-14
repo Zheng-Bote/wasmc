@@ -84,18 +84,24 @@ fn build_wasi_ctx(
                 "component requires state directory, but no state root was provided".to_owned(),
             ));
         };
-        std::fs::create_dir_all(state_root)?;
-        let canonical_state = std::fs::canonicalize(state_root)?;
-        let state_perms = if dry_run {
-            FsPerms::ReadOnly
-        } else {
-            FsPerms::ReadWrite
-        };
-        builder
-            .preopened_dir(canonical_state, "/state", state_perms)
-            .map_err(|e| {
-                RuntimeError::Permission(format!("failed to preopen state directory: {e}"))
-            })?;
+        // A dry run creates nothing on the host: without a state directory there is no state
+        // to read, so `/state` is simply not mounted.
+        if !dry_run {
+            std::fs::create_dir_all(state_root)?;
+        }
+        if !dry_run || state_root.is_dir() {
+            let canonical_state = std::fs::canonicalize(state_root)?;
+            let state_perms = if dry_run {
+                FsPerms::ReadOnly
+            } else {
+                FsPerms::ReadWrite
+            };
+            builder
+                .preopened_dir(canonical_state, "/state", state_perms)
+                .map_err(|e| {
+                    RuntimeError::Permission(format!("failed to preopen state directory: {e}"))
+                })?;
+        }
     }
 
     // A dry run installs no socket check, so WASI denies every address (the default).

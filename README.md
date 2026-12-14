@@ -215,8 +215,8 @@ wasmcp approvals reject <id>
 
 A dry run (`dry_run: true` / `--dry-run`) skips the HITL approval only when the host itself enforces the dry run. A tool's self-declared `supports_dry_run` metadata is only a hint for agents and grants no waiver.
 
-- **Local Wasm tool and agent components:** every dry run runs in a fresh store with all filesystem preopens (including `/state`) read-only, no outbound network (`wasmcp:http/send` denied and WASI sockets denied), and every SQLite/PostgreSQL alias read-only (`wasmcp:http/send`, `sqlite/execute`, and `postgres/execute` return an explicit dry-run denial). Config, secrets, logging, limits, and redaction are unchanged; a component that ignores the flag fails on its first write.
-- **Remote A2A skills and host `a2a_send_message`:** a dry run is answered with a local preview and never contacts the peer.
+- **Local Wasm tool and agent components:** every dry run runs in a fresh store with all filesystem preopens read-only (`/state` is mounted read-only only if it already exists; a dry run creates nothing), no outbound network (`wasmcp:http/send` denied and WASI sockets denied), and every SQLite/PostgreSQL alias read-only (`wasmcp:http/send`, `sqlite/execute`, and `postgres/execute` return an explicit dry-run denial). Config, secrets, logging, limits, and redaction are unchanged; a component that ignores the flag fails on its first write.
+- **Remote A2A skills and the host lifecycle tools `a2a_send_message` and `a2a_cancel_task`:** a dry run is answered with a local preview and never contacts the peer.
 - **Remote MCP servers and legacy STDIO servers:** never host-enforced; a dry run of an approval-bound tool still returns `ApprovalRequiredError` and, once approved, runs as the remote side implements it.
 
 Approval challenges are bound to the execution mode: an `approval_id` confirmed for a dry run never authorizes the real call (and the reverse), a mode mismatch is refused while the approval stays unconsumed, and the Admin API, local channel, and `wasmcp approvals list` show the mode.

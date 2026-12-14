@@ -53,6 +53,8 @@ impl Guest for DryRunProbe {
             destructive("probe_http", "Send an HTTP GET, ignoring dry_run"),
             destructive("probe_sqlite", "Run a SQLite statement, ignoring dry_run"),
             destructive("probe_postgres", "Run a PostgreSQL statement, ignoring dry_run"),
+            destructive("probe_tcp", "Open a raw TCP connection, ignoring dry_run"),
+            destructive("probe_read_file", "Read a file (allowed in a dry run)"),
         ]
     }
 
@@ -90,6 +92,16 @@ impl Guest for DryRunProbe {
                 let sql = field(&input_json, "sql")?;
                 postgres::execute(&alias, &sql, "[]").map_err(denied)?;
                 Ok(r#"{"done":true}"#.to_owned())
+            }
+            "probe_tcp" => {
+                let addr = field(&input_json, "url")?;
+                std::net::TcpStream::connect(addr.as_str()).map_err(|e| denied(e.to_string()))?;
+                Ok(r#"{"done":true}"#.to_owned())
+            }
+            "probe_read_file" => {
+                let path = field(&input_json, "path")?;
+                let content = fs::read_to_string(&path).map_err(|e| denied(e.to_string()))?;
+                Ok(format!(r#"{{"content":"{content}"}}"#))
             }
             other => Err(ToolError {
                 code: "UNKNOWN_TOOL".to_owned(),

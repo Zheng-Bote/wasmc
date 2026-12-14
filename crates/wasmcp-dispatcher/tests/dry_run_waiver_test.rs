@@ -19,7 +19,7 @@ use wasmcp_dispatcher::{
     GuardrailConfig, HostConfigFile, LegacyStdioServerConfig, RegisteredTool,
     RemoteA2aServerConfig, ToolSource, host_enforces_dry_run,
 };
-use wasmcp_policy::{ApprovalChallenge, ApprovalStore, PolicyError};
+use wasmcp_policy::{AgentProfile, ApprovalChallenge, ApprovalStore, PolicyError};
 use wasmcp_runtime::{AccessLevel, Limits, Registry, RuntimeEngine, RuntimeError, ToolMetadata};
 use wasmcp_telemetry::{BufferSink, TelemetrySink};
 
@@ -76,13 +76,14 @@ async fn dispatcher(
     workspace_dir: Option<PathBuf>,
     host_config: HostConfigFile,
     approvals: &Arc<ApprovalStore>,
+    profile: Option<AgentProfile>,
 ) -> Dispatcher {
     let sink: Arc<dyn TelemetrySink> = Arc::new(BufferSink::new());
     let engine = Arc::new(RuntimeEngine::new(Arc::clone(&sink)).expect("engine"));
     Dispatcher::new_async(DispatcherConfig {
         registry: registry.clone(),
         engine,
-        profile: None,
+        profile,
         workspace_dir,
         workspace_config: None,
         host_config,
@@ -229,6 +230,7 @@ fn test_dry_run_of_unenforced_backend_needs_mode_bound_approval() {
             None,
             host_config(legacy, BTreeMap::new()),
             &approvals,
+            None,
         )
         .await;
         let args = json!({"target": "bucket"});
@@ -298,13 +300,16 @@ fn test_dry_run_of_unenforced_backend_needs_mode_bound_approval() {
     });
 }
 
+/// Mock A2A peer that counts every request it receives (Agent Card and JSON-RPC alike).
 async fn spawn_a2a_peer() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
-    let sends = Arc::new(AtomicUsize::new(0));
-    let counter = Arc::clone(&sends);
+    let requests = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&requests);
+    let card_counter = Arc::clone(&requests);
     let app = Router::new()
         .route(
             AGENT_CARD_PATH,
-            get(|| async {
+            get(move || async move {
+                card_counter.fetch_add(1, Ordering::SeqCst);
                 Json(json!({
                     "name": "ops-peer",
                     "description": "Mock peer",
@@ -337,14 +342,18 @@ async fn spawn_a2a_peer() -> (std::net::SocketAddr, Arc<AtomicUsize>) {
     tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    (addr, sends)
+    (addr, requests)
 }
 
-// dry-run-hitl-waiver AC-2: dry runs of a destructive A2A skill and of a2a_send_message need no approval and never reach the peer
+fn preview(out: &wasmcp_dispatcher::DispatchOutput) -> Value {
+    serde_json::from_str(&out.text).expect("preview JSON")
+}
+
+// dry-run-hitl-waiver AC-2: under a profile that requires approval for mutating and destructive tools, dry runs of an A2A skill, a2a_send_message and a2a_cancel_task need no approval and never reach the peer
 #[test]
 fn test_a2a_dry_runs_are_previewed_locally() {
     block_on(async {
-        let (addr, sends) = spawn_a2a_peer().await;
+        let (addr, requests) = spawn_a2a_peer().await;
         let registry_dir = TempDir::new().expect("registry dir");
         let registry = Registry::open(registry_dir.path()).expect("registry");
         let approvals = Arc::new(ApprovalStore::new());
@@ -360,13 +369,25 @@ fn test_a2a_dry_runs_are_previewed_locally() {
                 max_access_level: None,
             },
         )]);
+        let profile = AgentProfile {
+            name: "operator".to_owned(),
+            description: "approval for every effect".to_owned(),
+            max_access_level: AccessLevel::Destructive,
+            enabled_tools: None,
+            disabled_tools: None,
+            require_approval_for: vec![AccessLevel::Mutating, AccessLevel::Destructive],
+            default_dry_run: false,
+        };
         let d = dispatcher(
             &registry,
             None,
             host_config(BTreeMap::new(), a2a),
             &approvals,
+            Some(profile),
         )
         .await;
+        // Discovery fetched the Agent Card; from here on the peer must see nothing.
+        requests.store(0, Ordering::SeqCst);
 
         let out = d
             .invoke(request(
@@ -377,7 +398,10 @@ fn test_a2a_dry_runs_are_previewed_locally() {
             ))
             .await
             .expect("A2A skill dry run is waived");
-        assert!(out.text.contains("\"dry_run\":true"), "{}", out.text);
+        let p = preview(&out);
+        assert_eq!(p["dry_run"], true);
+        assert_eq!(p["skill"], "nuke");
+        assert_eq!(p["message"], "reset all");
 
         let out = d
             .invoke(request(
@@ -387,32 +411,48 @@ fn test_a2a_dry_runs_are_previewed_locally() {
                 None,
             ))
             .await
-            .expect("a2a_send_message dry run");
-        assert!(out.text.contains("\"dry_run\":true"), "{}", out.text);
+            .expect("a2a_send_message dry run is waived");
+        let p = preview(&out);
+        assert_eq!(p["dry_run"], true);
+        assert_eq!(p["server"], "ops");
+
+        let out = d
+            .invoke(request(
+                "a2a_cancel_task",
+                json!({"server": "ops", "task_id": "task-1"}),
+                true,
+                None,
+            ))
+            .await
+            .expect("a2a_cancel_task dry run is waived");
+        let p = preview(&out);
+        assert_eq!(p["dry_run"], true);
+        assert_eq!(p["action"], "cancel");
+        assert_eq!(p["task_id"], "task-1");
+
         assert_eq!(
-            sends.load(Ordering::SeqCst),
+            requests.load(Ordering::SeqCst),
             0,
             "the peer must not be contacted"
         );
+        assert!(approvals.list().expect("list").is_empty());
 
-        // Control: the real destructive skill call still asks for an approval.
-        expect_challenge(
-            d.invoke(request(
-                "ops_nuke",
-                json!({"message": "reset all"}),
-                false,
-                None,
-            ))
-            .await,
-        );
-        assert_eq!(sends.load(Ordering::SeqCst), 0);
-        assert!(
-            approvals
-                .list()
-                .expect("list")
-                .iter()
-                .all(|e| !e.challenge.dry_run)
-        );
+        // Control: the real calls still ask for an approval, and nothing reaches the peer.
+        for (tool, args) in [
+            ("ops_nuke", json!({"message": "reset all"})),
+            (
+                "a2a_send_message",
+                json!({"server": "ops", "message": "reset all"}),
+            ),
+            (
+                "a2a_cancel_task",
+                json!({"server": "ops", "task_id": "task-1"}),
+            ),
+        ] {
+            let ch = expect_challenge(d.invoke(request(tool, args, false, None)).await);
+            assert!(!ch.dry_run);
+        }
+        assert_eq!(requests.load(Ordering::SeqCst), 0);
     });
 }
 
@@ -484,6 +524,7 @@ write = ["$WORKSPACE"]
             Some(workspace.path().to_path_buf()),
             host_config(BTreeMap::new(), BTreeMap::new()),
             &approvals,
+            None,
         )
         .await;
         let args = json!({"path": "/workspace/wiped.txt"});

@@ -29,7 +29,7 @@ pub fn host_enforces_dry_run(tool: &RegisteredTool) -> bool
 |---|---|---|
 | `LocalWasm`, `LocalAgent` | `true` | The runtime reduces the capabilities of every dry-run call (section 2). |
 | `RemoteA2a` | `true` | Step 9 answers a dry run with a local preview and never calls the peer. |
-| `A2aLifecycle` | `metadata.supports_dry_run` | Host-authored metadata; only `a2a_send_message` claims it, and it is previewed locally. |
+| `A2aLifecycle` | `metadata.supports_dry_run` | Host-authored metadata; `a2a_send_message` and `a2a_cancel_task` claim it, and both are previewed locally. |
 | `RemoteMcp`, `LegacyStdio` | `false` | The remote side decides what a dry run does. |
 
 Step 7 changes from `!(effective_dry_run && entry.metadata.supports_dry_run)` to `!(effective_dry_run && host_enforces_dry_run(entry))`. A challenge raised for a dry run says so in its `reason`.
@@ -39,7 +39,7 @@ Step 7 changes from `!(effective_dry_run && entry.metadata.supports_dry_run)` to
 `RuntimeEngine::execute_invocation` checks `req.context.dry_run`. When it is set:
 
 - `restrict_for_dry_run` sets every resolved SQLite and PostgreSQL alias to `ReadOnly` and clears the HTTP egress allowlist. This is the guarantee: the existing read-only paths (`query_only`, no `execute`, `READ ONLY` transactions) and the empty-allowlist denial apply.
-- `build_dry_run_wasi_ctx` builds the same preopens as `build_scoped_wasi_ctx`, all with `FsPerms::ReadOnly` (`/state` included), and installs no socket address check, so WASI denies every address.
+- `build_dry_run_wasi_ctx` builds the same preopens as `build_scoped_wasi_ctx`, all with `FsPerms::ReadOnly`; `/state` is mounted read-only only if it exists, and a dry run never creates it, and installs no socket address check, so WASI denies every address.
 - `HostStateConfig::dry_run` makes `wasmcp:http/send`, `sqlite/execute` and `postgres/execute` return an explicit "denied during a dry run" error before touching the reduced capabilities, so a guest gets a clear message.
 
 Config, secrets, logging, limits and redaction are unchanged. Install-time inspection is unaffected (`dry_run: false`, zero capabilities).

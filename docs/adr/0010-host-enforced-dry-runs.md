@@ -26,10 +26,10 @@ The owner chose on 2026-12-14 to keep dry runs of destructive tools approval-fre
 1. **The waiver needs host enforcement.** A dry run skips the approval only when the host itself guarantees that the call has no external effect. A tool's own `supports_dry_run` grants nothing. It stays in the metadata and in tool listings as a hint for agents.
    - Local Wasm tool and agent components: enforced by decision 2. A dry run is always waived.
    - Remote A2A skills: enforced, because the dispatcher answers with a preview and does not contact the peer.
-   - Host A2A lifecycle tools: enforced only where the host's own metadata says `supports_dry_run` (today `a2a_send_message`, which is previewed locally).
+   - Host A2A lifecycle tools: enforced only where the host's own metadata says `supports_dry_run` (today `a2a_send_message` and `a2a_cancel_task`, which are previewed locally).
    - Remote MCP servers and legacy STDIO servers: never enforced, so never waived.
 2. **Enforced dry runs of local components run with reduced capabilities.** Every invocation of a local component with `dry_run` set (waived or approved) gets a fresh store in which:
-   - every filesystem preopen, the `/state` directory included, is read-only;
+   - every filesystem preopen is read-only; `/state` is mounted read-only if it exists, and a dry run never creates it;
    - outbound network is denied: the `wasmcp:http` import refuses every request, and the WASI socket check denies every address;
    - every SQLite and PostgreSQL alias is read-only (`query_only`, no `execute`; `READ ONLY` transactions, no mutation call).
    Config, secrets, logging, limits and the redactor are unchanged. A component that ignores the flag fails on its first write instead of changing anything.

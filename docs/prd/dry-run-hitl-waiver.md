@@ -40,7 +40,7 @@ A dry run skips the approval only when the host enforces it, as decided in ADR 0
 ## Acceptance Criteria
 
 - `AC-1`: A `dry_run` call to a destructive remote MCP or legacy STDIO tool returns `ApprovalRequiredError`, as a non-dry-run call does, whatever the tool's `supports_dry_run` says. Waiver decisions are made by one host function that is tested per backend.
-- `AC-2`: A dry run of a remote A2A skill or of `a2a_send_message` is still answered without an approval and without contacting the peer.
+- `AC-2`: A dry run of a remote A2A skill, of `a2a_send_message` or of `a2a_cancel_task` is answered without an approval and without contacting the peer.
 - `AC-3`: A local component that ignores the `dry_run` flag cannot change anything in a dry run: a filesystem write, a `/state` write, an outbound HTTP request, a SQLite `execute` and a PostgreSQL mutation are refused by the host, and the workspace, state and database are unchanged.
 - `AC-4`: Existing dry-run previews of destructive and mutating local tools (`execute`, `write_file`, the Ollama, OpenRouter, agent-connector and PostgreSQL write tools) still succeed without an approval.
 - `AC-5`: An approval challenge records `dry_run`. An `approval_id` confirmed for a dry run is refused for the real call and the reverse, and it stays unconsumed. `wasmcp approvals list` (table and `--json`), the local channel and the Admin API show the mode.

@@ -295,6 +295,20 @@ fn test_approval_is_bound_to_execution_mode() {
             .is_err()
     );
 
+    // The reverse direction: a real-call approval cannot authorize a dry run.
+    let real = store
+        .issue("wipe", &input, None, Duration::from_secs(60), "real")
+        .expect("issue real");
+    store.confirm(&real.approval_id).expect("confirm real");
+    let err = store
+        .verify_and_consume_for_mode(&real.approval_id, "wipe", &input, None, true)
+        .expect_err("a real-call approval cannot authorize a dry run");
+    assert!(matches!(&err, PolicyError::Permission(m) if m.contains("issued for a real call")));
+    assert_eq!(err.category(), "PermissionError");
+    store
+        .verify_and_consume(&real.approval_id, "wipe", &input, None)
+        .expect("still unconsumed for the real call");
+
     // The mode is part of the serialized challenge; a payload without it is a real call.
     let value = serde_json::to_value(&ch).expect("serialize");
     assert_eq!(value["dry_run"], true);

@@ -1177,3 +1177,41 @@ fn restrict_for_dry_run(
     }
     outbound_allowlist.clear();
 }
+
+#[cfg(test)]
+mod dry_run_tests {
+    use super::*;
+
+    // dry-run-hitl-waiver AC-3: a dry run makes every SQLite and PostgreSQL alias read-only and empties the HTTP allowlist
+    #[test]
+    fn test_restrict_for_dry_run_reduces_every_capability() {
+        let mut sqlite = HashMap::from([(
+            "main".to_owned(),
+            ScopedSqliteDb {
+                path: PathBuf::from("/tmp/data.db"),
+                mode: SqliteMode::ReadWrite,
+            },
+        )]);
+        let mut postgres = HashMap::from([(
+            "pg".to_owned(),
+            ScopedPostgresDb {
+                alias: "pg".to_owned(),
+                config_key: "pg_url".to_owned(),
+                connection_uri: None,
+                mode: PostgresMode::ReadWrite,
+            },
+        )]);
+        let mut allowlist = vec![OutboundAllowEntry {
+            host: "127.0.0.1".to_owned(),
+            port: Some(8080),
+        }];
+        restrict_for_dry_run(&mut sqlite, &mut postgres, &mut allowlist);
+        assert!(sqlite.values().all(|db| db.mode == SqliteMode::ReadOnly));
+        assert!(
+            postgres
+                .values()
+                .all(|db| db.mode == PostgresMode::ReadOnly)
+        );
+        assert!(allowlist.is_empty());
+    }
+}
