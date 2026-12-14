@@ -173,6 +173,7 @@ fn run_typescript_e2e_on_engine(engine_cfg: EngineConfig) {
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
+                limits: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),

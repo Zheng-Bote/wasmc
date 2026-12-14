@@ -12,7 +12,10 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use wasmcp_policy::{ApprovalStore, DEFAULT_SESSION_TTL, SessionStore, SessionSummary};
+use wasmcp_policy::{
+    ApprovalStore, DEFAULT_SESSION_TTL, PolicyError, SessionStore, SessionSummary,
+};
+use wasmcp_telemetry::{TelemetrySink, resource_limit_event};
 
 use crate::auth::bearer_matches;
 use crate::http::is_origin_allowed;
@@ -44,6 +47,7 @@ struct AdminState {
     config: AdminConfig,
     session_store: Arc<SessionStore>,
     approval_store: Arc<ApprovalStore>,
+    telemetry: Option<Arc<dyn TelemetrySink>>,
 }
 
 /// Isolated HTTP Admin & Session API server (`POST/GET/DELETE /sessions`, HITL confirmations, `/healthz`).
@@ -67,8 +71,18 @@ impl AdminServer {
                 config,
                 session_store,
                 approval_store,
+                telemetry: None,
             }),
         })
+    }
+
+    /// Reports `resource.limit_reached` to `sink` when the session store is full (ADR 0011).
+    #[must_use]
+    pub fn with_telemetry(mut self, sink: Arc<dyn TelemetrySink>) -> Self {
+        if let Some(state) = Arc::get_mut(&mut self.state) {
+            state.telemetry = Some(sink);
+        }
+        self
     }
 
     /// Builds an `axum::Router` exposing `/healthz`, `/sessions`, `/sessions/{id}`, `/approvals`,
@@ -252,6 +266,26 @@ async fn handle_create_session(
 
     match state.session_store.issue(ttl, req.label, req.agent_profile) {
         Ok(issued) => (StatusCode::CREATED, Json(issued)).into_response(),
+        Err(err @ PolicyError::ResourceLimit { store, limit }) => {
+            if let Some(sink) = &state.telemetry {
+                sink.emit(&resource_limit_event(
+                    store,
+                    limit,
+                    "scoped session store full; refused POST /sessions",
+                ));
+            }
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": err.to_string(),
+                    "error_category": "ResourceLimitError",
+                    "store": store,
+                    "limit": limit,
+                    "retryable": true,
+                })),
+            )
+                .into_response()
+        }
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": err.to_string() })),

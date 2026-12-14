@@ -3,8 +3,8 @@ use std::convert::Infallible;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock, RwLockWriteGuard, Weak};
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -18,17 +18,18 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 use wasmcp_dispatcher::{DispatchRequest, Dispatcher, MCP_SESSION_ID_HEADER};
-use wasmcp_policy::SessionStore;
+use wasmcp_policy::{HostLimits, SessionStore, Sweep};
+use wasmcp_telemetry::resource_limit_event;
 
 use crate::admin::extract_and_validate_session;
 use crate::auth::bearer_matches;
 
 use crate::{
     DEFAULT_PROTOCOL_VERSION, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
-    ERR_PARSE, ERR_SESSION_INVALID, MAX_REQUEST_BODY_BYTES, build_initialize_result,
-    build_progress_notification, build_tool_call_response, build_tools_list_changed_notification,
-    build_tools_list_result, extract_progress_token, generate_session_id, jsonrpc_error,
-    jsonrpc_result, normalize_request_id,
+    ERR_PARSE, ERR_RESOURCE_LIMIT, ERR_SESSION_INVALID, MAX_REQUEST_BODY_BYTES,
+    build_initialize_result, build_progress_notification, build_tool_call_response,
+    build_tools_list_changed_notification, build_tools_list_result, extract_progress_token,
+    generate_session_id, jsonrpc_error, jsonrpc_result, normalize_request_id,
 };
 
 /// Configuration for the MCP `2025-11-25` Streamable HTTP server.
@@ -104,6 +105,7 @@ struct HttpSession {
     id: String,
     initialized: AtomicBool,
     notify_tx: broadcast::Sender<Value>,
+    last_seen: Mutex<Instant>,
 }
 
 impl HttpSession {
@@ -113,7 +115,24 @@ impl HttpSession {
             id,
             initialized: AtomicBool::new(false),
             notify_tx,
+            last_seen: Mutex::new(Instant::now()),
         }
+    }
+
+    fn touch(&self) {
+        *self
+            .last_seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+    }
+
+    /// Idle: not named by a request for longer than `idle`, and no SSE stream open.
+    fn is_idle(&self, now: Instant, idle: Duration) -> bool {
+        let last = *self
+            .last_seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.notify_tx.receiver_count() == 0 && now.saturating_duration_since(last) > idle
     }
 }
 
@@ -122,9 +141,38 @@ struct HttpState {
     dispatcher: Arc<Dispatcher>,
     config: StreamableHttpConfig,
     sessions: RwLock<HashMap<String, Arc<HttpSession>>>,
+    max_sessions: usize,
+    session_idle: Duration,
 }
 
 impl HttpState {
+    fn write_sessions(&self) -> RwLockWriteGuard<'_, HashMap<String, Arc<HttpSession>>> {
+        self.sessions
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn purge_idle(&self, sessions: &mut HashMap<String, Arc<HttpSession>>) -> usize {
+        let now = Instant::now();
+        let before = sessions.len();
+        sessions.retain(|_, session| !session.is_idle(now, self.session_idle));
+        before - sessions.len()
+    }
+
+    /// Registers a session; a new id over `max_sessions` is refused after an idle sweep
+    /// (ADR 0011). Re-registering an existing id always succeeds.
+    fn register_session(&self, session: Arc<HttpSession>) -> bool {
+        let mut sessions = self.write_sessions();
+        if !sessions.contains_key(&session.id) && sessions.len() >= self.max_sessions {
+            self.purge_idle(&mut sessions);
+            if sessions.len() >= self.max_sessions {
+                return false;
+            }
+        }
+        sessions.insert(session.id.clone(), session);
+        true
+    }
+
     fn broadcast_notification(&self, payload: Value) {
         let sessions: Vec<Arc<HttpSession>> = self
             .sessions
@@ -136,6 +184,18 @@ impl HttpState {
         for session in sessions {
             let _ = session.notify_tx.send(payload.clone());
         }
+    }
+}
+
+impl Sweep for HttpState {
+    fn store_name(&self) -> &'static str {
+        "mcp_http_sessions"
+    }
+
+    /// Removes sessions idle longer than `mcp_http_session_idle_secs` without an SSE stream.
+    fn sweep(&self) -> usize {
+        let mut sessions = self.write_sessions();
+        self.purge_idle(&mut sessions)
     }
 }
 
@@ -155,13 +215,33 @@ impl StreamableHttpServer {
     /// Creates a new Streamable HTTP server with custom `StreamableHttpConfig`.
     #[must_use]
     pub fn with_config(dispatcher: Arc<Dispatcher>, config: StreamableHttpConfig) -> Self {
+        Self::with_config_and_limits(dispatcher, config, &HostLimits::default())
+    }
+
+    /// Creates a server whose session map is bounded by `max_mcp_http_sessions` and
+    /// `mcp_http_session_idle_secs` (ADR 0011).
+    #[must_use]
+    pub fn with_config_and_limits(
+        dispatcher: Arc<Dispatcher>,
+        config: StreamableHttpConfig,
+        limits: &HostLimits,
+    ) -> Self {
         Self {
             state: Arc::new(HttpState {
                 dispatcher,
                 config,
                 sessions: RwLock::new(HashMap::new()),
+                max_sessions: limits.max_mcp_http_sessions.max(1),
+                session_idle: Duration::from_secs(limits.mcp_http_session_idle_secs),
             }),
         }
+    }
+
+    /// Weak handle for the periodic sweeper (ADR 0011 decision 3).
+    #[must_use]
+    pub fn sweep_handle(&self) -> Weak<dyn Sweep> {
+        let state: Arc<dyn Sweep> = self.state.clone();
+        Arc::downgrade(&state)
     }
 
     /// Builds an `axum::Router` exposing `/mcp` (`POST`, `GET`, `DELETE`) and `/healthz` (`GET`)
@@ -349,11 +429,28 @@ async fn handle_post_mcp(
             .map(|s| s.session_id.clone())
             .unwrap_or_else(generate_session_id);
         let session = Arc::new(HttpSession::new(session_id.clone()));
-        state
-            .sessions
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(session_id.clone(), session);
+        if !state.register_session(session) {
+            let limit = state.max_sessions;
+            state.dispatcher.telemetry().emit(&resource_limit_event(
+                "mcp_http_sessions",
+                limit,
+                "MCP HTTP session map full; refused initialize",
+            ));
+            let mut body = jsonrpc_error(
+                req_id,
+                ERR_RESOURCE_LIMIT,
+                &format!(
+                    "ResourceLimitError: host store `mcp_http_sessions` is full (limit {limit}); retry later"
+                ),
+            );
+            body["error"]["data"] = json!({
+                "error_category": "ResourceLimitError",
+                "store": "mcp_http_sessions",
+                "limit": limit,
+                "retryable": true,
+            });
+            return (StatusCode::SERVICE_UNAVAILABLE, Json(body)).into_response();
+        }
 
         let mut resp_headers = HeaderMap::new();
         if let Ok(hdr_val) = HeaderValue::from_str(&session_id) {
@@ -380,7 +477,10 @@ async fn handle_post_mcp(
                 .get(sid)
                 .cloned();
             match found {
-                Some(s) => Some(s),
+                Some(s) => {
+                    s.touch();
+                    Some(s)
+                }
                 None => {
                     return (
                         StatusCode::NOT_FOUND,
@@ -622,6 +722,7 @@ async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap)
             .into_response();
     };
 
+    session.touch();
     let rx = session.notify_tx.subscribe();
     let sse_stream = stream::unfold(rx, |mut rx| async move {
         loop {

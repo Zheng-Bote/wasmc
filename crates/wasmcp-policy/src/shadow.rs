@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -15,57 +16,114 @@ pub struct ShadowRecord {
     pub trace_id: String,
 }
 
-/// Thread-safe in-memory recorder of shadowed mutating/destructive tool invocations.
+/// Result of [`ShadowRecorder::record`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordOutcome {
+    /// The record was stored without dropping another.
+    Stored,
+    /// The buffer was full and its oldest record was dropped for the first time; the caller
+    /// reports `resource.limit_reached` (ADR 0011 decision 1).
+    FirstDrop,
+    /// The buffer was full and its oldest record was dropped again.
+    Dropped,
+}
+
 #[derive(Debug, Default)]
+struct Ring {
+    records: VecDeque<ShadowRecord>,
+    dropped: u64,
+}
+
+/// Thread-safe in-memory recorder of shadowed mutating/destructive tool invocations.
+///
+/// Bounded ring buffer: it keeps the newest `max_records` records and counts the dropped ones
+/// (ADR 0011). Shadow records are an observation log, not state a later call depends on.
+#[derive(Debug)]
 pub struct ShadowRecorder {
-    records: Mutex<Vec<ShadowRecord>>,
+    ring: Mutex<Ring>,
+    max_records: usize,
+}
+
+impl Default for ShadowRecorder {
+    fn default() -> Self {
+        Self {
+            ring: Mutex::new(Ring::default()),
+            max_records: crate::limits::HostLimits::default().max_shadow_records,
+        }
+    }
 }
 
 impl ShadowRecorder {
-    /// Creates an empty `ShadowRecorder`.
+    /// Creates an empty `ShadowRecorder` with the default capacity.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Appends a captured shadowed invocation.
-    pub fn record(&self, record: ShadowRecord) {
-        let mut guard = self
-            .records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.push(record);
+    /// Creates an empty `ShadowRecorder` that keeps at most `max_records` (at least 1).
+    #[must_use]
+    pub fn with_capacity_limit(max_records: usize) -> Self {
+        Self {
+            ring: Mutex::new(Ring::default()),
+            max_records: max_records.max(1),
+        }
     }
 
-    /// Returns a snapshot of all recorded shadowed invocations.
+    /// Maximum number of records kept.
+    #[must_use]
+    pub fn capacity_limit(&self) -> usize {
+        self.max_records
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Ring> {
+        self.ring
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Appends a captured shadowed invocation, dropping the oldest one when full.
+    pub fn record(&self, record: ShadowRecord) -> RecordOutcome {
+        let mut ring = self.lock();
+        let mut outcome = RecordOutcome::Stored;
+        while ring.records.len() >= self.max_records {
+            ring.records.pop_front();
+            ring.dropped = ring.dropped.saturating_add(1);
+            outcome = if ring.dropped == 1 {
+                RecordOutcome::FirstDrop
+            } else {
+                RecordOutcome::Dropped
+            };
+        }
+        ring.records.push_back(record);
+        outcome
+    }
+
+    /// Returns a snapshot of the kept shadowed invocations, oldest first.
     #[must_use]
     pub fn records(&self) -> Vec<ShadowRecord> {
-        self.records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.lock().records.iter().cloned().collect()
     }
 
-    /// Returns the number of recorded shadowed invocations.
+    /// Returns the number of kept shadowed invocations.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+        self.lock().records.len()
     }
 
-    /// Returns `true` if no shadowed invocations have been recorded.
+    /// Returns `true` if no shadowed invocations are kept.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Clears all recorded shadowed invocations.
+    /// Returns how many records were dropped because the buffer was full.
+    #[must_use]
+    pub fn dropped(&self) -> u64 {
+        self.lock().dropped
+    }
+
+    /// Clears all kept shadowed invocations (the dropped count is kept).
     pub fn clear(&self) {
-        self.records
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
+        self.lock().records.clear();
     }
 }

@@ -1,4 +1,5 @@
 pub mod a2a;
+pub mod frame;
 pub mod legacy_stdio;
 pub mod remote_mcp;
 
@@ -16,21 +17,21 @@ use tokio::sync::broadcast;
 use tokio::task::JoinSet;
 use wasmcp_policy::{
     AgentProfile, ApprovalStore, CircuitBreakerConfig, CircuitBreakerRegistry, CircuitState,
-    DEFAULT_APPROVAL_TTL, PolicyError, RateLimitConfig, RateLimiterRegistry, ShadowRecord,
-    ShadowRecorder, WorkspaceConfig, canonicalize_json, merge_limits, truncate_output,
-    validate_tool_input,
+    DEFAULT_APPROVAL_TTL, HostLimits, PolicyError, RateLimitConfig, RateLimiterRegistry,
+    RecordOutcome, ShadowRecord, ShadowRecorder, Sweep, WorkspaceConfig, canonicalize_json,
+    merge_limits, truncate_output, validate_tool_input,
 };
 use wasmcp_runtime::{
     AccessLevel, CancellationHandle, ComponentKind, ComponentManifest, ConfigSpec,
     ExecutionRequest, InvocationContext, Limits, Registry, RuntimeEngine, RuntimeError,
     ToolMetadata,
 };
-use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink};
+use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink, resource_limit_event};
 
 pub use a2a::{
-    A2aBridge, A2aCallResult, A2aClient, A2aClientError, A2aSendRequest, A2aTaskRecord,
-    A2aTaskTracker, AGENT_CARD_PATH, AgentCapabilities, AgentCard, AgentSkill, DiscoveredA2aSkill,
-    RemoteA2aServerConfig, a2a_lifecycle_tool_specs,
+    A2aBridge, A2aCallResult, A2aClient, A2aClientError, A2aErrorKind, A2aSendRequest,
+    A2aTaskRecord, A2aTaskTracker, AGENT_CARD_PATH, AgentCapabilities, AgentCard, AgentSkill,
+    DiscoveredA2aSkill, RemoteA2aServerConfig, TERMINAL_TASK_STATES, a2a_lifecycle_tool_specs,
 };
 pub use legacy_stdio::{
     DiscoveredLegacyTool, LegacyCallResult, LegacyStdioClient, LegacyStdioServerConfig,
@@ -55,6 +56,9 @@ pub struct HostConfigFile {
     pub legacy_stdio: BTreeMap<String, LegacyStdioServerConfig>,
     #[serde(default)]
     pub remote_a2a: BTreeMap<String, RemoteA2aServerConfig>,
+    /// Host-only resource bounds (`[limits]`, ADR 0011).
+    #[serde(default)]
+    pub limits: HostLimits,
 }
 
 impl HostConfigFile {
@@ -65,6 +69,7 @@ impl HostConfigFile {
                 "invalid host config.toml: {e}"
             )))
         })?;
+        parsed.limits.validate()?;
         for (name, remote) in &parsed.remote_mcp {
             remote.validate(name)?;
         }
@@ -165,6 +170,13 @@ impl DispatcherError {
                 "error_category": "TimeoutError",
                 "message": self.to_string(),
                 "timeout_ms": timeout_ms,
+                "retryable": true,
+            }),
+            Self::Policy(PolicyError::ResourceLimit { store, limit }) => serde_json::json!({
+                "error_category": "ResourceLimitError",
+                "store": store,
+                "limit": limit,
+                "message": self.to_string(),
                 "retryable": true,
             }),
             Self::A2a { message, retryable } => serde_json::json!({
@@ -422,12 +434,13 @@ impl Dispatcher {
         let mut remote_set: JoinSet<Result<DiscoveredRemoteBatch, (String, String)>> =
             JoinSet::new();
 
+        let max_frame_bytes = cfg.host_config.limits.max_frame_bytes;
         for (server_name, server_cfg) in &cfg.host_config.remote_mcp {
             let name_clone = server_name.clone();
             let cfg_clone = server_cfg.clone();
             remote_set.spawn(async move {
                 let client = match RemoteMcpClient::new(name_clone.clone(), cfg_clone) {
-                    Ok(c) => Arc::new(c),
+                    Ok(c) => Arc::new(c.with_max_frame_bytes(max_frame_bytes)),
                     Err(e) => return Err((name_clone, e.to_string())),
                 };
                 match client.discover().await {
@@ -448,10 +461,11 @@ impl Dispatcher {
             let cfg_clone = bridge_cfg.clone();
             let telemetry_clone = Arc::clone(&cfg.telemetry);
             legacy_set.spawn(async move {
-                match LegacyStdioClient::spawn_and_discover(
+                match LegacyStdioClient::spawn_and_discover_with_limit(
                     name_clone.clone(),
                     cfg_clone,
                     telemetry_clone,
+                    max_frame_bytes,
                 )
                 .await
                 {
@@ -469,7 +483,9 @@ impl Dispatcher {
             let cfg_clone = server_cfg.clone();
             match A2aClient::new(name_clone.clone(), cfg_clone) {
                 Ok(client) => {
-                    let client = Arc::new(client);
+                    let client = Arc::new(
+                        client.with_max_frame_bytes(cfg.host_config.limits.max_frame_bytes),
+                    );
                     a2a_clients.insert(name_clone.clone(), Arc::clone(&client));
                     a2a_set.spawn(async move {
                         match client.discover().await {
@@ -741,7 +757,7 @@ impl Dispatcher {
         }
 
         if !a2a_clients.is_empty() {
-            let bridge = Arc::new(A2aBridge::new(a2a_clients));
+            let bridge = Arc::new(A2aBridge::with_limits(a2a_clients, &cfg.host_config.limits));
 
             for batch in a2a_batches {
                 let server_name = batch.client.name().to_owned();
@@ -842,6 +858,7 @@ impl Dispatcher {
             .collect();
 
         let (tools_changed_tx, _) = broadcast::channel(16);
+        let limits = cfg.host_config.limits;
 
         Ok(Self {
             registry: cfg.registry,
@@ -858,7 +875,9 @@ impl Dispatcher {
             in_flight: Mutex::new(HashMap::new()),
             read_only_mode: AtomicBool::new(cfg.guardrails.read_only_mode),
             shadow_mode: cfg.guardrails.shadow_mode,
-            shadow_recorder: Arc::new(ShadowRecorder::new()),
+            shadow_recorder: Arc::new(ShadowRecorder::with_capacity_limit(
+                limits.max_shadow_records,
+            )),
             circuit_breakers,
             rate_limiter,
             tools_changed_tx,
@@ -894,6 +913,34 @@ impl Dispatcher {
     #[must_use]
     pub fn active_profile_name(&self) -> Option<&str> {
         self.profile.as_ref().map(|p| p.name.as_str())
+    }
+
+    /// Stores owned by the dispatcher that the periodic sweeper must visit (ADR 0011): the A2A
+    /// task tracker, if A2A peers are configured.
+    #[must_use]
+    pub fn sweep_handles(&self) -> Vec<Arc<dyn Sweep>> {
+        self.full_catalog
+            .values()
+            .find_map(|entry| match &entry.backend {
+                ToolBackend::A2aLifecycle(bridge) | ToolBackend::RemoteA2a { bridge, .. } => {
+                    Some(Arc::clone(bridge.tracker()) as Arc<dyn Sweep>)
+                }
+                _ => None,
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// Returns the telemetry sink this dispatcher reports to.
+    #[must_use]
+    pub fn telemetry(&self) -> &Arc<dyn TelemetrySink> {
+        &self.telemetry
+    }
+
+    /// Returns the host resource limits in effect (`[limits]`, ADR 0011).
+    #[must_use]
+    pub fn host_limits(&self) -> &HostLimits {
+        &self.host_config.limits
     }
 
     /// Returns a reference to the out-of-band HITL approval store.
@@ -1077,7 +1124,7 @@ impl Dispatcher {
                 cb.cancel_probe(&entry.metadata.name);
             }
             let canonical_input = canonicalize_json(&req.arguments);
-            self.shadow_recorder.record(ShadowRecord {
+            let outcome = self.shadow_recorder.record(ShadowRecord {
                 tool: entry.metadata.name.clone(),
                 component_id: entry.component_id.clone(),
                 access_level: entry.metadata.access_level,
@@ -1086,6 +1133,13 @@ impl Dispatcher {
                 session_id: req.session_id.clone(),
                 trace_id: trace_id.clone(),
             });
+            if outcome == RecordOutcome::FirstDrop {
+                self.telemetry.emit(&resource_limit_event(
+                    "shadow_records",
+                    self.shadow_recorder.capacity_limit(),
+                    "shadow recorder full; dropping the oldest records",
+                ));
+            }
 
             let mut ev = TelemetryEvent::new(
                 LogLevel::Info,
@@ -1449,10 +1503,7 @@ impl Dispatcher {
                     }
 
                     res.map(|ok| (ok.output_json, ok.duration_ms, 0))
-                        .map_err(|e| DispatcherError::A2a {
-                            message: e.message,
-                            retryable: e.retryable,
-                        })
+                        .map_err(A2aClientError::into_dispatcher_error)
                 }
                 (ToolSource::A2aLifecycle, ToolBackend::A2aLifecycle(bridge)) => {
                     let target_server = req.arguments.get("server").and_then(Value::as_str);
@@ -1526,10 +1577,7 @@ impl Dispatcher {
                     }
 
                     res.map(|ok| (ok.output_json, ok.duration_ms, 0))
-                        .map_err(|e| DispatcherError::A2a {
-                            message: e.message,
-                            retryable: e.retryable,
-                        })
+                        .map_err(A2aClientError::into_dispatcher_error)
                 }
                 _ => {
                     // Merge per-component host config (`config.toml` + `.wasmcp.toml`).
@@ -1591,6 +1639,29 @@ impl Dispatcher {
             && let Ok(mut guard) = self.in_flight.lock()
         {
             guard.remove(req_id);
+        }
+
+        // ADR 0011: report oversized peer frames (legacy bridges report their own) and a full
+        // A2A task tracker.
+        match &exec_res {
+            Err(DispatcherError::Runtime(RuntimeError::Invocation { code, message, .. }))
+                if code == frame::FRAME_TOO_LARGE
+                    && !matches!(entry.source, ToolSource::LegacyStdio { .. }) =>
+            {
+                self.telemetry.emit(&resource_limit_event(
+                    &entry.component_id,
+                    self.host_config.limits.max_frame_bytes,
+                    message.clone(),
+                ));
+            }
+            Err(DispatcherError::Policy(PolicyError::ResourceLimit { store, limit })) => {
+                self.telemetry.emit(&resource_limit_event(
+                    store,
+                    *limit,
+                    format!("refused tool `{}`", entry.metadata.name),
+                ));
+            }
+            _ => {}
         }
 
         // Record execution outcome in per-tool circuit breaker (runtime & transient failures only).
