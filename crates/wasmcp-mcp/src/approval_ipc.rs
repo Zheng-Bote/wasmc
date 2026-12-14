@@ -555,18 +555,22 @@ async fn handle_connection(
             return;
         }
     }
-    let (read_half, mut write_half) = stream.split();
+    let (mut read_half, mut write_half) = stream.split();
+    let mut unread_input = false;
     let response = match tokio::time::timeout(
         IO_TIMEOUT,
-        read_line(read_half, MAX_REQUEST_LINE_BYTES),
+        read_line(&mut read_half, MAX_REQUEST_LINE_BYTES),
     )
     .await
     {
         Err(_) => return, // silent client: disconnect after the read timeout
-        Ok(Err(LineError::TooLarge)) => IpcResponse::err(
-            IpcErrorCode::TooLarge,
-            format!("request line exceeds {MAX_REQUEST_LINE_BYTES} bytes"),
-        ),
+        Ok(Err(LineError::TooLarge)) => {
+            unread_input = true;
+            IpcResponse::err(
+                IpcErrorCode::TooLarge,
+                format!("request line exceeds {MAX_REQUEST_LINE_BYTES} bytes"),
+            )
+        }
         Ok(Err(LineError::Io(_))) => return,
         Ok(Ok(line)) => handle_line(store, &line),
     };
@@ -588,6 +592,31 @@ async fn handle_connection(
     let _ = tokio::time::timeout(IO_TIMEOUT, async {
         write_half.write_all(&out).await?;
         write_half.shutdown().await
+    })
+    .await;
+    if unread_input {
+        // Closing a Unix socket with unread input makes Linux reset the connection, and the
+        // client would lose the `too_large` answer. Discard the rest of the request first,
+        // bounded in bytes and time.
+        drain(&mut read_half).await;
+    }
+}
+
+/// Bytes discarded at most after an oversized request.
+const MAX_DRAIN_BYTES: usize = 1024 * 1024;
+/// Time spent at most discarding an oversized request.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
+async fn drain<R: AsyncRead + Unpin>(reader: &mut R) {
+    let mut buf = [0u8; 8192];
+    let mut total = 0usize;
+    let _ = tokio::time::timeout(DRAIN_TIMEOUT, async {
+        while total < MAX_DRAIN_BYTES {
+            match reader.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => total = total.saturating_add(n),
+            }
+        }
     })
     .await;
 }
