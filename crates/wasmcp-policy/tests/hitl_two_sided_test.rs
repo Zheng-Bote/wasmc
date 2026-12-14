@@ -256,3 +256,51 @@ fn test_docs_describe_two_sided_decisions() {
     assert!(!arc42.contains("No HITL Reject Decision"));
     assert!(arc42.contains("adr/0008-local-approval-channel.md"));
 }
+
+// dry-run-hitl-waiver AC-5: a challenge records its execution mode, a mismatching mode is refused without consuming it, and older payloads default to a real call
+#[test]
+fn test_approval_is_bound_to_execution_mode() {
+    let (store, _sink) = store();
+    let input = json!({"target": "x"});
+    let ch = store
+        .issue_for_mode(
+            "wipe",
+            &input,
+            None,
+            true,
+            Duration::from_secs(60),
+            "dry run",
+        )
+        .expect("issue");
+    assert!(ch.dry_run);
+    store.confirm(&ch.approval_id).expect("confirm");
+
+    let err = store
+        .verify_and_consume_for_mode(&ch.approval_id, "wipe", &input, None, false)
+        .expect_err("a dry-run approval cannot authorize a real call");
+    assert!(matches!(&err, PolicyError::Permission(m) if m.contains("issued for a dry run")));
+    // The plain API is the real-call mode.
+    assert!(
+        store
+            .verify_and_consume(&ch.approval_id, "wipe", &input, None)
+            .is_err()
+    );
+    // Still unconsumed: the matching mode succeeds exactly once.
+    store
+        .verify_and_consume_for_mode(&ch.approval_id, "wipe", &input, None, true)
+        .expect("matching mode");
+    assert!(
+        store
+            .verify_and_consume_for_mode(&ch.approval_id, "wipe", &input, None, true)
+            .is_err()
+    );
+
+    // The mode is part of the serialized challenge; a payload without it is a real call.
+    let value = serde_json::to_value(&ch).expect("serialize");
+    assert_eq!(value["dry_run"], true);
+    let mut legacy = value;
+    legacy.as_object_mut().expect("object").remove("dry_run");
+    let parsed: wasmcp_policy::ApprovalChallenge =
+        serde_json::from_value(legacy).expect("deserialize without dry_run");
+    assert!(!parsed.dry_run);
+}

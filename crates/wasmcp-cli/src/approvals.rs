@@ -132,8 +132,8 @@ async fn list(registry_root: &Path, json: bool) -> Result<(), String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
         println!(
-            "{:<8} {:<64} {:<9} {:<24} {:<14} {:>10}  REASON",
-            "PID", "APPROVAL_ID", "STATE", "TOOL", "PROFILE", "EXPIRES_IN"
+            "{:<8} {:<64} {:<9} {:<7} {:<24} {:<14} {:>10}  REASON",
+            "PID", "APPROVAL_ID", "STATE", "MODE", "TOOL", "PROFILE", "EXPIRES_IN"
         );
         for (pid, entry) in &rows {
             let c = &entry.challenge;
@@ -142,10 +142,11 @@ async fn list(registry_root: &Path, json: bool) -> Result<(), String> {
                 .and_then(|v| v.as_str().map(ToOwned::to_owned))
                 .unwrap_or_default();
             println!(
-                "{:<8} {:<64} {:<9} {:<24} {:<14} {:>9}s  {}",
+                "{:<8} {:<64} {:<9} {:<7} {:<24} {:<14} {:>9}s  {}",
                 pid,
                 c.approval_id,
                 state,
+                if c.dry_run { "dry-run" } else { "real" },
                 c.tool,
                 c.agent_profile.as_deref().unwrap_or("-"),
                 c.expires_at_unix.saturating_sub(now),

@@ -737,6 +737,7 @@ fn test_ollama_connect_mutating_tools_dry_run_and_error_classification() {
 }
 
 // ollama-connect AC-4: ollama_delete_model is blocked under read-only profiles, requires HITL confirmation before DELETE /api/delete, and supports dry_run and shadow mode
+// dry-run-hitl-waiver AC-4: the destructive ollama_delete_model dry run still works without approval or HTTP call
 #[test]
 fn test_ollama_connect_delete_hitl_profile_and_shadow() {
     block_on(async {

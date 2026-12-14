@@ -19,6 +19,10 @@ pub struct ApprovalChallenge {
     pub tool: String,
     pub agent_profile: Option<String>,
     pub canonical_input_json: String,
+    /// Execution mode the challenge was raised for (ADR 0010 decision 3): an approval for a
+    /// dry run never authorizes the real call, and the reverse.
+    #[serde(default)]
+    pub dry_run: bool,
     pub expires_at_unix: u64,
     pub reason: String,
 }
@@ -155,7 +159,8 @@ impl ApprovalStore {
             .map_err(|_| PolicyError::Permission("approval store lock poisoned".to_owned()))
     }
 
-    /// Issues a new pending approval challenge bound to exact canonical parameters and TTL.
+    /// Issues a new pending approval challenge for a real (non-dry-run) call, bound to exact
+    /// canonical parameters and TTL. See [`Self::issue_for_mode`].
     ///
     /// # Errors
     /// Fails closed — nothing is stored and no challenge is returned — if the OS CSPRNG fails
@@ -165,6 +170,24 @@ impl ApprovalStore {
         tool: &str,
         input: &Value,
         agent_profile: Option<&str>,
+        ttl: Duration,
+        reason: impl Into<String>,
+    ) -> Result<ApprovalChallenge, PolicyError> {
+        self.issue_for_mode(tool, input, agent_profile, false, ttl, reason)
+    }
+
+    /// Issues a new pending approval challenge bound to exact canonical parameters, the
+    /// execution mode (`dry_run`, ADR 0010) and TTL.
+    ///
+    /// # Errors
+    /// Fails closed — nothing is stored and no challenge is returned — if the OS CSPRNG fails
+    /// or the store is unusable.
+    pub fn issue_for_mode(
+        &self,
+        tool: &str,
+        input: &Value,
+        agent_profile: Option<&str>,
+        dry_run: bool,
         ttl: Duration,
         reason: impl Into<String>,
     ) -> Result<ApprovalChallenge, PolicyError> {
@@ -208,6 +231,7 @@ impl ApprovalStore {
             tool,
             canonical_input_json,
             profile_str,
+            dry_run,
             nonce_hex,
             expires_at_unix
         ]))
@@ -223,6 +247,7 @@ impl ApprovalStore {
             tool: tool.to_owned(),
             agent_profile: agent_profile.map(ToOwned::to_owned),
             canonical_input_json,
+            dry_run,
             expires_at_unix,
             reason: reason.into(),
         };
@@ -404,6 +429,23 @@ impl ApprovalStore {
         input: &Value,
         agent_profile: Option<&str>,
     ) -> Result<(), PolicyError> {
+        self.verify_and_consume_for_mode(approval_id, tool, input, agent_profile, false)
+    }
+
+    /// Like [`Self::verify_and_consume`], and the call's execution mode must equal the
+    /// challenge's (ADR 0010 decision 3). A mismatch leaves the approval unconsumed.
+    ///
+    /// # Errors
+    /// `PermissionError` (never retryable) for unknown, expired, rejected, unconfirmed or
+    /// mismatching approvals.
+    pub fn verify_and_consume_for_mode(
+        &self,
+        approval_id: &str,
+        tool: &str,
+        input: &Value,
+        agent_profile: Option<&str>,
+        dry_run: bool,
+    ) -> Result<(), PolicyError> {
         let mut guard = self.lock()?;
         if let Some(challenge) = Self::take_expired(&mut guard, approval_id) {
             drop(guard);
@@ -435,6 +477,16 @@ impl ApprovalStore {
         {
             return Err(PolicyError::Permission(format!(
                 "approval_id `{approval_id}` does not match tool, profile, or canonical parameters"
+            )));
+        }
+        if entry.challenge.dry_run != dry_run {
+            let (approved, requested) = if entry.challenge.dry_run {
+                ("a dry run", "a real call")
+            } else {
+                ("a real call", "a dry run")
+            };
+            return Err(PolicyError::Permission(format!(
+                "approval_id `{approval_id}` was issued for {approved} and cannot authorize {requested}"
             )));
         }
 

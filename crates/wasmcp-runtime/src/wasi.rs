@@ -20,6 +20,26 @@ pub fn build_scoped_wasi_ctx(
     workspace_dir: Option<&Path>,
     state_dir: Option<&Path>,
 ) -> Result<WasiCtx, RuntimeError> {
+    build_wasi_ctx(permissions, workspace_dir, state_dir, false)
+}
+
+/// Builds the WASI context of a host-enforced dry run (ADR 0010): the same preopens as
+/// [`build_scoped_wasi_ctx`], but every one of them (`/state` included) is read-only and no
+/// socket address is allowed, whatever the manifest grants.
+pub fn build_dry_run_wasi_ctx(
+    permissions: &Permissions,
+    workspace_dir: Option<&Path>,
+    state_dir: Option<&Path>,
+) -> Result<WasiCtx, RuntimeError> {
+    build_wasi_ctx(permissions, workspace_dir, state_dir, true)
+}
+
+fn build_wasi_ctx(
+    permissions: &Permissions,
+    workspace_dir: Option<&Path>,
+    state_dir: Option<&Path>,
+    dry_run: bool,
+) -> Result<WasiCtx, RuntimeError> {
     if permissions.process.execute {
         return Err(RuntimeError::Permission(
             "process execution capability is denied in MVP".to_owned(),
@@ -43,7 +63,7 @@ pub fn build_scoped_wasi_ctx(
     }
 
     for (guest_path, (host_path, writable)) in mount_perms {
-        let perms = if writable {
+        let perms = if writable && !dry_run {
             FsPerms::ReadWrite
         } else {
             FsPerms::ReadOnly
@@ -66,14 +86,20 @@ pub fn build_scoped_wasi_ctx(
         };
         std::fs::create_dir_all(state_root)?;
         let canonical_state = std::fs::canonicalize(state_root)?;
+        let state_perms = if dry_run {
+            FsPerms::ReadOnly
+        } else {
+            FsPerms::ReadWrite
+        };
         builder
-            .preopened_dir(canonical_state, "/state", FsPerms::ReadWrite)
+            .preopened_dir(canonical_state, "/state", state_perms)
             .map_err(|e| {
                 RuntimeError::Permission(format!("failed to preopen state directory: {e}"))
             })?;
     }
 
-    if !permissions.network.outbound.is_empty() {
+    // A dry run installs no socket check, so WASI denies every address (the default).
+    if !dry_run && !permissions.network.outbound.is_empty() {
         let allowlist = parse_outbound_allowlist(&permissions.network.outbound)?;
         builder.socket_addr_check(move |addr: SocketAddr, _use| {
             let allowed = is_socket_addr_allowed(&allowlist, addr);

@@ -26,15 +26,16 @@ use crate::error::RuntimeError;
 use crate::host::{AbortReason, HostState, HostStateConfig};
 use crate::http::HostHttpClient;
 use crate::manifest::{
-    AccessLevel, ComponentKind, ComponentManifest, SqliteDatabasePermission, SqliteMode,
-    SqlitePermissions, ToolMetadata,
+    AccessLevel, ComponentKind, ComponentManifest, PostgresMode, SqliteDatabasePermission,
+    SqliteMode, SqlitePermissions, ToolMetadata,
 };
-use crate::postgres::resolve_postgres_databases;
+use crate::postgres::{ScopedPostgresDb, resolve_postgres_databases};
 use crate::registry::{LockedComponent, Registry, compute_sha256_hex};
 use crate::signing::{SIGNATURE_V1_DEPRECATION, SignatureStatus};
-use crate::sqlite::resolve_sqlite_databases;
+use crate::sqlite::{ScopedSqliteDb, resolve_sqlite_databases};
 use crate::wasi::{
-    build_scoped_wasi_ctx, build_zero_capability_wasi_ctx, parse_outbound_allowlist,
+    OutboundAllowEntry, build_dry_run_wasi_ctx, build_scoped_wasi_ctx,
+    build_zero_capability_wasi_ctx, parse_outbound_allowlist,
 };
 
 const EPOCH_TICK_INTERVAL: Duration = Duration::from_millis(10);
@@ -402,6 +403,7 @@ impl RuntimeEngine {
                 postgres_dbs: HashMap::new(),
                 http_client: Arc::clone(&self.http_client),
                 outbound_allowlist: Vec::new(),
+                dry_run: false,
                 redactor: Redactor::new(),
                 telemetry: Arc::clone(&self.telemetry),
                 trace_id: "install".to_owned(),
@@ -460,6 +462,7 @@ impl RuntimeEngine {
                 postgres_dbs: HashMap::new(),
                 http_client: Arc::clone(&self.http_client),
                 outbound_allowlist: Vec::new(),
+                dry_run: false,
                 redactor: Redactor::new(),
                 telemetry: Arc::clone(&self.telemetry),
                 trace_id: "install".to_owned(),
@@ -546,27 +549,40 @@ impl RuntimeEngine {
         let limits = manifest.effective_limits(&req.tool_name);
         let (scoped_config, mut redactor) =
             build_scoped_config_and_redactor(&manifest, &req.host_config)?;
-        let sqlite_dbs = resolve_sqlite_databases(
+        let mut sqlite_dbs = resolve_sqlite_databases(
             &apply_sqlite_overrides(&manifest.permissions.sqlite, &req.sqlite_overrides)?,
             req.workspace_dir.as_deref(),
         )?;
-        let postgres_dbs = resolve_postgres_databases(
+        let mut postgres_dbs = resolve_postgres_databases(
             &manifest.permissions.postgres,
             &req.host_config,
             &mut redactor,
         )?;
-        let outbound_allowlist = parse_outbound_allowlist(&manifest.permissions.network.outbound)?;
+        let mut outbound_allowlist =
+            parse_outbound_allowlist(&manifest.permissions.network.outbound)?;
+        let dry_run = req.context.dry_run;
+        if dry_run {
+            restrict_for_dry_run(&mut sqlite_dbs, &mut postgres_dbs, &mut outbound_allowlist);
+        }
 
         let state_dir = if manifest.permissions.state.enabled {
             Some(req.registry.component_state_dir(&req.component_id))
         } else {
             None
         };
-        let wasi = build_scoped_wasi_ctx(
-            &manifest.permissions,
-            req.workspace_dir.as_deref(),
-            state_dir.as_deref(),
-        )?;
+        let wasi = if dry_run {
+            build_dry_run_wasi_ctx(
+                &manifest.permissions,
+                req.workspace_dir.as_deref(),
+                state_dir.as_deref(),
+            )?
+        } else {
+            build_scoped_wasi_ctx(
+                &manifest.permissions,
+                req.workspace_dir.as_deref(),
+                state_dir.as_deref(),
+            )?
+        };
 
         let tool_access = locked
             .tools
@@ -609,6 +625,7 @@ impl RuntimeEngine {
                 postgres_dbs,
                 http_client: Arc::clone(&self.http_client),
                 outbound_allowlist,
+                dry_run,
                 redactor: redactor.clone(),
                 telemetry: Arc::clone(&self.telemetry),
                 trace_id: req.context.trace_id.clone(),
@@ -1142,4 +1159,21 @@ fn apply_sqlite_overrides(
         }
     }
     Ok(effective)
+}
+
+/// Reduces the per-call capabilities of a host-enforced dry run (ADR 0010 decision 2): every
+/// database alias becomes read-only and the HTTP egress allowlist is emptied, so the host
+/// refuses each effect even if the guest ignores the `dry_run` flag.
+fn restrict_for_dry_run(
+    sqlite_dbs: &mut HashMap<String, ScopedSqliteDb>,
+    postgres_dbs: &mut HashMap<String, ScopedPostgresDb>,
+    outbound_allowlist: &mut Vec<OutboundAllowEntry>,
+) {
+    for db in sqlite_dbs.values_mut() {
+        db.mode = SqliteMode::ReadOnly;
+    }
+    for db in postgres_dbs.values_mut() {
+        db.mode = PostgresMode::ReadOnly;
+    }
+    outbound_allowlist.clear();
 }
