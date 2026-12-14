@@ -311,6 +311,7 @@ async fn build_dispatcher_with(
             remote_mcp: BTreeMap::new(),
             legacy_stdio: BTreeMap::new(),
             remote_a2a: BTreeMap::new(),
+            limits: Default::default(),
             default_profile: None,
         },
         approval_store: approvals,

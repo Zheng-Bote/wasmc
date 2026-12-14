@@ -68,6 +68,35 @@ pub enum EventType {
     /// refused a peer whose UID differs from the registry owner (ADR 0008, ADR 0009).
     #[serde(rename = "security.approval_channel")]
     SecurityApprovalChannel,
+    /// A host store refused a new entry because it is full, the shadow recorder dropped its
+    /// first record, or a bridged frame exceeded `max_frame_bytes` (ADR 0011).
+    #[serde(rename = "resource.limit_reached")]
+    ResourceLimitReached,
+}
+
+/// Builds the `WARN` `resource.limit_reached` event (ADR 0011). `source` names the store
+/// (`approvals`, `scoped_sessions`, ...) or the frame source (`legacy:<name>`, `stdio`, ...)
+/// and is reported as `component`.
+#[must_use]
+pub fn resource_limit_event(
+    source: &str,
+    limit: usize,
+    message: impl Into<String>,
+) -> TelemetryEvent {
+    let nanos = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let trace = format!("{nanos:032x}");
+    let mut event = TelemetryEvent::new(
+        LogLevel::Warn,
+        EventType::ResourceLimitReached,
+        trace.clone(),
+        trace.get(16..).unwrap_or(&trace).to_owned(),
+        "resource_limit_reached",
+    );
+    event.component = Some(source.to_owned());
+    event.message = Some(format!("{} (limit {limit})", message.into()));
+    event
 }
 
 /// Structured, correlation-ID-linked telemetry event emitted as compact JSON to `stderr`.

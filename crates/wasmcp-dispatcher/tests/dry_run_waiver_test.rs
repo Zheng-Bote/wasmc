@@ -67,6 +67,7 @@ fn host_config(
         remote_mcp: BTreeMap::new(),
         legacy_stdio,
         remote_a2a,
+        limits: Default::default(),
         default_profile: None,
     }
 }

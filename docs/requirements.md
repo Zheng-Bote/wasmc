@@ -599,11 +599,30 @@ Adapted from the multi-agent security spectrum and production hardening guidelin
 
 ## 10.3 Host Resource Bounds
 
-Guest components are metered by fuel, memory, and epoch deadlines (§7.4). The host side must be equally bounded so that neither an agent nor a remote peer can exhaust host memory:
+Guest components are metered by fuel, memory, and epoch deadlines (§7.4). The host side is equally bounded so that neither an agent nor a remote peer can exhaust host memory. Implemented in v0.4 per ADR 0011:
 
-- In-memory stores (pending HITL approvals, scoped sessions, A2A task tracking) have a configurable maximum entry count and are swept of expired entries periodically, not only on access. When a store is full, the new request is refused with a retryable `ResourceLimitError`; existing entries are never evicted silently.
-- HTTP frontends (MCP, A2A, Admin) enforce a maximum request body size (default `1 MiB`).
-- Bridged processes and remote peers (Legacy STDIO, Remote MCP, A2A) are read with a maximum frame/line length (default `4 MiB`); a longer frame terminates that bridge connection with a structured error and does not crash the host.
+- **Host-only configuration.** The limits live in the `[limits]` table of `~/.wasmcp/config.toml`; a workspace `.wasmcp.toml` cannot override them. Unknown keys, zero values, and values above their upper bounds are rejected at startup. Every key has a default:
+
+  | Key | Default |
+  |---|---|
+  | `max_pending_approvals` | 1024 |
+  | `max_scoped_sessions` | 1024 |
+  | `max_mcp_http_sessions` | 1024 |
+  | `mcp_http_session_idle_secs` | 3600 |
+  | `max_a2a_tasks` | 1024 (gateway and client tracker each) |
+  | `a2a_terminal_task_retention_secs` | 3600 |
+  | `a2a_active_task_retention_secs` | 86400 |
+  | `max_shadow_records` | 10000 |
+  | `max_frame_bytes` | 4 MiB |
+  | `sweep_interval_secs` | 60 |
+
+- **Full stores refuse, never evict.** Pending approvals, scoped sessions, MCP HTTP sessions, A2A gateway tasks, and A2A client-tracked tasks have a maximum entry count. Before refusing a new entry a store removes its expired entries; if it is still full, the request is refused with a retryable `ResourceLimitError` naming the store and its limit, and a `WARN` `resource.limit_reached` telemetry event is emitted. Updating an existing entry is always allowed, and an existing entry is never evicted silently.
+- **Shadow ring buffer.** The shadow-mode recorder is bounded by `max_shadow_records` and keeps the newest records in a ring buffer, counting dropped records and emitting `resource.limit_reached` on the first drop.
+- **Periodic sweep.** `wasmcp serve` runs one sweeper every `sweep_interval_secs` that removes expired entries from every store; the sweeper holds only weak references and ends when its stores are gone. Expired approvals emit `approval.expired`.
+- **Retention.** An MCP HTTP session expires after `mcp_http_session_idle_secs` without activity, unless an SSE stream for it is open; a removed session answers `404` `SessionError`. A2A gateway tasks and client-tracked tasks are removed after `a2a_terminal_task_retention_secs` in a terminal state (`completed`, `failed`, `canceled`, `rejected`) or `a2a_active_task_retention_secs` in any other state.
+- **Frame limits.** `max_frame_bytes` applies to legacy STDIO stdout and stderr lines, remote MCP and A2A response bodies, and the host's own STDIO transport. An oversized legacy STDIO stdout line terminates that bridge and fails its pending and later calls with non-retryable `FRAME_TOO_LARGE`; an oversized stderr line is truncated for the log; an oversized remote MCP or A2A response fails that call with non-retryable `FRAME_TOO_LARGE`; the host STDIO transport answers JSON-RPC `-32700`, discards the rest of the line, and keeps serving. Each case emits `resource.limit_reached` and never crashes the host.
+- **Telemetry.** Every refusal or overflow emits the `WARN` event `resource.limit_reached`, naming the store or frame source and its limit.
+- HTTP frontends (MCP, A2A, Admin) enforce a maximum request body size (default `1 MiB`, `413`).
 - Already bounded in v0.3: guest outbound HTTP responses (`wasmcp:http`, 2 MiB) and tool output (`max_output_bytes`). Out of scope for v0.4 and tracked for v1.0: outbound request body size from guests, size and rotation of the JSONL audit log, and telemetry buffers (v1.0 checklist §2).
 
 ## 10.4 Policy Without an Active Profile
@@ -1042,7 +1061,7 @@ Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, te
 - Fail-closed non-loopback listeners, new `--mcp-bearer-token` for MCP HTTP, and constant-time token comparison (§10.2 layer 6, ADR 0003)
 - `.cwasm` and manifest digest pinning with verify-on-load instead of per-call re-hashing, `0700` registry root, and signature payload covering the manifest digest (§7.4, §11.1, §11.3, ADR 0005)
 - Two-sided HITL decisions (confirm / reject), CSPRNG fail-closed nonces, and a local out-of-band CLI channel for STDIO mode over a Unix domain socket (`wasmcp approvals list | confirm | reject`, ADR 0008, ADR 0009) (done) (§10.2 layer 5)
-- Host resource bounds for stores, request bodies, and bridged frames (§10.3)
+- Host resource bounds for stores, request bodies, and bridged frames (§10.3, ADR 0011) (done)
 - Concrete loopback ports in built-in connector manifests; Linux `aarch64` added to the CI matrix (§5, §21)
 - Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006)
 - Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`), `secret:<name>` references, manifest `secret_keys`, constant-time token comparison via `subtle` (ADR 0007)

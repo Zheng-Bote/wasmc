@@ -326,6 +326,7 @@ fn test_admin_and_a2a_bearer_behavior_unchanged() {
 }
 
 // fail-closed-listeners AC-6: MCP HTTP, A2A and Admin reject bodies above MAX_REQUEST_BODY_BYTES with 413; smaller bodies are parsed
+// host-resource-bounds AC-6: request bodies over 1 MiB are refused with 413 by the MCP, A2A and Admin frontends
 #[test]
 fn test_request_body_limit_on_all_listeners() {
     block_on(async {

@@ -29,6 +29,10 @@ pub enum PolicyError {
     #[error("rate limit exceeded for tool `{tool}` (retry after {retry_after_ms}ms)")]
     RateLimited { tool: String, retry_after_ms: u64 },
 
+    /// A bounded host store is full; existing entries are never evicted (ADR 0011). Retryable.
+    #[error("host store `{store}` is full (limit {limit}); retry later")]
+    ResourceLimit { store: &'static str, limit: usize },
+
     /// Missing, expired, or revoked scoped session token.
     #[error("session error: {0}")]
     Session(String),
@@ -44,7 +48,7 @@ impl PolicyError {
             Self::Validation(_) => "ValidationError",
             Self::ApprovalRequired(_) => "ApprovalRequiredError",
             Self::CircuitOpen { .. } => "CircuitOpenError",
-            Self::RateLimited { .. } => "ResourceLimitError",
+            Self::RateLimited { .. } | Self::ResourceLimit { .. } => "ResourceLimitError",
             Self::Session(_) => "SessionError",
         }
     }

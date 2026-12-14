@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use wasmcp_runtime::compute_sha256_hex;
 
 use crate::error::PolicyError;
+use crate::limits::Sweep;
 
 /// Default scoped session TTL (5 minutes).
 pub const DEFAULT_SESSION_TTL: Duration = Duration::from_secs(300);
@@ -65,10 +66,20 @@ struct StoredSession {
 /// Thread-safe store managing short-TTL opaque `session_token`s for two-layer authentication.
 ///
 /// Raw tokens are hashed with SHA-256 at rest inside the store and never printed in `Debug`.
-#[derive(Default)]
 pub struct SessionStore {
     by_id: Mutex<BTreeMap<String, StoredSession>>,
     id_by_token_hash: Mutex<BTreeMap<String, String>>,
+    max_entries: usize,
+}
+
+impl Default for SessionStore {
+    fn default() -> Self {
+        Self {
+            by_id: Mutex::new(BTreeMap::new()),
+            id_by_token_hash: Mutex::new(BTreeMap::new()),
+            max_entries: crate::limits::HostLimits::default().max_scoped_sessions,
+        }
+    }
 }
 
 impl fmt::Debug for SessionStore {
@@ -85,6 +96,37 @@ impl SessionStore {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Sets the maximum number of sessions held at once (ADR 0011, at least 1).
+    #[must_use]
+    pub fn with_limits(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries.max(1);
+        self
+    }
+
+    /// Removes expired and revoked sessions from `by_id` and returns their token hashes.
+    fn purge(by_id: &mut BTreeMap<String, StoredSession>) -> Vec<String> {
+        let now = Instant::now();
+        let ids: Vec<String> = by_id
+            .iter()
+            .filter(|(_, e)| e.revoked || now >= e.expires_at)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.iter()
+            .filter_map(|id| by_id.remove(id).map(|e| e.token_hash))
+            .collect()
+    }
+
+    fn drop_token_hashes(&self, hashes: &[String]) {
+        if hashes.is_empty() {
+            return;
+        }
+        if let Ok(mut idx) = self.id_by_token_hash.lock() {
+            for hash in hashes {
+                idx.remove(hash);
+            }
+        }
     }
 
     /// Issues a new CSPRNG opaque `session_token` valid for `ttl` (clamped to `1s..=MAX_SESSION_TTL`).
@@ -128,10 +170,36 @@ impl SessionStore {
             revoked: false,
         };
 
-        if let Ok(mut by_id) = self.by_id.lock() {
+        // Lock order: `by_id`, then `id_by_token_hash`.
+        {
+            let mut by_id = self
+                .by_id
+                .lock()
+                .map_err(|_| PolicyError::Session("session store lock poisoned".to_owned()))?;
+            // Full: drop expired and revoked sessions first; never evict a live one (ADR 0011).
+            let purged = if by_id.len() >= self.max_entries {
+                Self::purge(&mut by_id)
+            } else {
+                Vec::new()
+            };
+            if by_id.len() >= self.max_entries {
+                drop(by_id);
+                self.drop_token_hashes(&purged);
+                return Err(PolicyError::ResourceLimit {
+                    store: "scoped_sessions",
+                    limit: self.max_entries,
+                });
+            }
+            // Both maps change under the `by_id` lock, so a concurrent sweep cannot purge the
+            // session before its token hash is indexed (which would leave a stale hash).
+            let mut idx = self
+                .id_by_token_hash
+                .lock()
+                .map_err(|_| PolicyError::Session("session store lock poisoned".to_owned()))?;
+            for hash in &purged {
+                idx.remove(hash);
+            }
             by_id.insert(session_id.clone(), stored);
-        }
-        if let Ok(mut idx) = self.id_by_token_hash.lock() {
             idx.insert(token_hash, session_id.clone());
         }
 
@@ -237,6 +305,22 @@ impl SessionStore {
 
         let _ = token_hash_to_drop;
         revoked
+    }
+}
+
+impl Sweep for SessionStore {
+    fn store_name(&self) -> &'static str {
+        "scoped_sessions"
+    }
+
+    /// Removes expired and revoked sessions and their token index entries.
+    fn sweep(&self) -> usize {
+        let purged = match self.by_id.lock() {
+            Ok(mut by_id) => Self::purge(&mut by_id),
+            Err(_) => return 0,
+        };
+        self.drop_token_hashes(&purged);
+        purged.len()
     }
 }
 

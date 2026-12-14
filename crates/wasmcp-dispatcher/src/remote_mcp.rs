@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wasmcp_policy::PolicyError;
+use wasmcp_policy::{HostLimits, PolicyError};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata};
 use wasmcp_telemetry::Redactor;
+
+use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body};
 
 /// Header name defined by MCP `2025-11-25` Streamable HTTP transport for session correlation.
 pub const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
@@ -124,6 +126,39 @@ pub struct RemoteMcpClient {
     config: RemoteMcpServerConfig,
     http: reqwest::Client,
     session_id: Mutex<Option<String>>,
+    max_frame_bytes: usize,
+}
+
+/// Error of a JSON-RPC POST to the remote server.
+#[derive(Debug)]
+enum PostError {
+    Transport(String),
+    /// The response body exceeded `max_frame_bytes` (ADR 0011 decision 4).
+    FrameTooLarge(usize),
+}
+
+impl fmt::Display for PostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transport(msg) => f.write_str(msg),
+            Self::FrameTooLarge(max) => write!(
+                f,
+                "remote MCP response larger than max_frame_bytes ({max}); the response was dropped"
+            ),
+        }
+    }
+}
+
+impl From<PostError> for String {
+    fn from(err: PostError) -> Self {
+        err.to_string()
+    }
+}
+
+impl From<String> for PostError {
+    fn from(msg: String) -> Self {
+        Self::Transport(msg)
+    }
 }
 
 impl fmt::Debug for RemoteMcpClient {
@@ -149,7 +184,15 @@ impl RemoteMcpClient {
             config,
             http,
             session_id: Mutex::new(None),
+            max_frame_bytes: HostLimits::default().max_frame_bytes,
         })
+    }
+
+    /// Sets the largest response body read from this server (ADR 0011 decision 4).
+    #[must_use]
+    pub fn with_max_frame_bytes(mut self, max: usize) -> Self {
+        self.max_frame_bytes = max;
+        self
     }
 
     /// Returns the configured logical server name.
@@ -366,7 +409,14 @@ impl RemoteMcpClient {
             timed = tokio::time::timeout(timeout, self.post_jsonrpc(&call_payload)) => {
                 match timed {
                     Ok(Ok((resp, _))) => resp,
-                    Ok(Err(msg)) => {
+                    Ok(Err(err @ PostError::FrameTooLarge(_))) => {
+                        return Err(RuntimeError::Invocation {
+                            code: FRAME_TOO_LARGE.to_owned(),
+                            message: format!("remote MCP server `{}`: {err}", self.name),
+                            retryable: false,
+                        });
+                    }
+                    Ok(Err(PostError::Transport(msg))) => {
                         return Err(RuntimeError::Invocation {
                             code: "REMOTE_TRANSPORT_ERROR".to_owned(),
                             message: redactor.redact_str(&msg),
@@ -463,7 +513,7 @@ impl RemoteMcpClient {
         Ok(())
     }
 
-    async fn post_jsonrpc(&self, payload: &Value) -> Result<(Value, Option<String>), String> {
+    async fn post_jsonrpc(&self, payload: &Value) -> Result<(Value, Option<String>), PostError> {
         let headers = self.build_headers()?;
         let resp = self
             .http
@@ -487,13 +537,20 @@ impl RemoteMcpClient {
             .unwrap_or("")
             .to_ascii_lowercase();
 
-        let body_text = resp
-            .text()
-            .await
-            .map_err(|e| format!("failed reading HTTP body: {e}"))?;
+        let body_text = match read_bounded_body(resp, self.max_frame_bytes).await {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(BodyError::TooLarge { max }) => return Err(PostError::FrameTooLarge(max)),
+            Err(BodyError::Read(e)) => {
+                return Err(PostError::Transport(format!(
+                    "failed reading HTTP body: {e}"
+                )));
+            }
+        };
 
         if !status.is_success() {
-            return Err(format!("remote HTTP {status}: {body_text}"));
+            return Err(PostError::Transport(format!(
+                "remote HTTP {status}: {body_text}"
+            )));
         }
 
         if content_type.starts_with("text/event-stream") {

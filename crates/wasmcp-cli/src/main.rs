@@ -5,7 +5,8 @@ use std::fs;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
@@ -14,10 +15,11 @@ use wasmcp_dispatcher::{
 };
 use wasmcp_mcp::{
     A2aGateway, A2aGatewayConfig, AdminConfig, AdminServer, Exposure, ListenerKind, McpServer,
-    StreamableHttpConfig, StreamableHttpServer, check_exposure,
+    StreamableHttpConfig, StreamableHttpServer, check_exposure, spawn_sweeper,
 };
 use wasmcp_policy::{
-    AgentProfile, ApprovalStore, ProfileBundle, SessionStore, TopologyManifest, WorkspaceConfig,
+    AgentProfile, ApprovalStore, ProfileBundle, SessionStore, Sweep, TopologyManifest,
+    WorkspaceConfig,
 };
 use wasmcp_runtime::{
     ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine, SigningKeyPair,
@@ -251,15 +253,26 @@ fn build_engine_config(pooling: bool, pool_size: Option<u32>) -> EngineConfig {
     }
 }
 
+/// Host-side services and configuration a dispatcher is built with.
+struct HostServices {
+    approval_store: Arc<ApprovalStore>,
+    telemetry: Arc<dyn TelemetrySink>,
+    host_config: HostConfigFile,
+}
+
 async fn build_dispatcher(
     registry_root: &Path,
     profile_arg: Option<&str>,
     workspace_dir: Option<&Path>,
     guardrails: GuardrailConfig,
     engine_cfg: EngineConfig,
-    approval_store: Arc<ApprovalStore>,
-    telemetry: Arc<dyn TelemetrySink>,
+    host: HostServices,
 ) -> Result<Dispatcher, String> {
+    let HostServices {
+        approval_store,
+        telemetry,
+        host_config,
+    } = host;
     let registry = Registry::open(registry_root).map_err(|e| e.to_string())?;
     let engine = Arc::new(
         RuntimeEngine::with_config(engine_cfg, Arc::clone(&telemetry))
@@ -270,8 +283,6 @@ async fn build_dispatcher(
         Some(dir) => WorkspaceConfig::discover(dir).map_err(|e| e.to_string())?,
         None => None,
     };
-
-    let host_config = HostConfigFile::load_optional(registry_root).map_err(|e| e.to_string())?;
 
     let effective_profile_name = resolve_profile_name(
         profile_arg,
@@ -453,8 +464,15 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 ..GuardrailConfig::default()
             };
             let engine_cfg = build_engine_config(pooling, pool_size);
-            let approval_store = Arc::new(ApprovalStore::with_telemetry(Arc::clone(&telemetry)));
-            let session_store = Arc::new(SessionStore::new());
+            let host_config =
+                HostConfigFile::load_optional(&registry_root).map_err(|e| e.to_string())?;
+            let limits = host_config.limits;
+            let approval_store = Arc::new(
+                ApprovalStore::with_telemetry(Arc::clone(&telemetry))
+                    .with_limits(limits.max_pending_approvals),
+            );
+            let session_store =
+                Arc::new(SessionStore::new().with_limits(limits.max_scoped_sessions));
             let dispatcher = Arc::new(
                 build_dispatcher(
                     &registry_root,
@@ -462,11 +480,24 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     workspace.as_deref(),
                     guardrails,
                     engine_cfg,
-                    Arc::clone(&approval_store),
-                    Arc::clone(&telemetry),
+                    HostServices {
+                        approval_store: Arc::clone(&approval_store),
+                        telemetry: Arc::clone(&telemetry),
+                        host_config,
+                    },
                 )
                 .await?,
             );
+            // Stores visited by the periodic sweeper (ADR 0011 decision 3).
+            let mut sweep_targets: Vec<Weak<dyn Sweep>> = Vec::new();
+            let approvals_dyn: Arc<dyn Sweep> = approval_store.clone();
+            sweep_targets.push(Arc::downgrade(&approvals_dyn));
+            let sessions_dyn: Arc<dyn Sweep> = session_store.clone();
+            sweep_targets.push(Arc::downgrade(&sessions_dyn));
+            for handle in dispatcher.sweep_handles() {
+                sweep_targets.push(Arc::downgrade(&handle));
+            }
+            let sweep_interval = Duration::from_secs(limits.sweep_interval_secs);
 
             // Local out-of-band approval channel (ADR 0008, ADR 0009). Failing to create it
             // never stops the server: approvals then expire unless decided via the Admin API.
@@ -528,7 +559,8 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                         },
                         Arc::clone(&session_store),
                         Arc::clone(&approval_store),
-                    )?;
+                    )?
+                    .with_telemetry(Arc::clone(&telemetry));
                     Some((admin, listener))
                 }
                 None => None,
@@ -547,7 +579,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     eprintln!(
                         "wasmcp: A2A Gateway listening on http://{bound}/.well-known/agent-card.json"
                     );
-                    let gateway = A2aGateway::with_config(
+                    let gateway = A2aGateway::with_config_and_limits(
                         Arc::clone(&dispatcher),
                         A2aGatewayConfig {
                             name: agent_name,
@@ -557,7 +589,9 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                             bearer_token: a2a_bearer_token,
                             session_store: enforced_sessions.clone(),
                         },
+                        &limits,
                     );
+                    sweep_targets.push(gateway.sweep_handle());
                     Some((gateway, listener))
                 }
                 None => None,
@@ -565,6 +599,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
 
             match transport {
                 TransportMode::Stdio => {
+                    let sweeper = spawn_sweeper(sweep_interval, sweep_targets);
                     let server = match session_id {
                         Some(id) => McpServer::with_session_id(dispatcher, id),
                         None => McpServer::new(dispatcher),
@@ -589,6 +624,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     for handle in bg_handles {
                         handle.abort();
                     }
+                    sweeper.abort();
                     mcp_res?;
                 }
                 TransportMode::Http => {
@@ -601,14 +637,18 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                         .map_err(|e| format!("failed to bind `{addr}`: {e}"))?;
                     let bound = listener.local_addr().unwrap_or(addr);
                     eprintln!("wasmcp: Streamable HTTP MCP server listening on http://{bound}/mcp");
-                    let server = StreamableHttpServer::with_config(
+                    let server = StreamableHttpServer::with_config_and_limits(
                         dispatcher,
                         StreamableHttpConfig {
                             allowed_origins: Vec::new(),
                             session_store: enforced_sessions,
                             bearer_token: mcp_bearer_token,
                         },
+                        &limits,
                     );
+                    let mut sweep_targets = sweep_targets;
+                    sweep_targets.push(server.sweep_handle());
+                    let _sweeper = spawn_sweeper(sweep_interval, sweep_targets);
 
                     let mcp_fut = async move {
                         server
@@ -665,8 +705,12 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 workspace.as_deref(),
                 guardrails,
                 engine_cfg,
-                Arc::new(ApprovalStore::new()),
-                telemetry,
+                HostServices {
+                    approval_store: Arc::new(ApprovalStore::new()),
+                    telemetry,
+                    host_config: HostConfigFile::load_optional(&registry_root)
+                        .map_err(|e| e.to_string())?,
+                },
             )
             .await?;
             let output = dispatcher
@@ -783,8 +827,12 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 workspace.as_deref(),
                 GuardrailConfig::default(),
                 EngineConfig::default(),
-                Arc::new(ApprovalStore::new()),
-                telemetry,
+                HostServices {
+                    approval_store: Arc::new(ApprovalStore::new()),
+                    telemetry,
+                    host_config: HostConfigFile::load_optional(&registry_root)
+                        .map_err(|e| e.to_string())?,
+                },
             )
             .await?;
             let tools = dispatcher.list_tools();

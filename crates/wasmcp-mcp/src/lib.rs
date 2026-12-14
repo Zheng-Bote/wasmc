@@ -5,17 +5,20 @@ pub mod approval_ipc;
 mod auth;
 pub mod exposure;
 pub mod http;
+pub mod limits;
 
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
+use wasmcp_dispatcher::frame::{LineRead, Overflow, read_bounded_line};
 use wasmcp_dispatcher::{DispatchRequest, Dispatcher, DispatcherError};
 use wasmcp_runtime::AccessLevel;
+use wasmcp_telemetry::resource_limit_event;
 
 pub use a2a::{A2aGateway, A2aGatewayConfig, ERR_A2A_TASK_NOT_FOUND};
 pub use admin::{AdminConfig, AdminServer, SESSION_TOKEN_HEADER};
@@ -23,6 +26,7 @@ pub use admin::{AdminConfig, AdminServer, SESSION_TOKEN_HEADER};
 pub use approval_ipc::ApprovalIpcServer;
 pub use exposure::{Exposure, ListenerKind, check_exposure, is_loopback};
 pub use http::{StreamableHttpConfig, StreamableHttpServer};
+pub use limits::spawn_sweeper;
 
 /// Maximum request body accepted by every HTTP listener (requirements §10.3, ADR 0003).
 pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
@@ -38,6 +42,8 @@ pub(crate) const ERR_INVALID_REQUEST: i64 = -32600;
 pub(crate) const ERR_METHOD_NOT_FOUND: i64 = -32601;
 pub(crate) const ERR_INVALID_PARAMS: i64 = -32602;
 pub(crate) const ERR_SESSION_INVALID: i64 = -32002;
+/// JSON-RPC server error for a full host store (`ResourceLimitError`, ADR 0011).
+pub(crate) const ERR_RESOURCE_LIMIT: i64 = -32000;
 
 /// Async MCP JSON-RPC 2.0 STDIO server backed by `Dispatcher`.
 #[derive(Debug)]
@@ -128,14 +134,35 @@ impl McpServer {
         });
 
         let mut in_flight_tasks: JoinSet<()> = JoinSet::new();
-        let mut line = String::new();
+        let max_frame_bytes = self.dispatcher.host_limits().max_frame_bytes;
 
         loop {
-            line.clear();
-            let bytes = reader.read_line(&mut line).await?;
-            if bytes == 0 {
-                break;
-            }
+            // ADR 0011: one frame is at most `max_frame_bytes`; a longer line is answered with
+            // a parse error and skipped, and the server keeps serving.
+            let line = match read_bounded_line(&mut reader, max_frame_bytes, Overflow::DiscardRest)
+                .await?
+            {
+                LineRead::Line(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+                LineRead::Eof => break,
+                LineRead::TooLong { .. } => {
+                    self.dispatcher.telemetry().emit(&resource_limit_event(
+                        "stdio",
+                        max_frame_bytes,
+                        "STDIO frame too large; answered with a parse error",
+                    ));
+                    send_frame(
+                        &tx,
+                        &jsonrpc_error(
+                            Value::Null,
+                            ERR_PARSE,
+                            &format!(
+                                "Parse error: frame exceeds max_frame_bytes ({max_frame_bytes})"
+                            ),
+                        ),
+                    );
+                    continue;
+                }
+            };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -264,6 +291,8 @@ impl McpServer {
                     let dispatcher = Arc::clone(&self.dispatcher);
                     let tx_clone = tx.clone();
 
+                    // Reap finished calls so the set holds only running ones (ADR 0011).
+                    while in_flight_tasks.try_join_next().is_some() {}
                     // Spawn concurrently so `notifications/cancelled` can be processed while tool runs.
                     in_flight_tasks.spawn(async move {
                         if let Some(token) = &progress_token {

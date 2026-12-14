@@ -8,13 +8,16 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
-use wasmcp_policy::PolicyError;
+use wasmcp_policy::{HostLimits, PolicyError};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata};
-use wasmcp_telemetry::{EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink};
+use wasmcp_telemetry::{
+    EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink, resource_limit_event,
+};
 
+use crate::frame::{FRAME_TOO_LARGE, LineRead, Overflow, read_bounded_line};
 use crate::remote_mcp::REMOTE_MCP_PROTOCOL_VERSION;
 
 fn default_discovery_timeout_ms() -> u64 {
@@ -151,8 +154,11 @@ type PendingMap = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String
 pub struct LegacyStdioClient {
     name: String,
     config: LegacyStdioServerConfig,
-    /// Kept alive for the lifetime of the client (`kill_on_drop(true)` prevents orphan children).
-    _child: tokio::sync::Mutex<Child>,
+    /// Kept alive for the lifetime of the client (`kill_on_drop(true)` prevents orphan children);
+    /// shared with the stdout reader, which kills it on an oversized frame (ADR 0011).
+    _child: Arc<tokio::sync::Mutex<Child>>,
+    /// Why the bridge was terminated by the host, if it was.
+    terminated: Arc<Mutex<Option<String>>>,
     stdin: tokio::sync::Mutex<ChildStdin>,
     pending: PendingMap,
     next_id: AtomicU64,
@@ -177,6 +183,23 @@ impl LegacyStdioClient {
         name: String,
         config: LegacyStdioServerConfig,
         telemetry: Arc<dyn TelemetrySink>,
+    ) -> Result<(Arc<Self>, Vec<DiscoveredLegacyTool>), String> {
+        Self::spawn_and_discover_with_limit(
+            name,
+            config,
+            telemetry,
+            HostLimits::default().max_frame_bytes,
+        )
+        .await
+    }
+
+    /// Like [`Self::spawn_and_discover`], reading stdout and stderr lines of at most
+    /// `max_frame_bytes` (ADR 0011 decision 4). An oversized stdout line terminates the bridge.
+    pub async fn spawn_and_discover_with_limit(
+        name: String,
+        config: LegacyStdioServerConfig,
+        telemetry: Arc<dyn TelemetrySink>,
+        max_frame_bytes: usize,
     ) -> Result<(Arc<Self>, Vec<DiscoveredLegacyTool>), String> {
         config.validate(&name).map_err(|e| e.to_string())?;
         let redactor = build_redactor(&config);
@@ -230,6 +253,8 @@ impl LegacyStdioClient {
 
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let exited = Arc::new(AtomicBool::new(false));
+        let child = Arc::new(tokio::sync::Mutex::new(child));
+        let terminated: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
         // Background stderr drain -> structured redacted `guest.log` telemetry.
         {
@@ -237,8 +262,26 @@ impl LegacyStdioClient {
             let telemetry_stderr = Arc::clone(&telemetry);
             let redactor_stderr = redactor.clone();
             tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
+                let mut reader = BufReader::new(stderr);
+                loop {
+                    let line = match read_bounded_line(
+                        &mut reader,
+                        max_frame_bytes,
+                        Overflow::DiscardRest,
+                    )
+                    .await
+                    {
+                        Ok(LineRead::Line(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Ok(LineRead::TooLong { kept }) => {
+                            telemetry_stderr.emit(&resource_limit_event(
+                                &bridge_comp,
+                                max_frame_bytes,
+                                "legacy STDIO stderr line truncated",
+                            ));
+                            format!("{} [truncated]", String::from_utf8_lossy(&kept))
+                        }
+                        Ok(LineRead::Eof) | Err(_) => break,
+                    };
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -264,9 +307,35 @@ impl LegacyStdioClient {
             let exited_out = Arc::clone(&exited);
             let telemetry_out = Arc::clone(&telemetry);
             let redactor_out = redactor.clone();
+            let child_out = Arc::clone(&child);
+            let terminated_out = Arc::clone(&terminated);
+            let bridge_name = name.clone();
             tokio::spawn(async move {
-                let mut reader = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
+                let mut reader = BufReader::new(stdout);
+                let mut exit_reason = "legacy STDIO process exited unexpectedly".to_owned();
+                loop {
+                    let line = match read_bounded_line(&mut reader, max_frame_bytes, Overflow::Stop)
+                        .await
+                    {
+                        Ok(LineRead::Line(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
+                        Ok(LineRead::TooLong { .. }) => {
+                            exit_reason = format!(
+                                "legacy STDIO bridge `{bridge_name}` terminated: a frame exceeded max_frame_bytes ({max_frame_bytes})"
+                            );
+                            telemetry_out.emit(&resource_limit_event(
+                                &bridge_comp,
+                                max_frame_bytes,
+                                exit_reason.clone(),
+                            ));
+                            *terminated_out
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                                Some(exit_reason.clone());
+                            let _ = child_out.lock().await.start_kill();
+                            break;
+                        }
+                        Ok(LineRead::Eof) | Err(_) => break,
+                    };
                     let trimmed = line.trim();
                     if trimmed.is_empty() {
                         continue;
@@ -298,14 +367,17 @@ impl LegacyStdioClient {
                     }
                 }
 
-                exited_out.store(true, Ordering::SeqCst);
-                let drained: Vec<_> = pending_out
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .drain()
-                    .collect();
+                // Close under the pending lock: a call either registers before this point and
+                // is drained here, or sees `exited` in `register_pending` and never waits.
+                let drained: Vec<_> = {
+                    let mut pending = pending_out
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    exited_out.store(true, Ordering::SeqCst);
+                    pending.drain().collect()
+                };
                 for (_, tx) in drained {
-                    let _ = tx.send(Err("legacy STDIO process exited unexpectedly".to_owned()));
+                    let _ = tx.send(Err(exit_reason.clone()));
                 }
             });
         }
@@ -313,7 +385,8 @@ impl LegacyStdioClient {
         let client = Arc::new(Self {
             name: name.clone(),
             config,
-            _child: tokio::sync::Mutex::new(child),
+            _child: child,
+            terminated,
             stdin: tokio::sync::Mutex::new(stdin),
             pending,
             next_id: AtomicU64::new(1),
@@ -355,6 +428,44 @@ impl LegacyStdioClient {
     #[must_use]
     pub fn has_exited(&self) -> bool {
         self.exited.load(Ordering::SeqCst)
+    }
+
+    /// Registers a waiter for response `key`, unless the stdout reader has already closed the
+    /// bridge (checked under the same lock the reader closes it with).
+    fn register_pending(
+        &self,
+        key: &str,
+        tx: oneshot::Sender<Result<Value, String>>,
+    ) -> Result<(), String> {
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.exited.load(Ordering::SeqCst) {
+            return Err(self
+                .terminated
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+                .unwrap_or_else(|| {
+                    format!("legacy STDIO bridge `{}` is no longer running", self.name)
+                }));
+        }
+        pending.insert(key.to_owned(), tx);
+        Ok(())
+    }
+
+    /// The non-retryable `FRAME_TOO_LARGE` error if the host terminated this bridge.
+    fn terminated_error(&self) -> Option<RuntimeError> {
+        self.terminated
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .map(|message| RuntimeError::Invocation {
+                code: FRAME_TOO_LARGE.to_owned(),
+                message,
+                retryable: false,
+            })
     }
 
     async fn run_discovery(&self) -> Result<Vec<DiscoveredLegacyTool>, String> {
@@ -485,6 +596,9 @@ impl LegacyStdioClient {
                 "cancelled before legacy STDIO invocation".to_owned(),
             ));
         }
+        if let Some(err) = self.terminated_error() {
+            return Err(err);
+        }
         if self.has_exited() {
             return Err(RuntimeError::Invocation {
                 code: "LEGACY_PROCESS_EXITED".to_owned(),
@@ -496,10 +610,15 @@ impl LegacyStdioClient {
         let req_id_num = self.next_id.fetch_add(1, Ordering::SeqCst);
         let req_id_key = req_id_num.to_string();
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(req_id_key.clone(), tx);
+        if self.register_pending(&req_id_key, tx).is_err() {
+            return Err(self
+                .terminated_error()
+                .unwrap_or_else(|| RuntimeError::Invocation {
+                    code: "LEGACY_PROCESS_EXITED".to_owned(),
+                    message: format!("legacy STDIO bridge `{}` is no longer running", self.name),
+                    retryable: true,
+                }));
+        }
 
         let payload = json!({
             "jsonrpc": "2.0",
@@ -515,6 +634,9 @@ impl LegacyStdioClient {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&req_id_key);
+            if let Some(terminated) = self.terminated_error() {
+                return Err(terminated);
+            }
             return Err(RuntimeError::Invocation {
                 code: "LEGACY_PROCESS_EXITED".to_owned(),
                 message: redactor.redact_str(&err),
@@ -544,6 +666,9 @@ impl LegacyStdioClient {
                 match timed {
                     Ok(Ok(Ok(val))) => val,
                     Ok(Ok(Err(msg))) => {
+                        if let Some(err) = self.terminated_error() {
+                            return Err(err);
+                        }
                         return Err(RuntimeError::Invocation {
                             code: "LEGACY_PROCESS_EXITED".to_owned(),
                             message: redactor.redact_str(&msg),
@@ -621,10 +746,7 @@ impl LegacyStdioClient {
         let req_id_num = self.next_id.fetch_add(1, Ordering::SeqCst);
         let req_id_key = req_id_num.to_string();
         let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(req_id_key.clone(), tx);
+        self.register_pending(&req_id_key, tx)?;
 
         let payload = json!({
             "jsonrpc": "2.0",

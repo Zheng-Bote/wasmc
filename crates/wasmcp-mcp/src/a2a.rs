@@ -3,8 +3,8 @@ use std::convert::Infallible;
 use std::fmt;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, RwLock, Weak};
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
@@ -20,14 +20,16 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use wasmcp_dispatcher::{
     AGENT_CARD_PATH, AgentCapabilities, AgentCard, AgentSkill, DispatchRequest, Dispatcher,
+    TERMINAL_TASK_STATES,
 };
-use wasmcp_policy::SessionStore;
+use wasmcp_policy::{HostLimits, SessionStore, Sweep};
+use wasmcp_telemetry::resource_limit_event;
 
 use crate::admin::extract_and_validate_session;
 use crate::auth::bearer_matches;
 use crate::http::is_origin_allowed;
 use crate::{
-    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE,
+    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE, ERR_RESOURCE_LIMIT,
     MAX_REQUEST_BODY_BYTES, jsonrpc_error, jsonrpc_result, normalize_request_id,
 };
 
@@ -101,6 +103,9 @@ struct A2aTask {
     history: Vec<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     metadata: Option<Value>,
+    /// Last update, for retention (ADR 0011); never serialized.
+    #[serde(skip)]
+    updated_at: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -108,6 +113,77 @@ struct A2aState {
     dispatcher: Arc<Dispatcher>,
     config: A2aGatewayConfig,
     tasks: RwLock<BTreeMap<String, A2aTask>>,
+    max_tasks: usize,
+    terminal_retention: Duration,
+    active_retention: Duration,
+}
+
+impl A2aState {
+    fn purge(&self, tasks: &mut BTreeMap<String, A2aTask>) -> usize {
+        let now = Instant::now();
+        let before = tasks.len();
+        tasks.retain(|_, task| {
+            let retention = if TERMINAL_TASK_STATES.contains(&task.status.state.as_str()) {
+                self.terminal_retention
+            } else {
+                self.active_retention
+            };
+            task.updated_at
+                .is_none_or(|at| now.saturating_duration_since(at) <= retention)
+        });
+        before - tasks.len()
+    }
+
+    /// Checks that a new task can be held, sweeping expired tasks first (ADR 0011).
+    fn has_room_for(&self, task_id: &str) -> bool {
+        let mut tasks = self
+            .tasks
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if tasks.contains_key(task_id) || tasks.len() < self.max_tasks {
+            return true;
+        }
+        self.purge(&mut tasks);
+        tasks.len() < self.max_tasks
+    }
+
+    /// JSON-RPC error answered when the task map is full.
+    fn task_store_full(&self, id: Value) -> Response {
+        let limit = self.max_tasks;
+        self.dispatcher.telemetry().emit(&resource_limit_event(
+            "a2a_gateway_tasks",
+            limit,
+            "A2A gateway task map full; refused a new task",
+        ));
+        let mut body = jsonrpc_error(
+            id,
+            ERR_RESOURCE_LIMIT,
+            &format!(
+                "ResourceLimitError: host store `a2a_gateway_tasks` is full (limit {limit}); retry later"
+            ),
+        );
+        body["error"]["data"] = json!({
+            "error_category": "ResourceLimitError",
+            "store": "a2a_gateway_tasks",
+            "limit": limit,
+            "retryable": true,
+        });
+        (StatusCode::OK, Json(body)).into_response()
+    }
+}
+
+impl Sweep for A2aState {
+    fn store_name(&self) -> &'static str {
+        "a2a_gateway_tasks"
+    }
+
+    fn sweep(&self) -> usize {
+        let mut tasks = self
+            .tasks
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.purge(&mut tasks)
+    }
 }
 
 /// Native Agent-to-Agent (A2A) protocol gateway backed by `Dispatcher`.
@@ -126,13 +202,34 @@ impl A2aGateway {
     /// Creates a new A2A gateway with explicit `A2aGatewayConfig`.
     #[must_use]
     pub fn with_config(dispatcher: Arc<Dispatcher>, config: A2aGatewayConfig) -> Self {
+        Self::with_config_and_limits(dispatcher, config, &HostLimits::default())
+    }
+
+    /// Creates a gateway whose task map is bounded by `max_a2a_tasks` and the A2A retention
+    /// times (ADR 0011).
+    #[must_use]
+    pub fn with_config_and_limits(
+        dispatcher: Arc<Dispatcher>,
+        config: A2aGatewayConfig,
+        limits: &HostLimits,
+    ) -> Self {
         Self {
             state: Arc::new(A2aState {
                 dispatcher,
                 config,
                 tasks: RwLock::new(BTreeMap::new()),
+                max_tasks: limits.max_a2a_tasks.max(1),
+                terminal_retention: Duration::from_secs(limits.a2a_terminal_task_retention_secs),
+                active_retention: Duration::from_secs(limits.a2a_active_task_retention_secs),
             }),
         }
+    }
+
+    /// Weak handle for the periodic sweeper (ADR 0011 decision 3).
+    #[must_use]
+    pub fn sweep_handle(&self) -> Weak<dyn Sweep> {
+        let state: Arc<dyn Sweep> = self.state.clone();
+        Arc::downgrade(&state)
     }
 
     /// Builds an `axum::Router` serving `GET /.well-known/agent-card.json` and `POST /`.
@@ -461,9 +558,14 @@ fn parse_message_params(state: &A2aState, params: &Value) -> Result<ParsedMessag
     })
 }
 
-fn upsert_task(state: &A2aState, task: A2aTask) {
+fn upsert_task(state: &A2aState, mut task: A2aTask) {
+    task.updated_at = Some(Instant::now());
     if let Ok(mut guard) = state.tasks.write() {
-        guard.insert(task.id.clone(), task);
+        // A new task over the limit (a race after `has_room_for`) is not tracked; existing
+        // tasks are never evicted (ADR 0011).
+        if guard.contains_key(&task.id) || guard.len() < state.max_tasks {
+            guard.insert(task.id.clone(), task);
+        }
     }
 }
 
@@ -504,6 +606,7 @@ async fn execute_task(
         artifacts: Vec::new(),
         history: vec![parsed.user_message.clone()],
         metadata: Some(json!({ "skill": parsed.skill })),
+        updated_at: None,
     };
     upsert_task(&state, task.clone());
 
@@ -600,6 +703,9 @@ async fn handle_message_send(
     if let Some(sid) = scoped_session_id {
         parsed.context_id = sid;
     }
+    if !state.has_room_for(&parsed.task_id) {
+        return state.task_store_full(id);
+    }
 
     let (task, _) = execute_task(state, parsed).await;
     (
@@ -630,6 +736,9 @@ async fn handle_message_stream(
     };
     if let Some(sid) = scoped_session_id {
         parsed.context_id = sid;
+    }
+    if !state.has_room_for(&parsed.task_id) {
+        return state.task_store_full(id);
     }
 
     let (tx, rx) = mpsc::channel::<Value>(16);

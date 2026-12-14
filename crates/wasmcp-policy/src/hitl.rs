@@ -5,9 +5,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use wasmcp_runtime::compute_sha256_hex;
-use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink};
+use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink, resource_limit_event};
 
 use crate::error::PolicyError;
+use crate::limits::Sweep;
 
 /// Default TTL for Human-in-the-Loop cryptographic approval challenges (5 minutes).
 pub const DEFAULT_APPROVAL_TTL: Duration = Duration::from_secs(300);
@@ -107,6 +108,7 @@ pub struct ApprovalStore {
     entries: Mutex<HashMap<String, PendingApproval>>,
     telemetry: Option<Arc<dyn TelemetrySink>>,
     nonce_source: NonceSource,
+    max_entries: usize,
 }
 
 impl std::fmt::Debug for ApprovalStore {
@@ -124,6 +126,7 @@ impl Default for ApprovalStore {
             entries: Mutex::new(HashMap::new()),
             telemetry: None,
             nonce_source: getrandom::fill,
+            max_entries: crate::limits::HostLimits::default().max_pending_approvals,
         }
     }
 }
@@ -143,6 +146,13 @@ impl ApprovalStore {
             telemetry: Some(sink),
             ..Self::default()
         }
+    }
+
+    /// Sets the maximum number of live approvals held at once (ADR 0011, at least 1).
+    #[must_use]
+    pub fn with_limits(mut self, max_entries: usize) -> Self {
+        self.max_entries = max_entries.max(1);
+        self
     }
 
     /// Replaces the nonce source (tests only: simulates a failing CSPRNG).
@@ -252,15 +262,67 @@ impl ApprovalStore {
             reason: reason.into(),
         };
 
-        self.lock()?.insert(
-            approval_id,
-            PendingApproval {
-                challenge: challenge.clone(),
-                state: ApprovalState::Pending,
-                expires_at,
-            },
-        );
+        let (inserted, expired) = {
+            let mut guard = self.lock()?;
+            // Full: drop expired entries first; never evict a live one (ADR 0011 decision 1).
+            let expired = if guard.len() >= self.max_entries {
+                Self::drain_expired(&mut guard)
+            } else {
+                Vec::new()
+            };
+            let inserted = guard.len() < self.max_entries;
+            if inserted {
+                guard.insert(
+                    approval_id,
+                    PendingApproval {
+                        challenge: challenge.clone(),
+                        state: ApprovalState::Pending,
+                        expires_at,
+                    },
+                );
+            }
+            (inserted, expired)
+        };
+        self.report_expired(&expired);
+        if !inserted {
+            if let Some(sink) = &self.telemetry {
+                sink.emit(&resource_limit_event(
+                    "approvals",
+                    self.max_entries,
+                    format!("approval store full; refused a challenge for tool `{tool}`"),
+                ));
+            }
+            return Err(PolicyError::ResourceLimit {
+                store: "approvals",
+                limit: self.max_entries,
+            });
+        }
         Ok(challenge)
+    }
+
+    /// Removes every entry past its deadline and returns the removed challenges.
+    fn drain_expired(guard: &mut HashMap<String, PendingApproval>) -> Vec<ApprovalChallenge> {
+        let now = Instant::now();
+        let ids: Vec<String> = guard
+            .iter()
+            .filter(|(_, entry)| now > entry.expires_at)
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.iter()
+            .filter_map(|id| guard.remove(id).map(|entry| entry.challenge))
+            .collect()
+    }
+
+    /// Emits `approval.expired` for each challenge (call only after the lock is released).
+    fn report_expired(&self, expired: &[ApprovalChallenge]) {
+        for challenge in expired {
+            self.emit(
+                EventType::ApprovalExpired,
+                LogLevel::Info,
+                "approval_expired",
+                challenge,
+            );
+        }
     }
 
     /// Removes and returns the challenge for `approval_id` if its TTL has passed.
@@ -518,6 +580,22 @@ impl ApprovalStore {
         event.agent_profile = challenge.agent_profile.clone();
         event.message = Some(format!("approval_id={id}"));
         sink.emit(&event);
+    }
+}
+
+impl Sweep for ApprovalStore {
+    fn store_name(&self) -> &'static str {
+        "approvals"
+    }
+
+    /// Removes every expired approval, in any state, and emits `approval.expired` for each.
+    fn sweep(&self) -> usize {
+        let expired = match self.lock() {
+            Ok(mut guard) => Self::drain_expired(&mut guard),
+            Err(_) => return 0,
+        };
+        self.report_expired(&expired);
+        expired.len()
     }
 }
 

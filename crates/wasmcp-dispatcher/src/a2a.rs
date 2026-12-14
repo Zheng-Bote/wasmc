@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use wasmcp_policy::PolicyError;
+use wasmcp_policy::{HostLimits, PolicyError, Sweep};
+
+use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, ToolMetadata};
 use wasmcp_telemetry::Redactor;
 
@@ -170,11 +172,23 @@ pub struct A2aCallResult {
     pub duration_ms: u64,
 }
 
-/// Error returned by `A2aClient` operations (converted into `DispatcherError::A2a`).
+/// What an [`A2aClientError`] is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum A2aErrorKind {
+    /// The peer or the transport failed.
+    Peer,
+    /// A response body exceeded `max_frame_bytes` (ADR 0011 decision 4).
+    FrameTooLarge,
+    /// The host task tracker is full (ADR 0011 decision 1).
+    TrackerFull { limit: usize },
+}
+
+/// Error returned by `A2aClient` operations (converted into a `DispatcherError`).
 #[derive(Debug, Clone)]
 pub struct A2aClientError {
     pub message: String,
     pub retryable: bool,
+    pub kind: A2aErrorKind,
 }
 
 impl A2aClientError {
@@ -182,6 +196,7 @@ impl A2aClientError {
         Self {
             message: message.into(),
             retryable: false,
+            kind: A2aErrorKind::Peer,
         }
     }
 
@@ -189,9 +204,50 @@ impl A2aClientError {
         Self {
             message: message.into(),
             retryable: true,
+            kind: A2aErrorKind::Peer,
+        }
+    }
+
+    fn frame_too_large(server: &str, max: usize) -> Self {
+        Self {
+            message: format!(
+                "A2A server `{server}` sent a response larger than max_frame_bytes ({max}); the response was dropped"
+            ),
+            retryable: false,
+            kind: A2aErrorKind::FrameTooLarge,
+        }
+    }
+
+    /// Converts into the dispatcher error: frame errors become a non-retryable
+    /// `FRAME_TOO_LARGE` invocation error, a full tracker a `ResourceLimitError`.
+    #[must_use]
+    pub fn into_dispatcher_error(self) -> crate::DispatcherError {
+        match self.kind {
+            A2aErrorKind::Peer => crate::DispatcherError::A2a {
+                message: self.message,
+                retryable: self.retryable,
+            },
+            A2aErrorKind::FrameTooLarge => {
+                crate::DispatcherError::Runtime(wasmcp_runtime::RuntimeError::Invocation {
+                    code: FRAME_TOO_LARGE.to_owned(),
+                    message: self.message,
+                    retryable: false,
+                })
+            }
+            A2aErrorKind::TrackerFull { limit } => {
+                crate::DispatcherError::Policy(PolicyError::ResourceLimit {
+                    store: TRACKER_STORE,
+                    limit,
+                })
+            }
         }
     }
 }
+
+const TRACKER_STORE: &str = "a2a_client_tasks";
+
+/// A2A task states after which a task no longer changes.
+pub const TERMINAL_TASK_STATES: [&str; 4] = ["completed", "failed", "canceled", "rejected"];
 
 /// Summary of a remote A2A task tracked in host memory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,9 +260,27 @@ pub struct A2aTaskRecord {
 }
 
 /// Thread-safe host registry tracking remote A2A tasks across tool invocations.
-#[derive(Debug, Default)]
+///
+/// Bounded (ADR 0011): at most `max_entries` tasks; terminal tasks are swept after
+/// `terminal_retention`, other tasks after `active_retention`, both from their last update.
+#[derive(Debug)]
 pub struct A2aTaskTracker {
-    tasks: Mutex<BTreeMap<(String, String), A2aTaskRecord>>,
+    tasks: Mutex<BTreeMap<(String, String), TrackedTask>>,
+    max_entries: usize,
+    terminal_retention: Duration,
+    active_retention: Duration,
+}
+
+#[derive(Debug)]
+struct TrackedTask {
+    record: A2aTaskRecord,
+    updated_at: Instant,
+}
+
+impl Default for A2aTaskTracker {
+    fn default() -> Self {
+        Self::with_limits(&HostLimits::default())
+    }
 }
 
 impl A2aTaskTracker {
@@ -215,23 +289,140 @@ impl A2aTaskTracker {
         Self::default()
     }
 
-    pub fn upsert(&self, record: A2aTaskRecord) {
-        if let Ok(mut guard) = self.tasks.lock() {
-            guard.insert((record.server.clone(), record.task_id.clone()), record);
+    /// Creates a tracker bounded by `max_a2a_tasks` and the two A2A retention times.
+    #[must_use]
+    pub fn with_limits(limits: &HostLimits) -> Self {
+        Self {
+            tasks: Mutex::new(BTreeMap::new()),
+            max_entries: limits.max_a2a_tasks.max(1),
+            terminal_retention: Duration::from_secs(limits.a2a_terminal_task_retention_secs),
+            active_retention: Duration::from_secs(limits.a2a_active_task_retention_secs),
         }
+    }
+
+    /// Maximum number of tracked tasks.
+    #[must_use]
+    pub fn capacity_limit(&self) -> usize {
+        self.max_entries
+    }
+
+    fn guard(&self) -> std::sync::MutexGuard<'_, BTreeMap<(String, String), TrackedTask>> {
+        self.tasks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn purge(&self, tasks: &mut BTreeMap<(String, String), TrackedTask>) -> usize {
+        let now = Instant::now();
+        let before = tasks.len();
+        tasks.retain(|_, t| {
+            let retention = if TERMINAL_TASK_STATES.contains(&t.record.state.as_str()) {
+                self.terminal_retention
+            } else {
+                self.active_retention
+            };
+            now.duration_since(t.updated_at) <= retention
+        });
+        before - tasks.len()
+    }
+
+    /// Checks that a task for `server` (an existing `task_id`, or a new one) can be tracked,
+    /// sweeping expired tasks first. Runs before any request to the peer.
+    ///
+    /// # Errors
+    /// A retryable `TrackerFull` error if the tracker is still full after the sweep.
+    pub fn ensure_capacity(
+        &self,
+        server: &str,
+        task_id: Option<&str>,
+    ) -> Result<(), A2aClientError> {
+        let mut tasks = self.guard();
+        if let Some(tid) = task_id
+            && tasks.contains_key(&(server.to_owned(), tid.to_owned()))
+        {
+            return Ok(());
+        }
+        if tasks.len() >= self.max_entries {
+            self.purge(&mut tasks);
+        }
+        if tasks.len() >= self.max_entries {
+            return Err(A2aClientError {
+                message: format!(
+                    "host store `{TRACKER_STORE}` is full (limit {}); retry later",
+                    self.max_entries
+                ),
+                retryable: true,
+                kind: A2aErrorKind::TrackerFull {
+                    limit: self.max_entries,
+                },
+            });
+        }
+        Ok(())
+    }
+
+    /// Inserts or updates a task record. Returns `false` if a new task could not be tracked
+    /// because the tracker is full (existing records are never evicted).
+    pub fn upsert(&self, record: A2aTaskRecord) -> bool {
+        let key = (record.server.clone(), record.task_id.clone());
+        let mut tasks = self.guard();
+        if !tasks.contains_key(&key) && tasks.len() >= self.max_entries {
+            self.purge(&mut tasks);
+            if tasks.len() >= self.max_entries {
+                return false;
+            }
+        }
+        tasks.insert(
+            key,
+            TrackedTask {
+                record,
+                updated_at: Instant::now(),
+            },
+        );
+        true
     }
 
     #[must_use]
     pub fn list(&self, server: Option<&str>, state: Option<&str>) -> Vec<A2aTaskRecord> {
-        let Ok(guard) = self.tasks.lock() else {
-            return Vec::new();
-        };
-        guard
+        self.guard()
             .values()
+            .map(|t| &t.record)
             .filter(|r| server.is_none_or(|s| r.server == s))
             .filter(|r| state.is_none_or(|st| r.state == st))
             .cloned()
             .collect()
+    }
+
+    /// Number of tracked tasks.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.guard().len()
+    }
+
+    /// Returns `true` if no task is tracked.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Test hook: ages every record by `by` so retention can be exercised without sleeping.
+    #[doc(hidden)]
+    pub fn age_all(&self, by: Duration) {
+        for t in self.guard().values_mut() {
+            if let Some(earlier) = t.updated_at.checked_sub(by) {
+                t.updated_at = earlier;
+            }
+        }
+    }
+}
+
+impl Sweep for A2aTaskTracker {
+    fn store_name(&self) -> &'static str {
+        TRACKER_STORE
+    }
+
+    fn sweep(&self) -> usize {
+        let mut tasks = self.guard();
+        self.purge(&mut tasks)
     }
 }
 
@@ -240,6 +431,7 @@ pub struct A2aClient {
     name: String,
     config: RemoteA2aServerConfig,
     http: reqwest::Client,
+    max_frame_bytes: usize,
 }
 
 impl fmt::Debug for A2aClient {
@@ -269,7 +461,33 @@ impl A2aClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| PolicyError::Manifest(format!("failed to build A2A HTTP client: {e}")))?;
-        Ok(Self { name, config, http })
+        Ok(Self {
+            name,
+            config,
+            http,
+            max_frame_bytes: HostLimits::default().max_frame_bytes,
+        })
+    }
+
+    /// Sets the largest response body read from this peer (ADR 0011 decision 4).
+    #[must_use]
+    pub fn with_max_frame_bytes(mut self, max: usize) -> Self {
+        self.max_frame_bytes = max;
+        self
+    }
+
+    /// Reads a response body within `max_frame_bytes`.
+    async fn read_body(&self, resp: reqwest::Response) -> Result<String, A2aClientError> {
+        match read_bounded_body(resp, self.max_frame_bytes).await {
+            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+            Err(BodyError::TooLarge { max }) => {
+                Err(A2aClientError::frame_too_large(&self.name, max))
+            }
+            Err(BodyError::Read(e)) => Err(A2aClientError::retryable(
+                self.redactor()
+                    .redact_str(&format!("A2A body read error: {e}")),
+            )),
+        }
     }
 
     #[must_use]
@@ -330,21 +548,25 @@ impl A2aClient {
             .map_err(|e| redactor.redact_str(&e))?;
         let timeout = Duration::from_millis(self.config.discovery_timeout_ms);
 
-        let resp = tokio::time::timeout(timeout, self.http.get(&url).headers(headers).send())
-            .await
-            .map_err(|_| {
-                format!(
-                    "A2A discovery timed out after {}ms for `{}`",
-                    self.config.discovery_timeout_ms, self.name
-                )
-            })?
-            .map_err(|e| redactor.redact_str(&format!("A2A discovery HTTP error: {e}")))?;
-
-        let status = resp.status();
-        let body = resp
-            .text()
-            .await
-            .map_err(|e| redactor.redact_str(&format!("A2A discovery body read error: {e}")))?;
+        // The timeout covers the body too: a peer that stalls mid-body cannot hang startup.
+        let fetch = async {
+            let resp = self
+                .http
+                .get(&url)
+                .headers(headers)
+                .send()
+                .await
+                .map_err(|e| redactor.redact_str(&format!("A2A discovery HTTP error: {e}")))?;
+            let status = resp.status();
+            let body = self.read_body(resp).await.map_err(|e| e.message)?;
+            Ok::<_, String>((status, body))
+        };
+        let (status, body) = tokio::time::timeout(timeout, fetch).await.map_err(|_| {
+            format!(
+                "A2A discovery timed out after {}ms for `{}`",
+                self.config.discovery_timeout_ms, self.name
+            )
+        })??;
 
         if !status.is_success() {
             return Err(redactor.redact_str(&format!(
@@ -444,9 +666,7 @@ impl A2aClient {
                 })?;
 
             let status = resp.status();
-            let text = resp.text().await.map_err(|e| {
-                A2aClientError::retryable(redactor.redact_str(&format!("A2A body read error: {e}")))
-            })?;
+            let text = self.read_body(resp).await?;
 
             if status.as_u16() == 429 || status.is_server_error() {
                 return Err(A2aClientError::retryable(redactor.redact_str(&format!(
@@ -522,6 +742,9 @@ impl A2aClient {
         cancel: &CancellationHandle,
         tracker: &A2aTaskTracker,
     ) -> Result<A2aCallResult, A2aClientError> {
+        // Refuse before contacting the peer when the host tracker is full (ADR 0011).
+        tracker.ensure_capacity(&self.name, req.task_id.filter(|t| !t.trim().is_empty()))?;
+
         let mut parts = vec![json!({ "kind": "text", "text": req.message })];
         if let Some(args) = req.arguments
             && args.is_object()
@@ -558,7 +781,7 @@ impl A2aClient {
 
         let record = extract_task_record(&self.name, req.skill_id, &task);
         if let Some(rec) = record {
-            tracker.upsert(rec);
+            let _ = tracker.upsert(rec);
         }
 
         let output = json!({
@@ -583,12 +806,13 @@ impl A2aClient {
         cancel: &CancellationHandle,
         tracker: &A2aTaskTracker,
     ) -> Result<A2aCallResult, A2aClientError> {
+        tracker.ensure_capacity(&self.name, Some(task_id))?;
         let (task, duration_ms) = self
             .rpc_call("tasks/get", json!({ "id": task_id }), request_id, cancel)
             .await?;
 
         if let Some(rec) = extract_task_record(&self.name, None, &task) {
-            tracker.upsert(rec);
+            let _ = tracker.upsert(rec);
         }
 
         let output = json!({
@@ -612,12 +836,13 @@ impl A2aClient {
         cancel: &CancellationHandle,
         tracker: &A2aTaskTracker,
     ) -> Result<A2aCallResult, A2aClientError> {
+        tracker.ensure_capacity(&self.name, Some(task_id))?;
         let (task, duration_ms) = self
             .rpc_call("tasks/cancel", json!({ "id": task_id }), request_id, cancel)
             .await?;
 
         if let Some(rec) = extract_task_record(&self.name, None, &task) {
-            tracker.upsert(rec);
+            let _ = tracker.upsert(rec);
         }
 
         let output = json!({
@@ -644,9 +869,15 @@ pub struct A2aBridge {
 impl A2aBridge {
     #[must_use]
     pub fn new(clients: BTreeMap<String, Arc<A2aClient>>) -> Self {
+        Self::with_limits(clients, &HostLimits::default())
+    }
+
+    /// Creates a bridge whose task tracker is bounded by `limits` (ADR 0011).
+    #[must_use]
+    pub fn with_limits(clients: BTreeMap<String, Arc<A2aClient>>, limits: &HostLimits) -> Self {
         Self {
             clients,
-            tracker: Arc::new(A2aTaskTracker::new()),
+            tracker: Arc::new(A2aTaskTracker::with_limits(limits)),
         }
     }
 

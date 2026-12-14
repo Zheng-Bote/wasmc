@@ -80,6 +80,8 @@ flowchart TD
 | **5. Tamper-Resistant HITL** | `destructive` / `requires_approval` tools return `ApprovalRequiredError` with short-lived single-use SHA-256 `approval_id` (256-bit CSPRNG nonce, fail-closed) that an operator confirms or rejects out-of-band (Admin API `GET /approvals`, `POST /approvals/{id}/confirm`, `POST /approvals/{id}/reject`, or `wasmcp approvals list \| confirm \| reject` over the per-process Unix socket `<registry>/run/approvals-<pid>.sock`); a rejection is final for that call, and the agent's own MCP channel can never decide. Approvals are bound to the execution mode (dry run vs. real; ADR 0010) | `wasmcp-policy` & `wasmcp-dispatcher` |
 | **6. Non-Fatal Containment** | Guest traps, panics, OOMs, timeouts, legacy subprocess crashes, and policy denials return MCP `isError: true` with `retryable` metadata—never crashing the host runtime | `wasmcp-runtime`, `wasmcp-dispatcher` & `wasmcp-mcp` |
 
+- **Host resource bounds (ADR 0011):** Host-side in-memory stores (approvals, scoped sessions, MCP HTTP sessions, A2A tasks) and the shadow recorder are bounded by host-only `[limits]` in `~/.wasmcp/config.toml`; a full store refuses with a retryable `ResourceLimitError` without evicting existing entries, one periodic sweeper removes expired entries, and bridged peer frames and STDIO lines are capped at `max_frame_bytes` (default `4 MiB`) so an oversized frame emits `resource.limit_reached` and cannot exhaust host memory.
+
 ---
 
 ## Component Model & Single Source of Truth
@@ -114,6 +116,20 @@ databases = [
   { alias = "main", path = "$WORKSPACE/dev.db", mode = "read_only" }
 ]
 ```
+
+### Host Resource Limits (`~/.wasmcp/config.toml`)
+
+Host resource bounds (ADR 0011) are configured in the `[limits]` table of `~/.wasmcp/config.toml`. Every key has a default; unknown keys, zero values, and out-of-range values are rejected at startup. A workspace `.wasmcp.toml` cannot override these limits:
+
+```toml
+[limits]
+# Maximum frame size for legacy STDIO, remote MCP/A2A responses and STDIO input (default 4 MiB)
+max_frame_bytes = 4194304
+# Maximum live pending HITL approvals (default 1024)
+max_pending_approvals = 1024
+```
+
+The other keys (`max_scoped_sessions`, `max_mcp_http_sessions`, `mcp_http_session_idle_secs`, `max_a2a_tasks`, `a2a_terminal_task_retention_secs`, `a2a_active_task_retention_secs`, `max_shadow_records`, `sweep_interval_secs`) control the corresponding stores, retention, shadow ring buffer, and sweep interval; see `docs/adr/0011-host-resource-bounds.md` for defaults and bounds.
 
 Built-in component `workspace_overridable_keys`:
 

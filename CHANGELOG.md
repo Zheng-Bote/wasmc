@@ -23,6 +23,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Host Resource Bounds (`crates/wasmcp-policy`, `crates/wasmcp-telemetry`, `crates/wasmcp-dispatcher`, `crates/wasmcp-mcp`, `crates/wasmcp-cli`, ADR 0011):**
+  - Added a host-only `[limits]` table in `~/.wasmcp/config.toml` (a workspace `.wasmcp.toml` cannot override it) with validated defaults: `max_pending_approvals`, `max_scoped_sessions`, `max_mcp_http_sessions`, `mcp_http_session_idle_secs`, `max_a2a_tasks`, `a2a_terminal_task_retention_secs`, `a2a_active_task_retention_secs`, `max_shadow_records`, `max_frame_bytes` (4 MiB), and `sweep_interval_secs`.
+  - Host-side stores (pending approvals, scoped sessions, MCP HTTP sessions, A2A gateway tasks and client-tracked tasks) now have maximum entry counts; a full store first removes expired entries and then refuses with a retryable `ResourceLimitError` without evicting existing entries, emitting `resource.limit_reached`. Updating an existing entry always succeeds.
+  - The shadow-mode recorder is a ring buffer of `max_shadow_records` newest records that counts dropped records and emits `resource.limit_reached` on the first drop.
+  - `wasmcp serve` runs one periodic sweeper (`sweep_interval_secs`, default 60) to remove expired entries, including emitting `approval.expired` for timed-out approvals.
+  - **Behavior change:** MCP HTTP sessions now expire after 1 h idle (`mcp_http_session_idle_secs`, default 3600) unless an SSE stream is open; a removed session answers `404` `SessionError` and the client re-initializes.
+  - **Behavior change:** A2A gateway tasks and client-tracked tasks are dropped after their terminal (`3600` s) or active (`86400` s) retention time since their last update.
+  - **Behavior change:** Peer frames are capped at `max_frame_bytes` (default 4 MiB); legacy STDIO stdout overflow terminates the bridge and fails pending/later calls with non-retryable `FRAME_TOO_LARGE`, stderr lines are truncated in the log, oversized remote MCP and A2A HTTP responses fail that call with `FRAME_TOO_LARGE`, and the host STDIO transport answers JSON-RPC `-32700` and continues. Peers sending frames over 4 MiB need a larger `max_frame_bytes`. Each overflow emits `resource.limit_reached`.
+  - Library API: new `PolicyError::ResourceLimit`; `ShadowRecorder::record` returns `RecordOutcome`; `A2aClientError` gains `kind`; new `with_config_and_limits` constructors (`StreamableHttpServer`, `A2aGateway`); `HostConfigFile.limits`.
+
 - **`ed25519-dalek` 3.0 (`crates/wasmcp-runtime`):** Upgraded from 2.2 to clear RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3 → 5.1.0) and removed its `deny.toml` ignore entry. Signatures are byte-identical: a known-answer test pins RFC 8032 TEST 1 and v1/v2 component signatures produced with 2.2, so existing signed components and `trusted_keys.toml` keep working.
 - **Host-Enforced Dry Runs & Mode-Bound Approvals (`crates/wasmcp-runtime`, `crates/wasmcp-dispatcher`, `crates/wasmcp-policy`, `crates/wasmcp-mcp`, `crates/wasmcp-cli`, ADR 0010):**
   - Dry runs no longer waive HITL approval on a tool's self-declared `supports_dry_run` claim (issue #69); the claim remains a metadata hint for agents. The waiver now applies only where the host enforces the dry run.
