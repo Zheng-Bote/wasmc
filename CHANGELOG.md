@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **`ed25519-dalek` 3.0 (`crates/wasmcp-runtime`):** Upgraded from 2.2 to clear RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3 → 5.1.0) and removed its `deny.toml` ignore entry. Signatures are byte-identical: a known-answer test pins RFC 8032 TEST 1 and v1/v2 component signatures produced with 2.2, so existing signed components and `trusted_keys.toml` keep working.
 - **Host-Enforced Dry Runs & Mode-Bound Approvals (`crates/wasmcp-runtime`, `crates/wasmcp-dispatcher`, `crates/wasmcp-policy`, `crates/wasmcp-mcp`, `crates/wasmcp-cli`, ADR 0010):**
   - Dry runs no longer waive HITL approval on a tool's self-declared `supports_dry_run` claim (issue #69); the claim remains a metadata hint for agents. The waiver now applies only where the host enforces the dry run.
   - Local Wasm tool and agent components run every dry run in a fresh store with read-only filesystem preopens (an existing `/state` read-only, none created), no outbound network (`wasmcp:http` denied and WASI sockets denied), and read-only SQLite/PostgreSQL aliases; `wasmcp:http/send`, `sqlite/execute`, and `postgres/execute` return explicit dry-run denial errors.
