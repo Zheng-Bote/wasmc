@@ -1,5 +1,7 @@
 pub mod a2a;
 pub mod admin;
+#[cfg(unix)]
+pub mod approval_ipc;
 mod auth;
 pub mod exposure;
 pub mod http;
@@ -17,6 +19,8 @@ use wasmcp_runtime::AccessLevel;
 
 pub use a2a::{A2aGateway, A2aGatewayConfig, ERR_A2A_TASK_NOT_FOUND};
 pub use admin::{AdminConfig, AdminServer, SESSION_TOKEN_HEADER};
+#[cfg(unix)]
+pub use approval_ipc::ApprovalIpcServer;
 pub use exposure::{Exposure, ListenerKind, check_exposure, is_loopback};
 pub use http::{StreamableHttpConfig, StreamableHttpServer};
 

@@ -18,12 +18,12 @@ tokio.workspace = true
 wasmcp-dispatcher.workspace = true
 wasmcp-policy.workspace = true
 wasmcp-runtime.workspace = true
+wasmcp-telemetry.workspace = true
 
 [dev-dependencies]
 jsonschema.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true
-wasmcp-telemetry.workspace = true
 
 [lints]
 workspace = true

@@ -64,6 +64,10 @@ pub enum EventType {
     /// (ADR 0005 decision 4).
     #[serde(rename = "security.signature_deprecated")]
     SecuritySignatureDeprecated,
+    /// The local approval channel was not created (unsafe `run/` directory, bind failure) or
+    /// refused a peer whose UID differs from the registry owner (ADR 0008, ADR 0009).
+    #[serde(rename = "security.approval_channel")]
+    SecurityApprovalChannel,
 }
 
 /// Structured, correlation-ID-linked telemetry event emitted as compact JSON to `stderr`.
