@@ -235,11 +235,12 @@ pub fn registry_owner_uid(registry_root: &Path) -> Result<u32, String> {
 
 /// Creates or verifies `<registry>/run/` (ADR 0009): a real directory, not a symlink, owned by
 /// the registry owner, mode `0700`. An owned but looser directory is tightened; anything else
-/// is refused.
+/// is refused. The registry root itself must not be writable by group or others, otherwise
+/// another user could swap `run/` between this check and `bind`.
 ///
 /// # Errors
-/// `run/` is a symlink, not a directory, owned by another UID, or cannot be created or
-/// tightened.
+/// The registry root is writable by group or others or owned by another UID, or `run/` is a
+/// symlink, not a directory, owned by another UID, or cannot be created or tightened.
 pub fn prepare_run_dir(registry_root: &Path) -> Result<RunDir, String> {
     let owner_uid = registry_owner_uid(registry_root)?;
     prepare_run_dir_for(registry_root, owner_uid)
@@ -248,15 +249,31 @@ pub fn prepare_run_dir(registry_root: &Path) -> Result<RunDir, String> {
 /// [`prepare_run_dir`] with an explicit owner UID (tests simulate a foreign owner).
 #[doc(hidden)]
 pub fn prepare_run_dir_for(registry_root: &Path, owner_uid: u32) -> Result<RunDir, String> {
+    let root_meta = fs::metadata(registry_root).map_err(|e| {
+        format!(
+            "cannot read registry root `{}`: {e}",
+            registry_root.display()
+        )
+    })?;
+    if root_meta.uid() != owner_uid || root_meta.mode() & 0o022 != 0 {
+        return Err(format!(
+            "registry root `{}` (uid {}, mode {:o}) must be owned by uid {owner_uid} and not writable by group or others",
+            registry_root.display(),
+            root_meta.uid(),
+            root_meta.mode() & 0o777
+        ));
+    }
     let path = registry_root.join(RUN_DIR);
     let shown = path.display();
     match fs::symlink_metadata(&path) {
         Ok(_) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            fs::DirBuilder::new()
-                .mode(0o700)
-                .create(&path)
-                .map_err(|e| format!("cannot create `{shown}`: {e}"))?;
+            match fs::DirBuilder::new().mode(0o700).create(&path) {
+                // Another server created it concurrently: verify it like any existing entry.
+                Ok(()) => {}
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("cannot create `{shown}`: {e}")),
+            }
         }
         Err(e) => return Err(format!("cannot inspect `{shown}`: {e}")),
     }
@@ -298,19 +315,20 @@ pub fn socket_path(run: &RunDir, pid: u32) -> PathBuf {
         .join(format!("{SOCKET_PREFIX}{pid}{SOCKET_SUFFIX}"))
 }
 
-/// Removes sockets of servers that are gone (the connection is refused) and the entry for
-/// `own_pid` (a pid is unique among live processes). Live sockets and files that are not
-/// sockets are kept. Returns the removed paths.
-pub fn cleanup_stale(run: &RunDir, own_pid: u32) -> Vec<PathBuf> {
+/// Removes sockets of servers that are gone (the connection is refused). Live sockets and files
+/// that are not sockets are kept. Returns the removed paths. Call it while holding the startup
+/// lock ([`ApprovalIpcServer::bind_in`] does), so a server between `bind` and `listen` is never
+/// mistaken for a stale one.
+pub fn cleanup_stale(run: &RunDir) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(&run.path) else {
         return Vec::new();
     };
     let mut removed = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name.to_str().and_then(socket_pid) else {
+        if name.to_str().and_then(socket_pid).is_none() {
             continue;
-        };
+        }
         let path = entry.path();
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
@@ -318,16 +336,37 @@ pub fn cleanup_stale(run: &RunDir, own_pid: u32) -> Vec<PathBuf> {
         if !meta.file_type().is_socket() {
             continue;
         }
-        let stale = pid == own_pid
-            || matches!(
-                std::os::unix::net::UnixStream::connect(&path),
-                Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound)
-            );
-        if stale && fs::remove_file(&path).is_ok() {
+        if is_stale(&path) && fs::remove_file(&path).is_ok() {
             removed.push(path);
         }
     }
     removed
+}
+
+/// A socket whose server is gone refuses connections.
+fn is_stale(path: &Path) -> bool {
+    matches!(
+        std::os::unix::net::UnixStream::connect(path),
+        Err(e) if matches!(e.kind(), ErrorKind::ConnectionRefused | ErrorKind::NotFound)
+    )
+}
+
+/// Exclusive lock on `run/.lock`, held while a server cleans up and binds, so concurrently
+/// starting servers never see each other half-bound. Released when dropped (and by the kernel
+/// if the process dies).
+fn startup_lock(run: &RunDir) -> Result<fs::File, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = run.path.join(".lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|e| format!("cannot open `{}`: {e}", path.display()))?;
+    file.lock()
+        .map_err(|e| format!("cannot lock `{}`: {e}", path.display()))?;
+    Ok(file)
 }
 
 /// Whether a peer may use the channel (ADR 0008 decision 2).
@@ -420,15 +459,28 @@ impl ApprovalIpcServer {
         store: Arc<ApprovalStore>,
         telemetry: Option<Arc<dyn TelemetrySink>>,
     ) -> Result<Self, String> {
-        cleanup_stale(run, pid);
+        let lock = startup_lock(run)?;
+        cleanup_stale(run);
         let path = socket_path(run, pid);
-        let listener = UnixListener::bind(&path)
-            .map_err(|e| format!("cannot bind `{}`: {e}", path.display()))?;
+        // A live socket under our pid (a server in another PID namespace sharing this
+        // registry) is never removed: we report the channel as unavailable instead.
+        let listener = UnixListener::bind(&path).map_err(|e| {
+            format!(
+                "cannot bind `{}`: {e}{}",
+                path.display(),
+                if e.kind() == ErrorKind::AddrInUse {
+                    " (a live server already uses this path)"
+                } else {
+                    ""
+                }
+            )
+        })?;
         let socket = SocketFile(path);
         // ADR 0009: `run/` is a verified 0700 directory, so nobody else can reach the socket
         // before this chmod.
         fs::set_permissions(&socket.0, fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("cannot restrict `{}` to 0600: {e}", socket.0.display()))?;
+        drop(lock);
         Ok(Self {
             listener,
             socket,
@@ -452,16 +504,19 @@ impl ApprovalIpcServer {
     pub async fn serve(self) -> Result<(), String> {
         let limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
         loop {
+            // Take a slot before accepting: excess clients wait in the kernel backlog, and an
+            // accepted connection's timeout starts immediately.
+            let Ok(permit) = Arc::clone(&limit).acquire_owned().await else {
+                continue;
+            };
             let (stream, _) = match self.listener.accept().await {
                 Ok(conn) => conn,
                 Err(_) => {
                     // Transient (EMFILE, ECONNABORTED): back off instead of spinning.
+                    drop(permit);
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     continue;
                 }
-            };
-            let Ok(permit) = Arc::clone(&limit).acquire_owned().await else {
-                continue;
             };
             let store = Arc::clone(&self.store);
             let telemetry = self.telemetry.clone();
@@ -515,9 +570,20 @@ async fn handle_connection(
         Ok(Err(LineError::Io(_))) => return,
         Ok(Ok(line)) => handle_line(store, &line),
     };
-    let Ok(mut out) = serde_json::to_vec(&response) else {
-        return;
+    let mut out = match serde_json::to_vec(&response) {
+        Ok(out) if out.len() < MAX_RESPONSE_LINE_BYTES => out,
+        Ok(_) => serde_json::to_vec(&IpcResponse::err(
+            IpcErrorCode::TooLarge,
+            format!(
+                "response exceeds {MAX_RESPONSE_LINE_BYTES} bytes; decide by approval_id or use the Admin API"
+            ),
+        ))
+        .unwrap_or_default(),
+        Err(_) => return,
     };
+    if out.is_empty() {
+        return;
+    }
     out.push(b'\n');
     let _ = tokio::time::timeout(IO_TIMEOUT, async {
         write_half.write_all(&out).await?;
@@ -561,13 +627,18 @@ async fn read_line<R: AsyncRead + Unpin>(reader: R, max: usize) -> Result<Vec<u8
 
 /// Client side of the channel, used by `wasmcp approvals`.
 pub mod client {
+    use super::LineError;
     use super::{
         CONNECT_TIMEOUT, ErrorKind, FileTypeExt, IO_TIMEOUT, IpcRequest, IpcResponse,
         MAX_RESPONSE_LINE_BYTES, MetadataExt, Path, PathBuf, RUN_DIR, fs, read_line,
         registry_owner_uid, socket_pid,
     };
+    use futures_util::StreamExt;
     use tokio::io::AsyncWriteExt;
     use tokio::net::UnixStream;
+
+    /// Servers asked at the same time.
+    const MAX_PARALLEL_QUERIES: usize = 16;
 
     /// Why one server gave no usable answer.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -614,8 +685,15 @@ pub mod client {
     /// The registry root cannot be read, or `run/` is a symlink, not a directory, or owned by
     /// another UID.
     pub async fn query_all(registry_root: &Path, request: &IpcRequest) -> Result<Scan, String> {
-        if !registry_root.exists() {
-            return Ok(Scan::default());
+        match fs::symlink_metadata(registry_root) {
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Scan::default()),
+            Err(e) => {
+                return Err(format!(
+                    "cannot read registry root `{}`: {e}",
+                    registry_root.display()
+                ));
+            }
         }
         let owner_uid = registry_owner_uid(registry_root)?;
         let run = registry_root.join(RUN_DIR);
@@ -624,13 +702,18 @@ pub mod client {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Scan::default()),
             Err(e) => return Err(format!("cannot inspect `{}`: {e}", run.display())),
         };
-        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != owner_uid {
+        if meta.file_type().is_symlink()
+            || !meta.is_dir()
+            || meta.uid() != owner_uid
+            || meta.mode() & 0o077 != 0
+        {
             return Err(format!(
-                "`{}` is not a directory owned by the registry owner; refusing to use it",
+                "`{}` is not a 0700 directory owned by the registry owner; refusing to use it",
                 run.display()
             ));
         }
-        let mut line = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+        let mut line = serde_json::to_vec(request)
+            .map_err(|e| format!("cannot serialize approval channel request: {e}"))?;
         line.push(b'\n');
 
         let mut scan = Scan::default();
@@ -661,7 +744,6 @@ pub mod client {
                 targets.push((pid, path));
             }
         }
-        targets.sort();
         let futures = targets.into_iter().map(|(pid, socket)| {
             let line = line.clone();
             async move {
@@ -673,7 +755,12 @@ pub mod client {
                 }
             }
         });
-        scan.replies = futures_util::future::join_all(futures).await;
+        let mut replies: Vec<ServerReply> = futures_util::stream::iter(futures)
+            .buffer_unordered(MAX_PARALLEL_QUERIES)
+            .collect()
+            .await;
+        replies.sort_by_key(|r| r.pid);
+        scan.replies = replies;
         Ok(scan)
     }
 
@@ -702,7 +789,12 @@ pub mod client {
             let (read_half, _) = stream.split();
             read_line(read_half, MAX_RESPONSE_LINE_BYTES)
                 .await
-                .map_err(|e| ReplyError::Io(e.to_string()))
+                .map_err(|e| match e {
+                    LineError::TooLarge => ReplyError::Protocol(format!(
+                        "response exceeds {MAX_RESPONSE_LINE_BYTES} bytes"
+                    )),
+                    LineError::Io(e) => ReplyError::Io(e.to_string()),
+                })
         };
         let raw = tokio::time::timeout(IO_TIMEOUT, exchange)
             .await

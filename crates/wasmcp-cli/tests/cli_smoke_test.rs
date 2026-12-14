@@ -1824,6 +1824,32 @@ fn approvals_cli_against_live_channel() {
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains(&id));
 
+    let confirm_id = store
+        .issue(
+            "drop_table",
+            &serde_json::json!({}),
+            None,
+            std::time::Duration::from_secs(60),
+            "destructive",
+        )
+        .expect("issue")
+        .approval_id;
+    let output = wasmcp_cmd(reg.path())
+        .args(["approvals", "confirm", &confirm_id])
+        .output()
+        .expect("confirm");
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("confirmed"));
+    assert_eq!(
+        store
+            .list()
+            .expect("list")
+            .iter()
+            .find(|e| e.challenge.approval_id == confirm_id)
+            .map(|e| e.state),
+        Some(wasmcp_policy::ApprovalState::Confirmed)
+    );
+
     let output = wasmcp_cmd(reg.path())
         .args(["approvals", "reject", &id])
         .output()
@@ -1844,4 +1870,35 @@ fn approvals_cli_against_live_channel() {
         .expect("confirm unknown");
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("unknown on all 1"));
+}
+
+// local-approval-ipc AC-4: `wasmcp serve` over STDIO creates its 0600 socket and removes it when stdin closes
+#[cfg(unix)]
+#[test]
+fn approvals_socket_lifecycle_of_stdio_serve() {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let reg = private_registry_dir();
+    let mut child = wasmcp_cmd(reg.path())
+        .arg("serve")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn serve");
+    let socket = reg
+        .path()
+        .join("run")
+        .join(format!("approvals-{}.sock", child.id()));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !socket.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let meta = fs::symlink_metadata(&socket).expect("socket created");
+    assert!(meta.file_type().is_socket());
+    assert_eq!(meta.mode() & 0o777, 0o600);
+
+    drop(child.stdin.take());
+    let status = child.wait().expect("serve exits on EOF");
+    assert!(status.success(), "{status:?}");
+    assert!(!socket.exists(), "socket removed on orderly shutdown");
 }

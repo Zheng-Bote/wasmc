@@ -120,7 +120,8 @@ async fn list(registry_root: &Path, json: bool) -> Result<(), String> {
             .collect();
         println!(
             "{}",
-            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())?
+            serde_json::to_string_pretty(&out)
+                .map_err(|e| format!("cannot render approvals as JSON: {e}"))?
         );
     } else if live == 0 {
         println!("no running wasmcp server with an approval channel");

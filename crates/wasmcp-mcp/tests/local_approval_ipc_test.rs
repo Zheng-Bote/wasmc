@@ -317,7 +317,7 @@ async fn test_wire_limits_and_timeout() {
     task.abort();
 }
 
-// local-approval-ipc AC-4: stale sockets are removed at startup, live sockets and other files are kept
+// local-approval-ipc AC-4: stale sockets are removed at startup; live sockets (even under our own pid) and other files are kept
 #[tokio::test]
 async fn test_stale_cleanup() {
     let reg = registry();
@@ -332,12 +332,12 @@ async fn test_stale_cleanup() {
     let not_socket = run.path.join("approvals-900004.sock");
     fs::write(&not_socket, b"x").expect("file");
 
-    let removed = cleanup_stale(&run, 900_002);
+    let removed = cleanup_stale(&run);
     assert!(!stale.exists());
-    assert!(!own.exists(), "own pid entry is always stale");
+    assert!(own.exists(), "a live socket is never removed");
     assert!(live.exists());
     assert!(not_socket.exists());
-    assert_eq!(removed.len(), 2);
+    assert_eq!(removed, vec![stale]);
 }
 
 // local-approval-ipc AC-4: dropping the server (orderly shutdown) removes its socket
@@ -475,4 +475,90 @@ fn test_docs_describe_local_channel() {
     let changelog = read("CHANGELOG.md");
     assert!(changelog.contains("wasmcp approvals list"));
     assert!(changelog.contains("ADR 0009"));
+}
+
+// local-approval-ipc AC-1: a registry root writable by group or others gets no channel (run/ could be swapped before bind)
+#[test]
+fn test_group_writable_registry_root_is_refused() {
+    let reg = registry();
+    fs::set_permissions(reg.path(), fs::Permissions::from_mode(0o770)).expect("chmod");
+    let err = prepare_run_dir(reg.path()).expect_err("refused");
+    assert!(err.contains("not writable by group or others"), "{err}");
+    assert!(!reg.path().join("run").exists());
+    // A read-only-for-others root (0755, typical for old installs) is accepted.
+    fs::set_permissions(reg.path(), fs::Permissions::from_mode(0o755)).expect("chmod");
+    prepare_run_dir(reg.path()).expect("0755 root accepted");
+}
+
+// local-approval-ipc AC-1: servers starting at the same time on a fresh registry all get a valid run/
+#[test]
+fn test_concurrent_run_dir_creation() {
+    let reg = registry();
+    let results: Vec<Result<RunDir, String>> = std::thread::scope(|s| {
+        let handles: Vec<_> = (0..8)
+            .map(|_| s.spawn(|| prepare_run_dir(reg.path())))
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().expect("thread"))
+            .collect()
+    });
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(mode(&reg.path().join("run")), 0o700);
+}
+
+// local-approval-ipc AC-1: bind through an unsafe run/ fails, so serve reports the channel unavailable instead of creating it
+#[tokio::test]
+async fn test_bind_refuses_unsafe_run_dir() {
+    let reg = registry();
+    let target = TempDir::new().expect("target");
+    std::os::unix::fs::symlink(target.path(), reg.path().join("run")).expect("symlink");
+    let err = ApprovalIpcServer::bind(reg.path(), Arc::new(ApprovalStore::new()), None)
+        .expect_err("refused");
+    assert!(err.contains("symlink"), "{err}");
+    assert_eq!(fs::read_dir(target.path()).expect("read").count(), 0);
+}
+
+// local-approval-ipc AC-4: a live socket under our own pid (another PID namespace) is kept and the channel reported unavailable
+#[tokio::test]
+async fn test_live_socket_with_same_pid_is_not_removed() {
+    let reg = registry();
+    let run = prepare_run_dir(reg.path()).expect("prepare");
+    let store = Arc::new(ApprovalStore::new());
+    let first = spawn_server(&run, 7301, &store);
+    let err = ApprovalIpcServer::bind_in(&run, 7301, Arc::clone(&store), None)
+        .expect_err("second bind refused");
+    assert!(err.contains("live server"), "{err}");
+    let scan = client::query_all(reg.path(), &IpcRequest::list())
+        .await
+        .expect("scan");
+    assert_eq!(scan.live().count(), 1, "first server still reachable");
+    first.abort();
+}
+
+// local-approval-ipc AC-3: an unusable store answers code unavailable, never an empty list
+#[test]
+fn test_unavailable_maps_to_code() {
+    use wasmcp_mcp::approval_ipc::IpcResponse;
+    use wasmcp_policy::{ApprovalDecisionError, ApprovalErrorKind};
+    let resp: IpcResponse = ApprovalDecisionError {
+        kind: ApprovalErrorKind::Unavailable,
+        message: "approval store lock poisoned".to_owned(),
+    }
+    .into();
+    assert!(!resp.ok);
+    assert!(resp.pending.is_none());
+    assert_eq!(resp.code, Some(IpcErrorCode::Unavailable));
+}
+
+// local-approval-ipc AC-5: the client refuses a run/ directory that is not 0700
+#[tokio::test]
+async fn test_client_refuses_loose_run_dir() {
+    let reg = registry();
+    let run = prepare_run_dir(reg.path()).expect("prepare");
+    fs::set_permissions(&run.path, fs::Permissions::from_mode(0o755)).expect("loosen");
+    let err = client::query_all(reg.path(), &IpcRequest::list())
+        .await
+        .expect_err("refused");
+    assert!(err.contains("0700"), "{err}");
 }
