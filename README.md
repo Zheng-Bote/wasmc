@@ -75,7 +75,7 @@ flowchart TD
 | **2. Role Separation & Kill Switch** | Named Agent Profiles (`--profile <name>`) with mutually exclusive `enabled_tools` / `disabled_tools`, `max_access_level`, plus runtime `--read-only-mode` kill switch | Load-time, `wasmcp-policy` & `wasmcp-dispatcher` |
 | **3. Resource & Resilience Guardrails** | Strict JSON Schema (`additionalProperties: false`), per-tool Circuit Breakers & Rate Limiters, Tool Shadowing (`--shadow`), fuel/memory/Epoch timeouts (`notifications/cancelled`), `max_output_bytes` truncation | `wasmcp-policy`, `wasmcp-dispatcher` & `wasmcp-runtime` |
 | **4. Credential Isolation & HTTP Hardening** | Host-injected secrets (`wasmcp:config`, remote `bearer_token`, legacy `secrets`) automatically redacted via `Redactor`; fail-closed non-loopback listeners with constant-time Bearer auth (`--mcp-bearer-token`, `--a2a-bearer-token`, `--admin-bearer-token`), `1 MiB` body limit (`413`), `Origin` DNS-rebinding guard (`403 Forbidden`); host-only `[legacy_stdio.*]` opt-in | `wasmcp-runtime`, `wasmcp-dispatcher`, `wasmcp-mcp`, `wasmcp-telemetry` |
-| **5. Tamper-Resistant HITL** | `destructive` / `requires_approval` tools return `ApprovalRequiredError` with short-lived single-use SHA-256 `approval_id` (256-bit CSPRNG nonce, fail-closed) that an operator confirms or rejects out-of-band (Admin API `GET /approvals`, `POST /approvals/{id}/confirm`, `POST /approvals/{id}/reject`); a rejection is final for that call, and the agent's own MCP channel can never decide | `wasmcp-policy` & `wasmcp-dispatcher` |
+| **5. Tamper-Resistant HITL** | `destructive` / `requires_approval` tools return `ApprovalRequiredError` with short-lived single-use SHA-256 `approval_id` (256-bit CSPRNG nonce, fail-closed) that an operator confirms or rejects out-of-band (Admin API `GET /approvals`, `POST /approvals/{id}/confirm`, `POST /approvals/{id}/reject`, or `wasmcp approvals list | confirm | reject` over the per-process Unix socket `<registry>/run/approvals-<pid>.sock`); a rejection is final for that call, and the agent's own MCP channel can never decide | `wasmcp-policy` & `wasmcp-dispatcher` |
 | **6. Non-Fatal Containment** | Guest traps, panics, OOMs, timeouts, legacy subprocess crashes, and policy denials return MCP `isError: true` with `retryable` metadata—never crashing the host runtime | `wasmcp-runtime`, `wasmcp-dispatcher` & `wasmcp-mcp` |
 
 ---
@@ -204,9 +204,27 @@ wasmcp validate <manifest-profile-or-topology-path> [--registry <dir>]
 wasmcp doctor [--workspace <dir>] [--pooling] [--pool-size <n>] [--registry <dir>]
 wasmcp keygen [--out <dir>]
 wasmcp sign <component.wasm> --key <signing.key> [--manifest <manifest.toml>] [--in-place]
+wasmcp approvals list [--json]
+wasmcp approvals confirm <id>
+wasmcp approvals reject <id>
 ```
 
 `wasmcp sign` produces `wasmcp-v2` signatures over the binary **and** the canonical manifest (everything except `signature`), so a signed component's capabilities cannot be widened by editing its manifest. Older `wasmcp-v1` signatures (binary only) still install with a deprecation warning while `trusted_keys.toml` sets `require_signed = false`, and are rejected when it sets `require_signed = true`; re-sign them with `wasmcp sign`. The binding to the publisher is enforced only with `require_signed = true` and a trusted key; independently of that, a component installed with a `wasmcp-v2` signature is never replaced by an unsigned or v1-signed manifest of the same id unless it is removed first. A change to `trusted_keys.toml` takes effect on the next call, also in a running `wasmcp serve`.
+
+### Local HITL Approvals (Unix)
+
+When a tool tagged `destructive` or `requires_approval` returns an `ApprovalRequiredError`, decide the `approval_id` out of band with the local CLI (STDIO deployments need no network listener):
+
+```bash
+# List pending approvals of every running wasmcp serve process (add --json for JSON)
+wasmcp approvals list
+
+# Confirm or reject one approval_id; the CLI fans out to all running servers
+wasmcp approvals confirm <approval_id>
+wasmcp approvals reject <approval_id>
+```
+
+Each `wasmcp serve` process listens on `<registry>/run/approvals-<pid>.sock`; `run/` is a verified `0700` directory owned by the registry owner, the socket is `0600`, and the peer UID is checked against the registry owner. `confirm` and `reject` exit non-zero when no server accepts the decision. **Unix only:** on Windows `wasmcp approvals` reports that the Admin API (`--admin-port`, `POST /approvals/{id}/confirm|reject`) must be used instead.
 
 ### Network Listeners & Authentication
 
