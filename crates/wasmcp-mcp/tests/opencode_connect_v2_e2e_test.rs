@@ -24,7 +24,7 @@ use wasmcp_dispatcher::{
     DispatchRequest, Dispatcher, DispatcherConfig, DispatcherError, GuardrailConfig, HostConfigFile,
 };
 use wasmcp_policy::{ApprovalStore, PolicyError};
-use wasmcp_runtime::{ComponentManifest, Registry, RuntimeEngine};
+use wasmcp_runtime::{ComponentManifest, InstallOptions, Registry, RuntimeEngine};
 use wasmcp_telemetry::{BufferSink, TelemetrySink};
 
 const PASSWORD: &str = "oc-v2-secret-pass-7781";
@@ -281,11 +281,27 @@ async fn build_dispatcher_with(
     let registry = Registry::open(reg_dir.path()).expect("open registry");
     let engine =
         Arc::new(RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn TelemetrySink>).expect("engine"));
+    let extra_outbound = url
+        .as_deref()
+        .and_then(|raw| raw.split_once("://").map(|(_, rest)| rest))
+        .and_then(|rest| rest.split('/').next())
+        .filter(|authority| {
+            authority
+                .rsplit_once(':')
+                .is_some_and(|(_, port)| port.parse::<u16>().is_ok())
+        })
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
     registry
-        .install(
+        .install_with_options(
             &engine,
             opencode_connect_wasm(),
             &workspace_root().join("components/opencode-connect/manifest.toml"),
+            &InstallOptions {
+                extra_outbound,
+                ..InstallOptions::default()
+            },
         )
         .await
         .expect("install opencode-connect");

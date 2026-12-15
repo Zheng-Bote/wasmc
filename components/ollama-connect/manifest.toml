@@ -7,7 +7,7 @@ read = []
 write = []
 
 [permissions.network]
-outbound = ["127.0.0.1:*", "localhost:*", "ollama.com:443"]
+outbound = ["127.0.0.1:11434", "localhost:11434", "ollama.com:443"]
 
 [permissions.state]
 enabled = false

@@ -5,7 +5,7 @@ Sandboxed **Antigravity (AGY)** agent connector targeting **WASI Preview 2** (`w
 ## Capabilities & Limits (`manifest.toml`)
 
 - **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
-- **Outbound Network Allowlist:** `["127.0.0.1:*", "localhost:*"]` (loopback default; redirects blocked via `Policy::none()`; add cloud/self-hosted hosts with `wasmcp install --allow-outbound <host:port>`)
+- **Outbound Network Allowlist:** `[]` (no default outbound address because `agy_address` is mandatory and its local port changes; redirects blocked via `Policy::none()`; grant the target with `wasmcp install --allow-outbound 127.0.0.1:<port>` or `<host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 15000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
@@ -24,19 +24,28 @@ Sandboxed **Antigravity (AGY)** agent connector targeting **WASI Preview 2** (`w
 
 ## Build & Install
 
+Because `manifest.toml` ships with `outbound = []`, grant your Antigravity endpoint at install time with `--allow-outbound 127.0.0.1:<port>` (or knowingly `--allow-outbound 127.0.0.1:*` if your local server picks a new port on restart):
+
 ```bash
 cargo build --release --manifest-path components/agy-connect/Cargo.toml \
   --target wasm32-wasip2 --target-dir target/wasm-components
 
 wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_agy_connect.wasm \
-  --manifest components/agy-connect/manifest.toml
+  --manifest components/agy-connect/manifest.toml \
+  --allow-outbound 127.0.0.1:<port>
 ```
 
 ## Configuration Examples
 
 ### Local Mode (`~/.wasmcp/config.toml`)
 
-Protect `~/.wasmcp/config.toml` with `chmod 600 ~/.wasmcp/config.toml`. Credentials are injected exclusively through `wasmcp:config` and scrubbed automatically from all guest errors and `stderr` telemetry.
+Protect `~/.wasmcp/config.toml` with `chmod 600 ~/.wasmcp/config.toml`. Credentials are injected exclusively through `wasmcp:config` and scrubbed automatically from all guest errors and `stderr` telemetry. Authorize the configured local port at install time:
+
+```bash
+wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_agy_connect.wasm \
+  --manifest components/agy-connect/manifest.toml \
+  --allow-outbound 127.0.0.1:42424
+```
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)

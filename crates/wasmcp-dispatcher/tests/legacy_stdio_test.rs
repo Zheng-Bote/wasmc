@@ -486,6 +486,7 @@ fn test_legacy_stdio_full_guardrail_pipeline() {
 }
 
 // v02-legacy-stdio-bridge AC-4: Child stderr output is asynchronously drained and scrubbed through Redactor into structured guest.log telemetry
+// connector-loopback-ports AC-4: legacy STDIO stderr telemetry is awaited with a 5 s deadline instead of a fixed sleep
 #[test]
 fn test_legacy_stdio_stderr_redacted_telemetry() {
     block_on(async {
@@ -543,14 +544,21 @@ fn test_legacy_stdio_stderr_redacted_telemetry() {
             .expect("echo ok");
         assert!(out.text.contains("wrapped"));
 
-        // Allow background stderr task a moment to emit event.
-        tokio::time::sleep(Duration::from_millis(80)).await;
-
-        let stderr_events: Vec<_> = sink
-            .events()
-            .into_iter()
-            .filter(|e| e.event_type == EventType::GuestLog && e.status == "legacy_stdio_stderr")
-            .collect();
+        // Wait for the background stderr task to emit the redacted telemetry event.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let stderr_events: Vec<_> = loop {
+            let events: Vec<_> = sink
+                .events()
+                .into_iter()
+                .filter(|e| {
+                    e.event_type == EventType::GuestLog && e.status == "legacy_stdio_stderr"
+                })
+                .collect();
+            if !events.is_empty() || tokio::time::Instant::now() >= deadline {
+                break events;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
         assert!(
             !stderr_events.is_empty(),
             "expected structured guest.log telemetry from child stderr"

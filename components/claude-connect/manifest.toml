@@ -7,7 +7,7 @@ read = []
 write = []
 
 [permissions.network]
-outbound = ["api.anthropic.com:443", "127.0.0.1:*", "localhost:*"]
+outbound = ["api.anthropic.com:443", "127.0.0.1:11434", "localhost:11434"]
 
 [permissions.state]
 enabled = false

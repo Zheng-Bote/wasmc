@@ -7,7 +7,7 @@ read = []
 write = []
 
 [permissions.network]
-outbound = ["127.0.0.1:*", "localhost:*"]
+outbound = []
 
 [permissions.state]
 enabled = false

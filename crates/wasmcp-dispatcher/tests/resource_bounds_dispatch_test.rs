@@ -566,6 +566,88 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+// connector-loopback-ports AC-5: connector READMEs, components/README.md and CHANGELOG describe the concrete loopback ports and migration
+#[test]
+fn test_docs_describe_connector_loopback_ports() {
+    let read = |p: &str| fs::read_to_string(workspace_root().join(p)).expect("read doc");
+    let index = read("components/README.md");
+    let specs: &[(&str, &[&str])] = &[
+        (
+            "ollama-connect",
+            &["127.0.0.1:11434", "localhost:11434", "ollama.com:443"],
+        ),
+        (
+            "claude-connect",
+            &[
+                "api.anthropic.com:443",
+                "127.0.0.1:11434",
+                "localhost:11434",
+            ],
+        ),
+        (
+            "openrouter-connect",
+            &["openrouter.ai:443", "127.0.0.1:11434", "localhost:11434"],
+        ),
+        ("opencode-connect", &["127.0.0.1:49374", "localhost:49374"]),
+        ("agy-connect", &[]),
+    ];
+    for (dir, entries) in specs {
+        let readme = read(&format!("components/{dir}/README.md"));
+        for entry in *entries {
+            assert!(
+                readme.contains(entry),
+                "components/{dir}/README.md missing `{entry}`"
+            );
+            assert!(
+                index.contains(entry),
+                "components/README.md missing `{entry}`"
+            );
+        }
+        let allow_line = readme
+            .lines()
+            .find(|l| l.contains("Outbound Network Allowlist"))
+            .unwrap_or_else(|| {
+                panic!("components/{dir}/README.md missing Outbound Network Allowlist")
+            });
+        assert!(
+            !allow_line.contains("127.0.0.1:*"),
+            "components/{dir}/README.md still lists wildcard loopback default: {allow_line}"
+        );
+        let row = index
+            .lines()
+            .find(|l| l.starts_with(&format!("| `{dir}`")))
+            .unwrap_or_else(|| panic!("components/README.md missing catalog row for {dir}"));
+        assert!(
+            !row.contains("127.0.0.1:*"),
+            "components/README.md row for {dir} still lists wildcard loopback default: {row}"
+        );
+        for entry in *entries {
+            assert!(
+                row.contains(entry),
+                "components/README.md row for {dir} missing `{entry}`"
+            );
+        }
+    }
+    let agy = read("components/agy-connect/README.md");
+    assert!(
+        agy.contains("--allow-outbound 127.0.0.1:"),
+        "components/agy-connect/README.md must show `--allow-outbound 127.0.0.1:<port>`"
+    );
+    let changelog = read("CHANGELOG.md");
+    let unreleased = changelog
+        .split_once("## [Unreleased]")
+        .and_then(|(_, rest)| rest.split("\n## [").next())
+        .expect("CHANGELOG.md has an Unreleased section");
+    assert!(
+        unreleased.to_ascii_lowercase().contains("loopback"),
+        "CHANGELOG.md Unreleased does not name the connector loopback ports"
+    );
+    assert!(
+        unreleased.contains("11434") && unreleased.contains("49374"),
+        "CHANGELOG.md Unreleased does not name the concrete loopback ports"
+    );
+}
+
 // host-resource-bounds AC-7: ADR 0011 is accepted and requirements, arc42, README and CHANGELOG describe the host resource bounds
 #[test]
 fn test_docs_describe_host_resource_bounds() {

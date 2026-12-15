@@ -106,7 +106,7 @@ The following capabilities are explicitly excluded from the v0.1 MVP:
 
 ### Linux
 - `x86_64`
-- `ARM64`
+- `aarch64` (ARM64)
 
 ## Future
 - Windows
@@ -595,7 +595,7 @@ Adapted from the multi-agent security spectrum and production hardening guidelin
    - **Two-Layer Auth:** Bearer API keys (`Authorization: Bearer <key>`) authenticating clients + short-TTL opaque `session_token`s scoping execution context and credentials.
    - **Fail-closed network exposure:** Any listener (MCP Streamable HTTP, A2A, Admin) bound to a non-loopback address refuses to start unless client authentication is configured for it. An explicit `--insecure-bind` escape hatch may exist for isolated test networks and emits a `WARN` event at startup. Bearer and session tokens are compared in constant time.
    - **Transport & Network Hardening:** TLS/mTLS everywhere, localhost/private binding for Admin APIs, strict host firewall / egress allowlists, non-root runtime execution, and multi-key rate limiting. Until native TLS exists, non-loopback deployments must terminate TLS at a reverse proxy, and the documentation must say so.
-   - **Least-privilege egress for loopback:** Wildcard loopback entries (`127.0.0.1:*`, `localhost:*`) are reserved for development manifests; built-in connectors declare the concrete local ports they need (e.g. `localhost:11434` for Ollama).
+   - **Least-privilege egress for loopback (implemented in v0.4):** Wildcard loopback entries (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) remain valid for development manifests and explicit `--allow-outbound` grants, while built-in connectors declare only the concrete loopback ports they need (`127.0.0.1:11434` / `localhost:11434` for `ollama-connect`, `claude-connect`, and `openrouter-connect`; `127.0.0.1:49374` / `localhost:49374` for `opencode-connect`; `[]` for `agy-connect`, where `agy_address` is mandatory and its port changes; cloud endpoints unchanged). Other local ports require `wasmcp install ... --allow-outbound 127.0.0.1:<port>`, and egress refusals name both `host:port` and `wasmcp install --allow-outbound <host:port>`. `wasmcp validate`, `wasmcp sign`, and every `wasmcp install` (with or without `--allow-outbound`) refuse invalid `permissions.network.outbound` entries; loading installed components skips that check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. Installed components keep their manifest until reinstalled.
 
 ## 10.3 Host Resource Bounds
 
@@ -1062,7 +1062,7 @@ Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, te
 - `.cwasm` and manifest digest pinning with verify-on-load instead of per-call re-hashing, `0700` registry root, and signature payload covering the manifest digest (§7.4, §11.1, §11.3, ADR 0005)
 - Two-sided HITL decisions (confirm / reject), CSPRNG fail-closed nonces, and a local out-of-band CLI channel for STDIO mode over a Unix domain socket (`wasmcp approvals list | confirm | reject`, ADR 0008, ADR 0009) (done) (§10.2 layer 5)
 - Host resource bounds for stores, request bodies, and bridged frames (§10.3, ADR 0011) (done)
-- Concrete loopback ports in built-in connector manifests; Linux `aarch64` added to the CI matrix (§5, §21)
+- Concrete loopback ports in built-in connector manifests and outbound allowlist validation in `validate`/`sign`/`install` (§10.2 layer 6) (done); Linux `aarch64` added to the CI matrix (§5, §21) (done)
 - Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006)
 - Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`), `secret:<name>` references, manifest `secret_keys`, constant-time token comparison via `subtle` (ADR 0007)
 - Computed risk class per component (L0–L4) in `wasmcp list/info`; `cargo deny` in CI; `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620)

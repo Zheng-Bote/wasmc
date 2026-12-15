@@ -79,13 +79,6 @@ impl HostHttpClient {
             return Err("HTTP request cancelled".to_owned());
         }
 
-        if allowlist.is_empty() {
-            return Err(
-                "outbound HTTP denied: component has no `permissions.network.outbound` allowlist"
-                    .to_owned(),
-            );
-        }
-
         let parsed_url = reqwest::Url::parse(req.url.trim())
             .map_err(|e| redactor.redact_str(&format!("invalid HTTP URL: {e}")))?;
 
@@ -103,9 +96,15 @@ impl HostHttpClient {
             return Err("invalid HTTP URL: unable to determine port".to_owned());
         };
 
+        if allowlist.is_empty() {
+            return Err(format!(
+                "outbound HTTP denied: `{host}:{port}` is not permitted because the component has no `permissions.network.outbound` allowlist; grant it with `wasmcp install --allow-outbound <host:port>`"
+            ));
+        }
+
         if !is_host_port_allowed(allowlist, host, port) {
             return Err(format!(
-                "outbound HTTP denied: `{host}:{port}` is not in component `permissions.network.outbound`"
+                "outbound HTTP denied: `{host}:{port}` is not in component `permissions.network.outbound`; grant it with `wasmcp install --allow-outbound <host:port>`"
             ));
         }
 

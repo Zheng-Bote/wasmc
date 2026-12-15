@@ -90,8 +90,12 @@ fn openrouter_wasm() -> &'static Path {
         .as_path()
 }
 
-async fn install_all_five(registry: &Registry, engine: &RuntimeEngine) {
+async fn install_all_five(registry: &Registry, engine: &RuntimeEngine, addr: SocketAddr) {
     let root = workspace_root();
+    let options = InstallOptions {
+        extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
+        ..InstallOptions::default()
+    };
     for (dir, wasm) in [
         ("agy-connect", agy_wasm()),
         ("opencode-connect", opencode_wasm()),
@@ -100,10 +104,11 @@ async fn install_all_five(registry: &Registry, engine: &RuntimeEngine) {
         ("openrouter-connect", openrouter_wasm()),
     ] {
         registry
-            .install(
+            .install_with_options(
                 engine,
                 wasm,
                 &root.join(format!("components/{dir}/manifest.toml")),
+                &options,
             )
             .await
             .unwrap_or_else(|e| panic!("install {dir}: {e}"));
@@ -341,7 +346,7 @@ fn test_install_with_options_allow_outbound_validation() {
                 &InstallOptions {
                     extra_outbound: vec![
                         "opencode.example.com:443".to_owned(),
-                        "127.0.0.1:*".to_owned(),
+                        "localhost:49374".to_owned(),
                         "opencode.example.com:443".to_owned(),
                     ],
                     ..InstallOptions::default()
@@ -355,8 +360,8 @@ fn test_install_with_options_allow_outbound_validation() {
         assert_eq!(
             saved.permissions.network.outbound,
             vec![
-                "127.0.0.1:*".to_owned(),
-                "localhost:*".to_owned(),
+                "127.0.0.1:49374".to_owned(),
+                "localhost:49374".to_owned(),
                 "opencode.example.com:443".to_owned(),
             ]
         );
@@ -364,23 +369,28 @@ fn test_install_with_options_allow_outbound_validation() {
 }
 
 // connectors-cloud-local AC-2: All 5 connector production manifests enforce zero fs/state/process permissions, permit loopback plus official cloud endpoints, and declare mode/auth keys
+// connector-loopback-ports AC-1: all five built-in connector manifests use exact loopback ports and no wildcard port
 #[test]
 fn test_all_five_connector_manifests_support_cloud_and_local() {
     let root = workspace_root();
     let specs: &[(&str, &[&str], &[&str])] = &[
         (
             "ollama-connect",
-            &["127.0.0.1:*", "localhost:*", "ollama.com:443"],
+            &["127.0.0.1:11434", "localhost:11434", "ollama.com:443"],
             &["ollama_mode", "ollama_base_url", "ollama_api_key"],
         ),
         (
             "claude-connect",
-            &["api.anthropic.com:443", "127.0.0.1:*", "localhost:*"],
+            &[
+                "api.anthropic.com:443",
+                "127.0.0.1:11434",
+                "localhost:11434",
+            ],
             &["claude_mode", "anthropic_base_url", "anthropic_api_key"],
         ),
         (
             "openrouter-connect",
-            &["openrouter.ai:443", "127.0.0.1:*", "localhost:*"],
+            &["openrouter.ai:443", "127.0.0.1:11434", "localhost:11434"],
             &[
                 "openrouter_mode",
                 "openrouter_base_url",
@@ -389,7 +399,7 @@ fn test_all_five_connector_manifests_support_cloud_and_local() {
         ),
         (
             "opencode-connect",
-            &["127.0.0.1:*", "localhost:*"],
+            &["127.0.0.1:49374", "localhost:49374"],
             &[
                 "opencode_mode",
                 "opencode_url",
@@ -399,7 +409,7 @@ fn test_all_five_connector_manifests_support_cloud_and_local() {
         ),
         (
             "agy-connect",
-            &["127.0.0.1:*", "localhost:*"],
+            &[],
             &["agy_mode", "agy_address", "agy_csrf_token", "agy_api_key"],
         ),
     ];
@@ -407,23 +417,24 @@ fn test_all_five_connector_manifests_support_cloud_and_local() {
     for (dir, expected_outbound, expected_keys) in specs {
         let raw = fs::read_to_string(root.join(format!("components/{dir}/manifest.toml")))
             .expect("read manifest");
+        assert!(
+            !raw.contains(":*"),
+            "{dir} manifest must not contain a wildcard port"
+        );
         let manifest = ComponentManifest::parse_toml(&raw).expect("parse manifest");
         assert_eq!(manifest.id, *dir);
         assert!(manifest.permissions.filesystem.read.is_empty());
         assert!(manifest.permissions.filesystem.write.is_empty());
         assert!(!manifest.permissions.state.enabled);
         assert!(!manifest.permissions.process.execute);
-        for host in *expected_outbound {
-            assert!(
-                manifest
-                    .permissions
-                    .network
-                    .outbound
-                    .iter()
-                    .any(|e| e == host),
-                "{dir} manifest missing outbound `{host}`"
-            );
-        }
+        assert_eq!(
+            manifest.permissions.network.outbound,
+            expected_outbound
+                .iter()
+                .map(|e| (*e).to_owned())
+                .collect::<Vec<_>>(),
+            "{dir} manifest outbound allowlist mismatch"
+        );
         for key in *expected_keys {
             assert!(
                 manifest.config.is_declared(key),
@@ -445,7 +456,7 @@ fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
             RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
                 .expect("engine"),
         );
-        install_all_five(&registry, &engine).await;
+        install_all_five(&registry, &engine, addr).await;
 
         let mut components = BTreeMap::new();
         components.insert(
@@ -597,7 +608,7 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
             RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
                 .expect("engine"),
         );
-        install_all_five(&registry, &engine).await;
+        install_all_five(&registry, &engine, addr).await;
 
         // 1. Cloud mode WITHOUT credentials must fail closed with MISSING_CONFIG and 0 HTTP calls
         let mut unauth_cloud = BTreeMap::new();
@@ -842,7 +853,7 @@ fn test_all_five_connectors_scrub_secrets_in_errors_and_telemetry() {
             RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
                 .expect("engine"),
         );
-        install_all_five(&registry, &engine).await;
+        install_all_five(&registry, &engine, addr).await;
 
         let secrets = [
             "sec-ollama-999",

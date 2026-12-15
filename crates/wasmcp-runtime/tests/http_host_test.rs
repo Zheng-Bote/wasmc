@@ -86,6 +86,8 @@ fn test_host_http_enforces_egress_allowlist_redirects_and_redaction() {
             .await
             .expect_err("empty allowlist denies request");
         assert!(denied_empty.contains("outbound HTTP denied"));
+        assert!(denied_empty.contains(&format!("127.0.0.1:{}", addr.port())));
+        assert!(denied_empty.contains("wasmcp install --allow-outbound <host:port>"));
 
         // 3. Unallowlisted host/port is denied.
         let exact_other = parse_outbound_allowlist(&["api.anthropic.com:443".to_owned()])
@@ -107,6 +109,8 @@ fn test_host_http_enforces_egress_allowlist_redirects_and_redaction() {
             .await
             .expect_err("unallowlisted loopback port denied");
         assert!(denied_host.contains("outbound HTTP denied"));
+        assert!(denied_host.contains(&format!("127.0.0.1:{}", addr.port())));
+        assert!(denied_host.contains("wasmcp install --allow-outbound <host:port>"));
 
         // 4. Loopback wildcard (`127.0.0.1:*`) permits ephemeral localhost port.
         let loopback_allow =
@@ -185,6 +189,66 @@ fn test_host_http_enforces_egress_allowlist_redirects_and_redaction() {
             .await
             .expect_err("malformed url rejected");
         assert!(!bad_url.contains(secret));
+    });
+}
+
+// connector-loopback-ports AC-2: both egress refusals name host:port and `wasmcp install --allow-outbound <host:port>` without path, query, userinfo or credentials
+#[test]
+fn test_egress_refusal_names_address_and_allow_outbound_without_url_details() {
+    block_on(async {
+        let addr = spawn_test_server().await;
+        let port = addr.port();
+        let client = HostHttpClient::new().expect("http client");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let redactor = Redactor::new();
+        let url =
+            format!("http://user:path-secret@127.0.0.1:{port}/private/path?token=query-secret");
+        let exact_other = parse_outbound_allowlist(&["api.anthropic.com:443".to_owned()])
+            .expect("valid exact entry");
+
+        for (label, allowlist) in [
+            ("empty allowlist", Vec::new()),
+            ("unlisted address", exact_other),
+        ] {
+            let err = client
+                .send(
+                    HostHttpRequest {
+                        method: "GET".to_owned(),
+                        url: url.clone(),
+                        headers: Vec::new(),
+                        body: None,
+                        timeout_ms: None,
+                    },
+                    &allowlist,
+                    deadline,
+                    &cancel,
+                    &redactor,
+                )
+                .await
+                .expect_err(label);
+            assert!(err.contains("outbound HTTP denied"), "{label}: {err}");
+            assert!(
+                err.contains(&format!("127.0.0.1:{port}")),
+                "{label} refusal must name host:port: {err}"
+            );
+            assert!(
+                err.contains("wasmcp install --allow-outbound <host:port>"),
+                "{label} refusal must name the remedy: {err}"
+            );
+            for forbidden in [
+                "user",
+                "path-secret",
+                "/private/path",
+                "query-secret",
+                "token=",
+            ] {
+                assert!(
+                    !err.contains(forbidden),
+                    "{label} refusal leaked `{forbidden}`: {err}"
+                );
+            }
+        }
     });
 }
 

@@ -186,6 +186,40 @@ sha256 = "{}"
     assert!(matches!(err, RuntimeError::Integrity(_)));
 }
 
+// connector-loopback-ports AC-3: ComponentManifest::validate_outbound rejects invalid entries naming the entry while parse_toml keeps loading them for installed-state compatibility
+#[test]
+fn test_component_manifest_validate_outbound() {
+    let invalid = r#"
+id = "bad-outbound"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+
+[permissions.network]
+outbound = ["*:443"]
+"#;
+    let manifest =
+        ComponentManifest::parse_toml(invalid).expect("parse_toml must not validate outbound");
+    let err = manifest
+        .validate_outbound()
+        .expect_err("invalid outbound entry must be rejected")
+        .to_string();
+    assert!(err.contains("*:443"), "{err}");
+    assert!(err.contains("outbound"), "{err}");
+
+    let valid = r#"
+id = "good-outbound"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+
+[permissions.network]
+outbound = ["127.0.0.1:11434", "localhost:11434", "ollama.com:443", "127.0.0.1:*"]
+"#;
+    ComponentManifest::parse_toml(valid)
+        .expect("valid manifest")
+        .validate_outbound()
+        .expect("valid outbound allowlist accepted");
+}
+
 // mvp-wit-and-runtime AC-2: install validates returned JSON Schemas and rejects malformed schema
 #[test]
 fn test_install_rejects_invalid_json_schema() {
