@@ -73,3 +73,9 @@ syn = { version = "2", features = ["full"] }
 quote = "1.0.47"
 proc-macro2 = "1.0.107"
 tempfile = "3"
+
+# Dependencies are optimized in dev and test builds: the tests compile real components with
+# Wasmtime, and an unoptimized compiler made that the slowest part of the suite. Workspace
+# crates stay unoptimized, and debug assertions and overflow checks stay on everywhere.
+[profile.dev.package."*"]
+opt-level = 2

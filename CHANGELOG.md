@@ -103,6 +103,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Faster CI (`.github/workflows/ci.yml`, `Cargo.toml`, issue #85):** Dependencies are built with `opt-level = 2` in dev and test builds, so Wasmtime compiles the test components faster. Pull requests run the Rust job on `ubuntu-latest` only; pushes to `main` and manual runs cover `ubuntu-latest`, `ubuntu-24.04-arm` and `macos-15`. A new push cancels the outdated run of the same pull request.
 - **OpenCode Connector Defaults & Manifest (`components/opencode-connect`):**
   - Updated default local URL from `http://127.0.0.1:4096` to `http://127.0.0.1:49374` (`opencode service`), bumped manifest version to `0.3.0`, and added `[tool_overrides.opencode_wait_session] timeout_ms = 120000`.
   - Upstream error bodies are truncated to 2 KiB; agent names accept any non-empty string up to 128 characters (`INVALID_AGENT`); request logs name the target origin (`scheme://host:port`, without userinfo); `opencode_reply_permission` documents that `always` persists an allow rule in OpenCode.
