@@ -14,12 +14,34 @@ use crate::wasi::{OutboundAllowEntry, is_host_port_allowed};
 /// Maximum response body size (2 MiB) buffered by the host `wasmcp:http/send` capability.
 pub const MAX_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
-/// Header names that a secret header must not set, because they control the connection.
-const FORBIDDEN_SECRET_HEADERS: &[&str] =
-    &["host", "content-length", "transfer-encoding", "connection"];
+/// Headers that control the connection or the routing. With `host`, a component could reach another
+/// site behind the same permitted address, so the allowlist would no longer decide the target.
+const FORBIDDEN_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "te",
+    "trailer",
+    "upgrade",
+    "proxy-authorization",
+    "proxy-connection",
+    "forwarded",
+    "x-forwarded-host",
+];
 
-/// Secrets shorter than this are not replaced in responses, as in [`Redactor`].
-const MIN_REDACTED_LEN: usize = 4;
+/// Headers that make a server return its answer compressed or in pieces. A returned secret could
+/// then not be recognized, so they are refused together with secret headers.
+const FORBIDDEN_WITH_SECRETS: &[&str] = &["accept-encoding", "range"];
+
+/// Shorter secrets are refused: replacing them in a response would destroy normal text.
+const MIN_SECRET_LEN: usize = 4;
+
+/// Limits for texts of the component next to a secret. Together with the header limit of a
+/// server, an unlimited text would reveal the length of the secret.
+const MAX_PREFIX_LEN: usize = 64;
+const MAX_USERNAME_LEN: usize = 256;
 
 /// How a secret becomes a header value, mirroring WIT `http.secret-format`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +83,8 @@ pub struct HostHttpResponse {
 /// invocation deadlines, cooperative cancellation, response size limits, and secret redaction.
 pub struct HostHttpClient {
     client: reqwest::Client,
+    /// For loopback targets: never uses a proxy of the host environment.
+    loopback_client: reqwest::Client,
     max_response_bytes: usize,
 }
 
@@ -80,12 +104,15 @@ impl HostHttpClient {
 
     /// Creates a `HostHttpClient` with a custom response-body size limit.
     pub fn with_max_response_bytes(max_response_bytes: usize) -> Result<Self, RuntimeError> {
-        let client = reqwest::Client::builder()
-            .redirect(Policy::none())
-            .build()
-            .map_err(|e| RuntimeError::Load(format!("failed to build host HTTP client: {e}")))?;
+        let build = |builder: reqwest::ClientBuilder| {
+            builder
+                .redirect(Policy::none())
+                .build()
+                .map_err(|e| RuntimeError::Load(format!("failed to build host HTTP client: {e}")))
+        };
         Ok(Self {
-            client,
+            client: build(reqwest::Client::builder())?,
+            loopback_client: build(reqwest::Client::builder().no_proxy())?,
             max_response_bytes,
         })
     }
@@ -133,12 +160,35 @@ impl HostHttpClient {
             ));
         }
 
+        // The allowlist names only host and port. Port 443 means HTTPS, so that a component
+        // cannot send a secret unencrypted to a host that was permitted for HTTPS.
+        if !req.secret_headers.is_empty() && scheme == "http" && port == 443 {
+            return Err(format!(
+                "outbound HTTP denied: a secret is not sent unencrypted to `{host}:443`; use `https://`"
+            ));
+        }
+        let client = if is_loopback_host(host) {
+            &self.loopback_client
+        } else {
+            &self.client
+        };
+
         let method = parse_allowed_method(&req.method)?;
 
         let mut header_map = HeaderMap::new();
         for (name, value) in &req.headers {
             let h_name = HeaderName::from_bytes(name.trim().as_bytes())
                 .map_err(|e| redactor.redact_str(&format!("invalid HTTP header name: {e}")))?;
+            if FORBIDDEN_HEADERS.contains(&h_name.as_str()) {
+                return Err(format!(
+                    "HTTP header `{h_name}` is controlled by the host and must not be set"
+                ));
+            }
+            if !req.secret_headers.is_empty() && FORBIDDEN_WITH_SECRETS.contains(&h_name.as_str()) {
+                return Err(format!(
+                    "HTTP header `{h_name}` is not allowed together with secret headers"
+                ));
+            }
             let h_val = HeaderValue::from_str(value)
                 .map_err(|e| redactor.redact_str(&format!("invalid HTTP header value: {e}")))?;
             header_map.append(h_name, h_val);
@@ -156,7 +206,7 @@ impl HostHttpClient {
             _ => remaining,
         };
 
-        let mut builder = self.client.request(method, parsed_url).headers(header_map);
+        let mut builder = client.request(method, parsed_url).headers(header_map);
         if let Some(body) = req.body {
             builder = builder.body(body);
         }
@@ -179,6 +229,7 @@ impl HostHttpClient {
             let resp_headers: Vec<(String, String)> = resp
                 .headers()
                 .iter()
+                .filter(|(k, _)| !contains_secret(k.as_str(), &inserted))
                 .filter_map(|(k, v)| {
                     v.to_str()
                         .ok()
@@ -217,7 +268,7 @@ impl HostHttpClient {
             () = cancel_wait => Err("HTTP request cancelled".to_owned()),
             timed = tokio::time::timeout(effective_timeout, send_fut) => {
                 match timed {
-                    Ok(res) => res,
+                    Ok(res) => res.map_err(|e| remove_secrets(&e, &inserted)),
                     Err(_) => Err(format!(
                         "HTTP request timed out after {}ms",
                         effective_timeout.as_millis()
@@ -237,21 +288,33 @@ fn insert_secret_headers(
     for header in secret_headers {
         let name = HeaderName::from_bytes(header.name.trim().as_bytes())
             .map_err(|_| "invalid secret header name".to_owned())?;
-        if FORBIDDEN_SECRET_HEADERS.contains(&name.as_str()) {
+        if FORBIDDEN_HEADERS.contains(&name.as_str())
+            || FORBIDDEN_WITH_SECRETS.contains(&name.as_str())
+        {
             return Err(format!("secret header `{name}` is not allowed"));
         }
         if headers.contains_key(&name) {
             return Err(format!("header `{name}` is set more than once"));
         }
+        if header.secret.trim().len() < MIN_SECRET_LEN {
+            return Err(format!(
+                "the secret for header `{name}` is shorter than {MIN_SECRET_LEN} characters"
+            ));
+        }
         let (text, plain) = match &header.format {
             SecretFormat::Prefixed(prefix) => {
+                if prefix.len() > MAX_PREFIX_LEN {
+                    return Err(format!(
+                        "the prefix of secret header `{name}` is longer than {MAX_PREFIX_LEN} bytes"
+                    ));
+                }
                 let secret = SecretString::from(header.secret.trim());
                 (SecretString::from(format!("{prefix}{}", &*secret)), secret)
             }
             SecretFormat::Basic(username) => {
-                if username.contains(':') {
+                if username.contains(':') || username.len() > MAX_USERNAME_LEN {
                     return Err(format!(
-                        "the user name of secret header `{name}` must not contain `:`"
+                        "the user name of secret header `{name}` must not contain `:` or be longer than {MAX_USERNAME_LEN} bytes"
                     ));
                 }
                 let pair = SecretString::from(format!("{username}:{}", &*header.secret));
@@ -267,15 +330,32 @@ fn insert_secret_headers(
         value.set_sensitive(true);
         headers.insert(name, value);
         // In a JSON body, quotes and backslashes of the secret are escaped.
-        if let Ok(json) = serde_json::to_string(&*plain) {
-            forms.push(SecretString::from(json.trim_matches('"')));
+        if let Ok(json) = serde_json::to_string(&*plain).map(SecretString::from)
+            && let Some(escaped) = json.strip_prefix('"').and_then(|s| s.strip_suffix('"'))
+            && escaped != &*plain
+        {
+            forms.push(SecretString::from(escaped));
         }
         forms.push(plain);
     }
-    forms.retain(|form| form.len() >= MIN_REDACTED_LEN);
     // Longest first, so that a shorter secret cannot leave parts of a longer one behind.
     forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
     Ok(forms)
+}
+
+/// Header names arrive in lower case, so the comparison ignores case.
+fn contains_secret(name: &str, secrets: &[SecretString]) -> bool {
+    secrets
+        .iter()
+        .any(|secret| name.contains(&*SecretString::from(secret.to_ascii_lowercase())))
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Replaces only the inserted secrets. Other texts that look like credentials stay, because the

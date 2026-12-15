@@ -7,6 +7,16 @@ wit_bindgen::generate!({
     world: "wasmcp-http-tool",
 });
 
+/// The old config interface, imported by a component that exports the current ABI.
+mod old_config {
+    wit_bindgen::generate!({
+        path: "../../../../../wit/wasmcp-tool-0.3.wit",
+        inline: "package test:old-config; world old { import wasmcp:tool/config@0.3.0; }",
+        world: "test:old-config/old",
+        generate_all,
+    });
+}
+
 use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
 use wasmcp::tool::config;
 use wasmcp::tool::http;
@@ -228,6 +238,11 @@ impl Guest for TestTool {
                 })
             }
             // Not listed by `get-tools`: they exist only for tests that call the engine directly.
+            "read_old_config" => {
+                let key = extract_json_string(&input_json, "key").unwrap_or_default();
+                let value = old_config::wasmcp::tool::config::get(&key);
+                Ok(format!(r#"{{"readable":{}}}"#, value.is_some()))
+            }
             "config_is_set" => {
                 let key = extract_json_string(&input_json, "key").unwrap_or_default();
                 Ok(format!(r#"{{"set":{}}}"#, config::is_set(&key)))

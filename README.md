@@ -310,13 +310,14 @@ The host runs components of `wasmcp:tool@0.4.0` (`wit/wasmcp-tool.wit`) and the 
 
 - **Manifest `[config] secret_keys`:** Lists credential keys that the host keeps out of guest memory. Every entry must be declared in `required_keys` or `optional_keys`, must not be in `workspace_overridable_keys`, and must not end in `_mode`, `_address`, `_host`, `_port`, or `_model`. `wasmcp validate` prints a hint when a declared key ending in `_key`, `_token`, `_password`, or `_secret` is missing from `secret_keys`.
 - **Guest config access:** For `0.4.0` components, `config.get(key)` returns `none` for keys in `secret_keys`, while `config.is-set(key)` reports whether a declared key has a non-blank value (`false` for undeclared keys). For `0.3.0` tools and `wasmcp:agent@0.2.0` agents, `config.get(key)` still returns the value and emits one `WARN` `security.secret_read_deprecated` event per key and invocation (naming the key, never the value).
-- **Host-inserted `secret-headers`:** `wasmcp:http/send` accepts `secret-headers` on `http-request`. Each entry names a header, a key from `secret_keys`, and a `secret-format`: `prefixed(prefix)` (prefix plus trimmed secret, e.g. `"Bearer "` or `""`) or `basic(username)` (HTTP Basic; `:` in `username` is refused). The host inserts secret headers only after the allowlist check passes. Undeclared or unset keys, duplicate header names, invalid header names/values, and `host`, `content-length`, `transfer-encoding`, or `connection` are refused before sending with an error that contains no secret.
-- **Response redaction:** Before returning to the guest, the host replaces inserted secrets (including JSON-escaped forms and the Base64 Basic form; values shorter than 4 bytes are skipped) in response headers, response body, and errors.
+- **Host-inserted `secret-headers`:** `wasmcp:http/send` accepts `secret-headers` on `http-request`. Each entry names a header, a key from `secret_keys`, and a `secret-format`: `prefixed(prefix)` (prefix plus trimmed secret, e.g. `"Bearer "` or `""`) or `basic(username)` (HTTP Basic; `:` in `username` is refused). The host inserts secret headers only after the allowlist check passes. Undeclared or unset keys, duplicate header names, invalid header names/values, and `host`, `content-length`, `transfer-encoding`, or `connection` are refused before sending with an error that contains no secret. Headers that control connection or routing (such as `host`) are refused in ordinary `headers` as well, for both ABIs; `accept-encoding` and `range` are refused together with secret headers.
+- **Response redaction:** Before returning to the guest, the host replaces inserted secrets (including JSON-escaped forms and the Base64 Basic form; secrets shorter than 4 characters are refused) in response headers, response body, and errors.
 
 **Limits:**
 - A component can send a secret to every host on its allowlist (including loopback ports).
 - A server that returns a transformed secret (for example reversed) is not detected.
-- Over `http://`, the credential is sent unencrypted.
+- Over `http://` (refused on port 443), the credential is sent unencrypted.
+- A short or common secret is also replaced where it appears by chance, which can damage a response. Use long random values.
 - A component of ABI `0.3.0` (or `wasmcp:agent@0.2.0`) can still read its secrets until `v1.0`.
 - A key not listed in `secret_keys` remains readable via `config.get`.
 

@@ -264,6 +264,11 @@ fn test_current_abi_cannot_read_secrets() {
     let read = |key: &str| host.output("read_config", &format!(r#"{{"key":"{key}"}}"#));
     assert_eq!(read("demo_token"), r#"{"value":null}"#);
     assert_eq!(read("demo_url"), r#"{"value":"http://readable"}"#);
+    // Importing the old interface does not help: the exported ABI decides.
+    for (key, readable) in [("demo_token", false), ("demo_url", true)] {
+        let out = host.output("read_old_config", &format!(r#"{{"key":"{key}"}}"#));
+        assert_eq!(out, format!(r#"{{"readable":{readable}}}"#), "{key}");
+    }
     let set = |key: &str| host.output("config_is_set", &format!(r#"{{"key":"{key}"}}"#));
     for (key, expected) in [
         ("demo_token", true),
@@ -400,6 +405,20 @@ fn test_bad_secret_headers_are_refused() {
                 ],
             ),
             (vec![], vec![("host", SECRET, bearer())]),
+            (vec![("Host", "other.example")], vec![]),
+            (vec![("X-Forwarded-Host", "other.example")], vec![]),
+            (vec![("Transfer-Encoding", "chunked")], vec![]),
+            (
+                vec![("Accept-Encoding", "gzip")],
+                vec![(auth, SECRET, bearer())],
+            ),
+            (vec![("Range", "bytes=0-9")], vec![(auth, SECRET, bearer())]),
+            (vec![], vec![(auth, "abc", bearer())]),
+            (
+                vec![],
+                vec![(auth, SECRET, SecretFormat::Prefixed("x".repeat(65)))],
+            ),
+            (vec![], vec![(auth, SECRET, basic(&"x".repeat(257)))]),
             (vec![], vec![("Content-Length", SECRET, bearer())]),
             (vec![], vec![("bad name", SECRET, bearer())]),
             (vec![], vec![(auth, "handle-secret\n4711", bearer())]),
@@ -431,6 +450,99 @@ fn test_response_loses_only_inserted_secrets() {
         let resp = send(addr, &[], &[]).await.expect("send");
         assert!(resp.body.contains(SECRET), "{}", resp.body);
     });
+}
+
+// secret-handles AC-5: a secret does not leave unencrypted through a port permitted for HTTPS
+#[test]
+fn test_secret_is_not_sent_in_cleartext_to_port_443() {
+    let addr: SocketAddr = "127.0.0.1:443".parse().expect("addr");
+    let bearer = SecretFormat::Prefixed("Bearer ".to_owned());
+    let err = block_on(async {
+        HostHttpClient::new()
+            .expect("client")
+            .send(
+                HostHttpRequest {
+                    method: "GET".to_owned(),
+                    url: "http://127.0.0.1:443/".to_owned(),
+                    headers: Vec::new(),
+                    secret_headers: vec![HostSecretHeader {
+                        name: "authorization".to_owned(),
+                        secret: SECRET.into(),
+                        format: bearer,
+                    }],
+                    body: None,
+                    timeout_ms: None,
+                },
+                &parse_outbound_allowlist(&[addr.to_string()]).expect("allowlist"),
+                Instant::now() + Duration::from_secs(5),
+                &Arc::new(AtomicBool::new(false)),
+                &Redactor::new(),
+            )
+            .await
+    })
+    .expect_err("refused");
+    assert!(err.contains("https://"), "{err}");
+}
+
+// secret-handles AC-6: escaped secrets and header names with a secret do not reach the component
+#[test]
+fn test_escaped_secret_and_header_name_are_removed() {
+    block_on(async {
+        let quoted = r#"Pa"ss\word-9""#;
+        let token = "MiXeD-token-9";
+        let app = Router::new().route(
+            "/",
+            get(|headers: HeaderMap| async move {
+                let key = headers["x-key"].to_str().expect("key").to_owned();
+                let name = format!("x-{}", headers["x-token"].to_str().expect("token"));
+                let mut out = HeaderMap::new();
+                out.insert(
+                    axum::http::HeaderName::from_bytes(name.as_bytes()).expect("name"),
+                    "1".parse().expect("value"),
+                );
+                (
+                    out,
+                    serde_json::json!({ "echo": key, "end": "\"" }).to_string(),
+                )
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let plain = || SecretFormat::Prefixed(String::new());
+        // Surrounding whitespace of the stored value is not sent.
+        let padded = format!(" {quoted}\n");
+        let resp = send(
+            addr,
+            &[],
+            &[("x-key", &padded, plain()), ("x-token", token, plain())],
+        )
+        .await
+        .expect("send");
+        assert_eq!(resp.body, r#"{"echo":"[REDACTED]","end":"\""}"#);
+        let names = format!("{:?}", resp.headers);
+        assert!(!names.contains("mixed-token"), "{names}");
+    });
+}
+
+// secret-handles AC-1: an agent gets neither host HTTP nor databases, whatever it imports
+#[test]
+fn test_agent_cannot_import_tool_capabilities() {
+    let dir = TempDir::new().expect("dir");
+    let registry = Registry::open(dir.path()).expect("registry");
+    let engine = RuntimeEngine::new(Arc::new(BufferSink::new())).expect("engine");
+    let manifest = dir.path().join("input.toml");
+    fs::write(
+        &manifest,
+        "id = \"a\"\nversion = \"1\"\ncomponent = \"a.wasm\"\nkind = \"agent\"\n",
+    )
+    .expect("manifest");
+    let err = block_on(registry.install(&engine, v03_wasm(), &manifest))
+        .expect_err("refused")
+        .to_string();
+    assert!(err.contains("wasmcp:tool/"), "{err}");
 }
 
 fn repo_file(path: &str) -> String {

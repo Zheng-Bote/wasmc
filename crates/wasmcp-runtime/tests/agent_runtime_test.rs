@@ -270,3 +270,56 @@ fn test_call_agent_fresh_store_config_redaction_and_errors() {
         }
     });
 }
+
+// secret-handles AC-4: an agent still reads a secret key and causes one warning without the value
+#[test]
+fn test_agent_secret_read_is_deprecated() {
+    block_on(async {
+        let source = workspace_root().join("components/ref-agent/manifest.toml");
+        let manifest = std::fs::read_to_string(source).expect("manifest");
+        let dir = TempDir::new().expect("dir");
+        let manifest_path = dir.path().join("input.toml");
+        std::fs::write(
+            &manifest_path,
+            manifest.replace("[config]\n", "[config]\nsecret_keys = [\"agent_secret\"]\n"),
+        )
+        .expect("write manifest");
+        let registry = Registry::open(dir.path()).expect("registry");
+        let sink = Arc::new(BufferSink::new());
+        let engine = RuntimeEngine::new(sink.clone()).expect("engine");
+        registry
+            .install(&engine, ref_agent_wasm(), &manifest_path)
+            .await
+            .expect("install");
+        let secret = "agent-handle-secret-8";
+        engine
+            .call_agent(ExecutionRequest {
+                registry: &registry,
+                component_id: "ref-agent".to_owned(),
+                tool_name: "triage_subagent".to_owned(),
+                input_json: json!({ "message": "hello" }).to_string(),
+                context: InvocationContext {
+                    trace_id: "trace".to_owned(),
+                    span_id: "span".to_owned(),
+                    parent_span_id: None,
+                    correlation_id: None,
+                    session_id: None,
+                    agent_profile: None,
+                    dry_run: false,
+                },
+                workspace_dir: None,
+                host_config: HashMap::from([("agent_secret".to_owned(), secret.into())]),
+                cancel: CancellationHandle::new(),
+                sqlite_overrides: Vec::new(),
+            })
+            .await
+            .expect("call");
+        let lines = sink.lines();
+        let warnings: Vec<_> = lines
+            .iter()
+            .filter(|line| line.contains("security.secret_read_deprecated"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(!lines.join("\n").contains(secret));
+    });
+}

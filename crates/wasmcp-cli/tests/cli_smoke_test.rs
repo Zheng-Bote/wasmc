@@ -2046,3 +2046,25 @@ fn approvals_list_shows_execution_mode() {
     assert!(line_of(&real).contains(" real "), "{table}");
     drop(rt);
 }
+
+// secret-handles AC-2: `validate` points out a credential that the component could read
+#[test]
+fn test_cli_validate_hints_at_unprotected_credentials() {
+    let reg = private_registry_dir();
+    let path = reg.path().join("input.toml");
+    let base = "id = \"x\"\nversion = \"1\"\ncomponent = \"x.wasm\"\n[config]\noptional_keys = [\"x_api_key\"]\n";
+    for (extra, hinted) in [("", true), ("secret_keys = [\"x_api_key\"]\n", false)] {
+        fs::write(&path, format!("{base}{extra}")).expect("manifest");
+        let out = wasmcp_cmd(reg.path())
+            .args(["validate", path.to_str().expect("utf8")])
+            .output()
+            .expect("run");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{err}");
+        assert_eq!(
+            err.contains("`x_api_key` looks like a credential"),
+            hinted,
+            "{err}"
+        );
+    }
+}

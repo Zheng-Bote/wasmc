@@ -249,6 +249,8 @@ struct LoadedComponent {
 pub struct RuntimeEngine {
     engine: Engine,
     linker: Linker<HostState>,
+    /// Links only WASI and `wasmcp:agent`: agents have no host HTTP or database access.
+    agent_linker: Linker<HostState>,
     http_client: Arc<HostHttpClient>,
     pooling_enabled: bool,
     loaded: RwLock<HashMap<String, LoadedComponent>>,
@@ -338,8 +340,11 @@ impl RuntimeEngine {
                 "failed to add wasmcp:tool@0.3.0 WIT to linker: {e}"
             ))
         })?;
+        let mut agent_linker = Linker::<HostState>::new(&engine);
+        wasmtime_wasi::p2::add_to_linker_async(&mut agent_linker)
+            .map_err(|e| RuntimeError::Load(format!("failed to add WASI P2 to linker: {e}")))?;
         WasmcpAgent::add_to_linker::<HostState, wasmtime::component::HasSelf<HostState>>(
-            &mut linker,
+            &mut agent_linker,
             |state| state,
         )
         .map_err(|e| {
@@ -364,6 +369,7 @@ impl RuntimeEngine {
         Ok(Self {
             engine,
             linker,
+            agent_linker,
             http_client,
             pooling_enabled,
             loaded: RwLock::new(HashMap::new()),
@@ -509,11 +515,16 @@ impl RuntimeEngine {
         configure_store_guardrails(&mut store, INSTALL_INSPECT_FUEL)?;
 
         let fut = async {
-            let instance = WasmcpAgent::instantiate_async(&mut store, component, &self.linker)
-                .await
-                .map_err(|e| {
-                    map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
-                })?;
+            let instance =
+                WasmcpAgent::instantiate_async(&mut store, component, &self.agent_linker)
+                    .await
+                    .map_err(|e| {
+                        map_wasmtime_error(
+                            e,
+                            &abort_reason,
+                            INSTALL_INSPECT_TIMEOUT.as_millis() as u64,
+                        )
+                    })?;
             instance
                 .wasmcp_agent_agent()
                 .call_get_info(&mut store)
@@ -576,6 +587,10 @@ impl RuntimeEngine {
         let start = Instant::now();
         let (locked, manifest, component) = self.load_component(req.registry, &req.component_id)?;
 
+        let tool_abi = match expected_kind {
+            ComponentKind::Tool => Some(ToolAbi::detect(&component)?),
+            ComponentKind::Agent => None,
+        };
         let limits = manifest.effective_limits(&req.tool_name);
         let (scoped_config, mut redactor) =
             build_scoped_config_and_redactor(&manifest, &req.host_config)?;
@@ -642,10 +657,6 @@ impl RuntimeEngine {
             return Err(err);
         }
 
-        let tool_abi = match expected_kind {
-            ComponentKind::Tool => Some(ToolAbi::detect(&component)?),
-            ComponentKind::Agent => None,
-        };
         let timeout = Duration::from_millis(limits.timeout_ms);
         let deadline = Instant::now() + timeout;
         let abort_reason = Arc::new(Mutex::new(None));
@@ -735,7 +746,7 @@ impl RuntimeEngine {
                     ComponentKind::Agent => {
                         let agent_msg = agent_msg_opt.expect("agent message built");
                         let instance =
-                            WasmcpAgent::instantiate_async(&mut store, &component, &self.linker)
+                            WasmcpAgent::instantiate_async(&mut store, &component, &self.agent_linker)
                                 .await
                                 .map_err(|e| {
                                     map_wasmtime_error(e, &abort_reason, limits.timeout_ms)
@@ -1049,6 +1060,10 @@ fn build_scoped_config_and_redactor(
             scoped.insert(k.clone(), v.clone());
             if !is_plain_config_key(k) {
                 redactor.register_secret(v.clone());
+                // Connectors and secret headers use the value without surrounding whitespace.
+                if v.trim().len() != v.len() {
+                    redactor.register_secret(v.trim());
+                }
             }
         }
     }
