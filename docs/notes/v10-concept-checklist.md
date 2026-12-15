@@ -13,7 +13,7 @@ RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated 
 - [ ] **Host resource bounds:** capped and swept approval/session/task stores; HTTP body limits; max frame length for bridged peers (requirements §10.3).
 - [ ] **Recorded decisions:** Legacy STDIO bridge as host-level process execution (ADR 0004); policy without an active profile (ADR 0006).
 - [ ] **Encrypted host secret store:** `wasmcp-secrets` crate adapted from `wasm_config-mgr` (WCFG, AES-256-GCM, Argon2id, `zeroize`, `subtle`); `secret:<name>` references in host config; manifest `secret_keys` (ADR 0007).
-- [ ] **Risk class per component:** computed from the manifest (L0 read-only … L4 host/process access), shown in `wasmcp list/info` and at install (strategic roadmap #21).
+- [x] **Risk class per component:** computed from the manifest (L0 isolated … L4 runs outside the sandbox), shown in `wasmcp list/info` and at install (strategic roadmap #21).
 - [x] **Dependency hygiene:** `cargo deny check` in CI with a `deny.toml`; upgrade `ed25519-dalek` 2.2 → 3.x to clear RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3, AVX-512 backend only, not reachable on stable).
 
 ## 1. Enterprise Policy Engine, RBAC & Multi-User Tenancy (`crates/wasmcp-policy`, `crates/wasmcp-cli`)

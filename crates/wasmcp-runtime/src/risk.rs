@@ -100,7 +100,8 @@ impl fmt::Display for RiskAssessment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({})", self.class.as_str(), self.class.meaning())?;
         if !self.reasons.is_empty() {
-            write!(f, ": {}", self.reasons.join("; "))?;
+            // The texts come from the manifest and must not control the terminal.
+            write!(f, ": {}", self.reasons.join("; ").escape_debug())?;
         }
         Ok(())
     }

@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Computed Component Risk Class (`crates/wasmcp-runtime/src/risk.rs`, `crates/wasmcp-cli`):**
+  - Added `RiskClass` (`L0`–`L4`) and `RiskAssessment::of(&Permissions)`, computed on demand from the installed manifest's permissions (including `--allow-outbound` and `--db-mode` install overrides) with every matching reason.
+  - `wasmcp install` and `wasmcp info` print the class, its meaning, and its reasons; `wasmcp list` prints the class per tool (`L4` for Legacy STDIO bridges, `-` for remote servers and A2A lifecycle tools). The class is informational only and enforces nothing.
+
 - **Secret Handles & Dual Tool ABI `wasmcp:tool@0.4.0` / `0.3.0` (`wit/`, `crates/wasmcp-runtime`, `crates/wasmcp-cli`, `crates/wasmcp-telemetry`, `components/*`, ADR 0007, ADR 0013):**
   - Bumped `wit/wasmcp-tool.wit` to `wasmcp:tool@0.4.0` (`config.is-set`, `http.secret-format` [`prefixed`, `basic`], `http.secret-header`, and `http-request.secret-headers`) and froze `wit/wasmcp-tool-0.3.wit` (`wasmcp:tool@0.3.0`, kept until `v1.0` at the earliest).
   - Updated the runtime linker and engine to detect and run both `wasmcp:tool@0.4.0` and `wasmcp:tool@0.3.0` from the exported interface under the same limits, permissions, dry-run rules, and error handling; components exporting neither are refused at install with an error naming both versions.
@@ -130,6 +134,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - **Breaking Change:** Enabled `#[serde(deny_unknown_fields)]` on `.wasmcp.toml` structs and on manifest `[permissions.sqlite]` database entries (`SqliteDatabasePermission`), rejecting unknown tables, keys, or database fields (including typos and extra fields).
 
 ### Changed
+
+- **`wasmcp list` Output Column (`crates/wasmcp-cli`):**
+  - **Behavior change:** `wasmcp list` now prints the risk class as a new fourth tab-separated column before the description (`<tool>\t<component>\t[<access level>]\t<class>\t<description>`). Scripts that read the description from column 4 must be updated to read column 5.
 
 - **Secret Reference Prefix Reserved in `config.toml` (`crates/wasmcp-dispatcher`, ADR 0007):**
   - **Behavior change:** A plaintext string value in `~/.wasmcp/config.toml` starting with `secret:` (case-insensitive, ignoring leading whitespace) is now treated as a secret reference and fails startup if it is malformed, placed in a field that does not accept secret references, or cannot be resolved from the store (previously any literal string was accepted).

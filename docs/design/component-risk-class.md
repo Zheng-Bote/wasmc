@@ -40,7 +40,7 @@ Decisions:
 - `list`: a new column before the description: `<tool>\t<component>\t[<access level>]\t<class>\t<description>`. Scripts that read the description as the fourth column must be adapted.
 - `list` decides by `ToolSource`: local components use their installed manifest, `LegacyStdio` is `L4`, every other source is `-`.
 
-Reasons contain paths, database aliases and `host:port` entries of the manifest, and no configuration values.
+Reasons contain paths, database aliases and `host:port` entries of the manifest, and no configuration values. Control characters are escaped, because a manifest can come from a third party.
 
 ## 3. Documentation — AC-4
 

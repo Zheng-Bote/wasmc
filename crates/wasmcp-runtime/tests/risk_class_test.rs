@@ -89,3 +89,25 @@ fn test_risk_class_of_builtin_components() {
         );
     }
 }
+
+// component-risk-class AC-2: manifest texts cannot forge output lines or control the terminal
+#[test]
+fn test_risk_assessment_escapes_control_characters() {
+    let text = assess(
+        "[permissions.filesystem]\nread = [\"$WORKSPACE\\nrisk: L0 (isolated)\\u001b[2K\\u202e\"]\n",
+    )
+    .to_string();
+    assert!(!text.contains(['\n', '\u{1b}', '\u{202e}']), "{text:?}");
+}
+
+// component-risk-class AC-4: the README explains every class with the meaning that the CLI prints
+#[test]
+fn test_readme_documents_every_risk_class() {
+    use RiskClass::{L0, L1, L2, L3, L4};
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let readme = std::fs::read_to_string(path).expect("readme");
+    for class in [L0, L1, L2, L3, L4] {
+        let row = format!("| `{}` | {} |", class.as_str(), class.meaning());
+        assert!(readme.contains(&row), "{row}");
+    }
+}

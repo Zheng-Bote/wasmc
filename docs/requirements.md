@@ -721,6 +721,22 @@ Guest components are metered by fuel, memory, and epoch deadlines (§7.4). The h
 
 When no Agent Profile is active (`--profile`, host config, or workspace `default_profile`), the runtime exposes all installed tools and still requires HITL approval for `destructive` and `requires_approval` tools. This permissive single-user default is a recorded decision (ADR 0006); the v1.0 policy engine adds an opt-in host-wide `deny`-by-default fallback.
 
+## 10.5 Component Risk Class
+
+`wasmcp` computes a risk class (`L0`–`L4`) on demand from the installed manifest's declared permissions (including install overrides `--allow-outbound` and `--db-mode`). The highest matching class applies:
+
+| Class | Meaning | Rule |
+|---|---|---|
+| `L0` | isolated | None of the permissions below |
+| `L1` | reads local data | Filesystem read, a `read_only` SQLite or PostgreSQL database, or private persistent state |
+| `L2` | changes data or uses the network | Filesystem write, a `read_write` SQLite or PostgreSQL database, or outbound network (including loopback targets) |
+| `L3` | can pass local data on | Outbound network together with any filesystem or database permission (private persistent state does not count) |
+| `L4` | runs outside the sandbox | `permissions.process.execute = true` (refused by the runtime, classified so such a manifest never appears harmless), or a Legacy STDIO bridge (ADR 0004) |
+
+- **Computed, never stored:** Derived from the installed manifest so it cannot contradict declared permissions. Because `.wasmcp.toml` can only narrow permissions, the class is an upper bound. A tool's self-reported `access_level` does not affect the class.
+- **Visibility:** Shown with its meaning and reasons (paths, database aliases, and `host:port` entries; never config values) at `wasmcp install` and in `wasmcp info`, and as column 4 of `wasmcp list` (`<tool>\t<component>\t[<access level>]\t<class>\t<description>`). Remote MCP/A2A servers and A2A lifecycle tools show `-` because the host does not know their permissions.
+- **Limits:** The risk class is informational only—it enforces no permission, policy, or approval rule, and says nothing about code or publisher trust.
+
 ---
 
 # 11. Tool Lifecycle
@@ -1167,7 +1183,7 @@ Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, te
 - Concrete loopback ports in built-in connector manifests and outbound allowlist validation in `validate`/`sign`/`install` (§10.2 layer 6) (done); Linux `aarch64` added to the CI matrix (§5, §21) (done)
 - Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006)
 - Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`; `wasmcp secrets init | set | rm | list` with hidden terminal input via `rpassword`, ADR 0012), `secret:<name>` references in `config.toml`, `SecretString` memory/`Debug` hygiene, and constant-time token comparison via `subtle` (ADR 0007 decisions 1–3, 5) (done); manifest `[config] secret_keys`, `wasmcp:tool@0.4.0` secret handles (`config.is-set`, `secret-headers` with `prefixed`/`basic`, response redaction) next to frozen `wasmcp:tool@0.3.0`, `security.secret_read_deprecated` warnings, and migration of all built-in tool components and connectors (ADR 0007 decision 4, ADR 0013) (done)
-- Computed risk class per component (L0–L4) in `wasmcp list/info`; `cargo deny` in CI; `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620)
+- Computed risk class per component (L0–L4) at `wasmcp install` and in `wasmcp list`/`info` (§10.5) (done); `cargo deny` in CI; `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620)
 
 ## Version 1.0 — Enterprise Multi-Agent Platform (Local / Standalone / Self-Hosted)
 - Enterprise policy engine (declarative `allow`/`deny`/`escalate` rules with `matched_rule_name` + `reason`, optional progressive trust & asymmetric auto-demotion preserving permanent HITL sovereignty boundaries), RBAC, and multi-user tenancy
