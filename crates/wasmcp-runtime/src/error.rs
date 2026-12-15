@@ -1,4 +1,5 @@
 use thiserror::Error;
+use wasmcp_telemetry::Redactor;
 
 /// Structured runtime error categories aligned with `docs/requirements.md` §13.2.
 #[derive(Debug, Error)]
@@ -53,6 +54,32 @@ pub enum RuntimeError {
 }
 
 impl RuntimeError {
+    /// Replaces every secret known to `redactor` in the texts a guest can influence.
+    #[must_use]
+    pub fn redacted(self, redactor: &Redactor) -> Self {
+        let clean = |text: String| redactor.redact_str(&text);
+        match self {
+            Self::Manifest(m) => Self::Manifest(clean(m)),
+            Self::Load(m) => Self::Load(clean(m)),
+            Self::Integrity(m) => Self::Integrity(clean(m)),
+            Self::Permission(m) => Self::Permission(clean(m)),
+            Self::Cancelled(m) => Self::Cancelled(clean(m)),
+            Self::ResourceLimit(m) => Self::ResourceLimit(clean(m)),
+            Self::GuestTrap(m) => Self::GuestTrap(clean(m)),
+            Self::Invocation {
+                code,
+                message,
+                retryable,
+            } => Self::Invocation {
+                code: clean(code),
+                message: clean(message),
+                retryable,
+            },
+            Self::Serialization(m) => Self::Serialization(clean(m)),
+            other @ (Self::Timeout { .. } | Self::Io(_)) => other,
+        }
+    }
+
     /// Returns the standardized error category name from `docs/requirements.md` §13.2.
     #[must_use]
     pub fn category(&self) -> &'static str {

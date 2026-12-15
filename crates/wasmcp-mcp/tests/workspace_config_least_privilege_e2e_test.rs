@@ -109,7 +109,7 @@ fn dispatcher(
             (
                 id.to_owned(),
                 cfg.into_iter()
-                    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                    .map(|(k, v)| (k.to_owned(), v.into()))
                     .collect(),
             )
         })

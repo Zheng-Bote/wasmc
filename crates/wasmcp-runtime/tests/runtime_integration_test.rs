@@ -506,9 +506,9 @@ optional_keys = ["region"]
     assert!(matches!(missing_err, RuntimeError::Manifest(_)));
 
     let host_config = HashMap::from([
-        ("api_token".to_owned(), "tok-secret-value-123".to_owned()),
-        ("region".to_owned(), "eu-central-1".to_owned()),
-        ("undeclared_secret".to_owned(), "must-not-leak".to_owned()),
+        ("api_token".to_owned(), "tok-secret-value-123".into()),
+        ("region".to_owned(), "eu-central-1".into()),
+        ("undeclared_secret".to_owned(), "must-not-leak".into()),
     ]);
 
     let required_res = block_on(engine.call_tool(ExecutionRequest {
@@ -823,7 +823,7 @@ required_keys = ["api_token"]
     install_with_manifest(&registry, &engine, valid_fixture_wasm(), manifest).expect("install");
 
     let secret = "my-injected-secret-987654";
-    let host_config = HashMap::from([("api_token".to_owned(), secret.to_owned())]);
+    let host_config = HashMap::from([("api_token".to_owned(), secret.into())]);
 
     let res = block_on(engine.call_tool(ExecutionRequest {
         registry: &registry,
@@ -968,4 +968,55 @@ requires_approval = true
         .apply_tool_overrides(&locked.tools)
         .expect_err("unknown tool override must fail");
     assert!(matches!(err, RuntimeError::Manifest(_)));
+}
+
+// encrypted-secret-store AC-6: an error returned by a component reaches the caller without config values
+#[test]
+fn test_component_error_is_redacted_for_caller() {
+    let tmp = TempDir::new().expect("tempdir");
+    let registry = Registry::open(tmp.path()).expect("open registry");
+    let engine = RuntimeEngine::new(Arc::new(BufferSink::new())).expect("create engine");
+    let manifest = r#"
+id = "config-tool"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+
+[config]
+required_keys = ["api_token"]
+optional_keys = ["tool_mode"]
+"#;
+    install_with_manifest(&registry, &engine, valid_fixture_wasm(), manifest)
+        .expect("install config-tool");
+    let fail_with = |leak_key: &str| {
+        block_on(engine.call_tool(ExecutionRequest {
+            registry: &registry,
+            component_id: "config-tool".to_owned(),
+            tool_name: "fail_domain".to_owned(),
+            input_json: format!(r#"{{"retryable":true,"leak_key":"{leak_key}"}}"#),
+            context: default_ctx(),
+            workspace_dir: None,
+            host_config: HashMap::from([
+                ("api_token".to_owned(), "leaky-value-77".into()),
+                ("tool_mode".to_owned(), "fail".into()),
+            ]),
+            cancel: CancellationHandle::new(),
+            sqlite_overrides: Vec::new(),
+        }))
+        .expect_err("domain error")
+    };
+    let err = fail_with("api_token");
+    assert!(matches!(
+        err,
+        RuntimeError::Invocation {
+            retryable: true,
+            ..
+        }
+    ));
+    let shown = format!("{err} {err:?}");
+    assert!(shown.contains("failure for [REDACTED]"), "{shown}");
+    assert!(!shown.contains("leaky-value-77"), "{shown}");
+
+    // A mode is no secret: neither its value nor other text that contains it is cut.
+    let shown = fail_with("tool_mode").to_string();
+    assert!(shown.contains("domain failure for fail"), "{shown}");
 }

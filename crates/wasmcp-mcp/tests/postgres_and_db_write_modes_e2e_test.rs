@@ -668,7 +668,7 @@ fn test_postgres_and_sqlite_default_read_only_enforcement() {
             "postgres".to_owned(),
             HashMap::from([(
                 "postgres_url".to_owned(),
-                format!("postgres://tester:pgpass@{pg_addr}/appdb?sslmode=disable"),
+                format!("postgres://tester:pgpass@{pg_addr}/appdb?sslmode=disable").into(),
             )]),
         );
 
@@ -866,7 +866,7 @@ fn test_postgres_and_sqlite_opt_in_read_write_profiles_hitl_and_validation() {
             "postgres".to_owned(),
             HashMap::from([(
                 "postgres_url".to_owned(),
-                format!("postgres://tester:pgpass@{pg_addr}/appdb?sslmode=disable"),
+                format!("postgres://tester:pgpass@{pg_addr}/appdb?sslmode=disable").into(),
             )]),
         );
 
@@ -1167,7 +1167,7 @@ fn test_postgres_uri_and_password_redaction() {
         let mut components = BTreeMap::new();
         components.insert(
             "postgres".to_owned(),
-            HashMap::from([("postgres_url".to_owned(), uri.clone())]),
+            HashMap::from([("postgres_url".to_owned(), uri.clone().into())]),
         );
 
         let disp = Dispatcher::new(DispatcherConfig {

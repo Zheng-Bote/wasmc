@@ -2,6 +2,7 @@ pub mod a2a;
 pub mod frame;
 pub mod legacy_stdio;
 pub mod remote_mcp;
+mod secret_refs;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -26,7 +27,9 @@ use wasmcp_runtime::{
     ExecutionRequest, InvocationContext, Limits, Registry, RuntimeEngine, RuntimeError,
     ToolMetadata,
 };
-use wasmcp_telemetry::{EventType, LogLevel, TelemetryEvent, TelemetrySink, resource_limit_event};
+use wasmcp_telemetry::{
+    EventType, LogLevel, SecretString, TelemetryEvent, TelemetrySink, resource_limit_event,
+};
 
 pub use a2a::{
     A2aBridge, A2aCallResult, A2aClient, A2aClientError, A2aErrorKind, A2aSendRequest,
@@ -40,16 +43,17 @@ pub use remote_mcp::{
     DiscoveredRemoteTool, MCP_SESSION_ID_HEADER, REMOTE_MCP_PROTOCOL_VERSION, RemoteCallResult,
     RemoteMcpClient, RemoteMcpServerConfig,
 };
+pub use secret_refs::SECRETS_KEY_ENV;
 
 /// Host-managed component configuration, secrets, remote MCP, legacy STDIO bridges, and remote A2A peers (`~/.wasmcp/config.toml`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct HostConfigFile {
     /// Host-wide default Agent Profile; takes precedence over a workspace `default_profile`
     /// (ADR 0006 decision 3, requirements §7.5 rule 6).
     #[serde(default)]
     pub default_profile: Option<String>,
     #[serde(default)]
-    pub components: BTreeMap<String, HashMap<String, String>>,
+    pub components: BTreeMap<String, HashMap<String, SecretString>>,
     #[serde(default)]
     pub remote_mcp: BTreeMap<String, RemoteMcpServerConfig>,
     #[serde(default)]
@@ -59,17 +63,58 @@ pub struct HostConfigFile {
     /// Host-only resource bounds (`[limits]`, ADR 0011).
     #[serde(default)]
     pub limits: HostLimits,
+    /// Secret store settings (`[secrets]`, ADR 0007).
+    #[serde(default)]
+    pub secrets: SecretsConfig,
+}
+
+/// `[secrets]` in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SecretsConfig {
+    /// Absolute path of the master key file (default `<registry>/secrets.key`).
+    #[serde(default)]
+    pub key_file: Option<PathBuf>,
 }
 
 impl HostConfigFile {
     /// Parses and validates a `config.toml` document.
     pub fn parse_toml(raw: &str) -> Result<Self, DispatcherError> {
-        let parsed: Self = toml::from_str(raw).map_err(|e| {
+        // The parser quotes the source line, and serde quotes the offending value. Both may be
+        // a plaintext secret, so only the line and texts without values are reported.
+        let invalid = |e: &toml::de::Error, message: &str| {
+            let line = e
+                .span()
+                .and_then(|span| raw.get(..span.start))
+                .map_or(1, |before| before.matches('\n').count() + 1);
             DispatcherError::Policy(PolicyError::Manifest(format!(
-                "invalid host config.toml: {e}"
+                "invalid host config.toml (line {line}): {message}"
             )))
+        };
+        let doc: toml::Value = toml::from_str(raw).map_err(|e| invalid(&e, "not valid TOML"))?;
+        secret_refs::check_positions(&doc)?;
+        let parsed: Self = toml::from_str(raw).map_err(|e| {
+            let message = e.message();
+            let names_only =
+                message.starts_with("missing field") || message.starts_with("unknown field");
+            invalid(
+                &e,
+                if names_only {
+                    message
+                } else {
+                    "a value has the wrong type or is not allowed here"
+                },
+            )
         })?;
         parsed.limits.validate()?;
+        if let Some(path) = &parsed.secrets.key_file
+            && !path.is_absolute()
+        {
+            return Err(DispatcherError::Policy(PolicyError::Manifest(format!(
+                "invalid host config.toml: `secrets.key_file` must be an absolute path, got `{}`",
+                path.display()
+            ))));
+        }
         for (name, remote) in &parsed.remote_mcp {
             remote.validate(name)?;
         }
@@ -88,12 +133,14 @@ impl HostConfigFile {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let raw = fs::read_to_string(&path).map_err(|e| {
-            DispatcherError::Policy(PolicyError::Manifest(format!(
-                "failed to read `{}`: {e}",
-                path.display()
-            )))
-        })?;
+        let raw = fs::read_to_string(&path)
+            .map(SecretString::from)
+            .map_err(|e| {
+                DispatcherError::Policy(PolicyError::Manifest(format!(
+                    "failed to read `{}`: {e}",
+                    path.display()
+                )))
+            })?;
         Self::parse_toml(&raw)
     }
 }
@@ -433,6 +480,7 @@ impl Dispatcher {
     /// Builds a synchronous local-only `Dispatcher` from the local `Registry`, checking
     /// namespace collisions and validating the active `AgentProfile` and guardrail configs.
     pub fn new(cfg: DispatcherConfig) -> Result<Self, DispatcherError> {
+        cfg.host_config.ensure_resolved()?;
         Self::build_with_external(cfg, Vec::new(), Vec::new(), Vec::new(), BTreeMap::new())
     }
 
@@ -443,6 +491,7 @@ impl Dispatcher {
     /// Unreachable, crashing, or timed-out external servers emit a structured `WARN` telemetry
     /// event and are skipped rather than aborting startup.
     pub async fn new_async(cfg: DispatcherConfig) -> Result<Self, DispatcherError> {
+        cfg.host_config.ensure_resolved()?;
         validate_workspace(&cfg)?;
 
         let mut remote_set: JoinSet<Result<DiscoveredRemoteBatch, (String, String)>> =
@@ -1625,7 +1674,11 @@ impl Dispatcher {
                         ),
                         _ => (Vec::new(), Vec::new()),
                     };
-                    merged_config.extend(ws_config);
+                    merged_config.extend(
+                        ws_config
+                            .into_iter()
+                            .map(|(k, v)| (k, SecretString::from(v))),
+                    );
 
                     let input_json = serde_json::to_string(&req.arguments).map_err(|e| {
                         DispatcherError::Runtime(RuntimeError::Serialization(e.to_string()))

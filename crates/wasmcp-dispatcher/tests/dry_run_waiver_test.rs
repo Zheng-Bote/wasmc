@@ -68,6 +68,7 @@ fn host_config(
         legacy_stdio,
         remote_a2a,
         limits: Default::default(),
+        secrets: Default::default(),
         default_profile: None,
     }
 }

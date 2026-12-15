@@ -27,7 +27,8 @@
           "adr/0008-local-approval-channel",
           "adr/0009-approval-socket-permissions-without-umask",
           "adr/0010-host-enforced-dry-runs",
-          "adr/0011-host-resource-bounds"
+          "adr/0011-host-resource-bounds",
+          "adr/0012-hidden-terminal-input"
         ]
       }
     ]

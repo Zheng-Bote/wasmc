@@ -152,7 +152,7 @@ databases = [{{ alias = "pg", config_key = "pg_url", mode = "read_write" }}]
     fn call(&self, tool: &str, input: &str, dry_run: bool) -> Result<String, RuntimeError> {
         let host_config = HashMap::from([(
             "pg_url".to_owned(),
-            "postgres://probe:probe@127.0.0.1:1/probe".to_owned(),
+            "postgres://probe:probe@127.0.0.1:1/probe".into(),
         )]);
         block_on(self.engine.call_tool(ExecutionRequest {
             registry: &self.registry,

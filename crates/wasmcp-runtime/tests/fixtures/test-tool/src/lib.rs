@@ -215,9 +215,14 @@ impl Guest for TestTool {
             }
             "fail_domain" => {
                 let retryable = input_json.contains("true");
+                // A careless component that puts a config value into its error.
+                let leaked = extract_json_string(&input_json, "leak_key")
+                    .and_then(|key| config::get(&key))
+                    .map(|value| format!(" for {value}"))
+                    .unwrap_or_default();
                 Err(ToolError {
                     code: "E_DOMAIN".to_owned(),
-                    message: "simulated domain failure".to_owned(),
+                    message: format!("simulated domain failure{leaked}"),
                     retryable,
                 })
             }

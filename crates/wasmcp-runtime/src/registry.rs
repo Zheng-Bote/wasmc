@@ -166,7 +166,7 @@ impl Registry {
     }
 
     /// Permission problems of the registry root (must not be group/other accessible) and of
-    /// `config.toml` (at most `0600`). Always empty on non-Unix platforms.
+    /// `config.toml`, `secrets.wcfg` and `secrets.key` (at most `0600`). Always empty on non-Unix platforms.
     #[must_use]
     pub fn permission_problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
@@ -183,15 +183,17 @@ impl Registry {
                     self.root.display()
                 ));
             }
-            let config = self.root.join("config.toml");
-            if let Some(mode) = mode_of(&config)
-                && mode & 0o177 != 0
-            {
-                problems.push(format!(
-                    "`{}` has mode {mode:o}; expected 600 (chmod 600 {})",
-                    config.display(),
-                    config.display()
-                ));
+            for name in ["config.toml", "secrets.wcfg", "secrets.key"] {
+                let file = self.root.join(name);
+                if let Some(mode) = mode_of(&file)
+                    && mode & 0o177 != 0
+                {
+                    problems.push(format!(
+                        "`{}` has mode {mode:o}; expected 600 (chmod 600 {})",
+                        file.display(),
+                        file.display()
+                    ));
+                }
             }
         }
         problems

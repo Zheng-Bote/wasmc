@@ -1,4 +1,5 @@
 mod approvals;
+mod secrets;
 
 use std::env;
 use std::fs;
@@ -25,7 +26,9 @@ use wasmcp_runtime::{
     ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine, SigningKeyPair,
     canonical_manifest_sha256, canonical_manifest_sha256_of_value, compute_sha256_hex,
 };
-use wasmcp_telemetry::{EventType, LogLevel, StderrSink, TelemetryEvent, TelemetrySink};
+use wasmcp_telemetry::{
+    EventType, LogLevel, Redactor, SecretString, StderrSink, TelemetryEvent, TelemetrySink,
+};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -206,6 +209,11 @@ enum Commands {
         #[command(subcommand)]
         command: approvals::ApprovalsCommand,
     },
+    /// Manage the encrypted secret store used by `secret:<name>` in `config.toml` (ADR 0007).
+    Secrets {
+        #[command(subcommand)]
+        command: secrets::SecretsCommand,
+    },
     /// Generate a fresh Ed25519 signing keypair (`signing.key` with 0600 perms + `signing.pub`).
     Keygen {
         /// Output directory where `signing.key` and `signing.pub` will be written.
@@ -331,6 +339,18 @@ fn resolve_profile_name(
     cli.or(host_default)
         .or(workspace_default)
         .map(ToOwned::to_owned)
+}
+
+/// Returns a `stderr` sink that redacts every resolved secret in all events, or `current` if
+/// there is none.
+fn redacting_sink(
+    current: Arc<dyn TelemetrySink>,
+    resolved: Vec<SecretString>,
+) -> Arc<dyn TelemetrySink> {
+    if resolved.is_empty() {
+        return current;
+    }
+    Arc::new(StderrSink::with_redactor(Redactor::with_secrets(resolved)))
 }
 
 /// Treats empty or whitespace-only tokens as unset.
@@ -464,8 +484,8 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 ..GuardrailConfig::default()
             };
             let engine_cfg = build_engine_config(pooling, pool_size);
-            let host_config =
-                HostConfigFile::load_optional(&registry_root).map_err(|e| e.to_string())?;
+            let (host_config, resolved) = secrets::load_host_config(&registry_root)?;
+            let telemetry = redacting_sink(telemetry, resolved);
             let limits = host_config.limits;
             let approval_store = Arc::new(
                 ApprovalStore::with_telemetry(Arc::clone(&telemetry))
@@ -699,6 +719,8 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 ..GuardrailConfig::default()
             };
             let engine_cfg = build_engine_config(pooling, pool_size);
+            let (host_config, resolved) = secrets::load_host_config(&registry_root)?;
+            let telemetry = redacting_sink(telemetry, resolved);
             let dispatcher = build_dispatcher(
                 &registry_root,
                 profile.as_deref(),
@@ -708,8 +730,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 HostServices {
                     approval_store: Arc::new(ApprovalStore::new()),
                     telemetry,
-                    host_config: HostConfigFile::load_optional(&registry_root)
-                        .map_err(|e| e.to_string())?,
+                    host_config,
                 },
             )
             .await?;
@@ -821,6 +842,8 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Commands::List { profile, workspace } => {
+            let (host_config, resolved) = secrets::load_host_config(&registry_root)?;
+            let telemetry = redacting_sink(telemetry, resolved);
             let dispatcher = build_dispatcher(
                 &registry_root,
                 profile.as_deref(),
@@ -830,8 +853,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 HostServices {
                     approval_store: Arc::new(ApprovalStore::new()),
                     telemetry,
-                    host_config: HostConfigFile::load_optional(&registry_root)
-                        .map_err(|e| e.to_string())?,
+                    host_config,
                 },
             )
             .await?;
@@ -992,8 +1014,9 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             }
             println!("permissions: ok (registry root 0700, config.toml at most 0600)");
             let installed = registry.list().map_err(|e| e.to_string())?;
-            let host_config =
-                HostConfigFile::load_optional(&registry_root).map_err(|e| e.to_string())?;
+            let (host_config, resolved) = secrets::load_host_config(&registry_root)?;
+            secrets::check_configured_key_file(&host_config)?;
+            println!("secrets:  ok ({} references resolved)", resolved.len());
             let workspace_config = match workspace.as_deref() {
                 Some(dir) => WorkspaceConfig::discover(dir).map_err(|e| e.to_string())?,
                 None => None,
@@ -1091,6 +1114,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             Ok(())
         }
         Commands::Approvals { command } => approvals::run(&registry_root, command).await,
+        Commands::Secrets { command } => secrets::run(&registry_root, command),
         Commands::Keygen { out } => {
             fs::create_dir_all(&out)
                 .map_err(|e| format!("failed to create key output dir `{}`: {e}", out.display()))?;

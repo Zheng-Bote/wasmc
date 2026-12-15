@@ -126,8 +126,8 @@ fn test_agent_tool_dispatcher_and_mcp_guardrails_e2e() {
         components.insert(
             "ref-agent".to_owned(),
             HashMap::from([
-                ("agent_persona".to_owned(), "sec-ops".to_owned()),
-                ("agent_secret".to_owned(), secret.to_owned()),
+                ("agent_persona".to_owned(), "sec-ops".into()),
+                ("agent_secret".to_owned(), secret.into()),
             ]),
         );
 
@@ -145,6 +145,7 @@ fn test_agent_tool_dispatcher_and_mcp_guardrails_e2e() {
                     legacy_stdio: BTreeMap::new(),
                     remote_a2a: BTreeMap::new(),
                     limits: Default::default(),
+                    secrets: Default::default(),
                     default_profile: None,
                 },
                 approval_store: Arc::new(ApprovalStore::new()),
@@ -221,6 +222,7 @@ max_access_level = "read_only"
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -256,6 +258,7 @@ max_access_level = "read_only"
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),

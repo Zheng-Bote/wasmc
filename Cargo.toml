@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/wasmcp-cli",
     "crates/wasmcp-telemetry",
+    "crates/wasmcp-secrets",
     "crates/wasmcp-runtime",
     "crates/wasmcp-policy",
     "crates/wasmcp-dispatcher",
@@ -41,6 +42,7 @@ all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
 wasmcp-telemetry = { version = "0.3.1", path = "crates/wasmcp-telemetry" }
+wasmcp-secrets = { version = "0.3.1", path = "crates/wasmcp-secrets" }
 wasmcp-runtime = { version = "0.3.1", path = "crates/wasmcp-runtime" }
 wasmcp-policy = { version = "0.3.1", path = "crates/wasmcp-policy" }
 wasmcp-dispatcher = { version = "0.3.1", path = "crates/wasmcp-dispatcher" }
@@ -68,6 +70,11 @@ thiserror = "2.0.21"
 jsonschema = "0.65.0"
 regex = "1"
 getrandom = "0.4"
+aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+zeroize = { version = "1.9", features = ["serde"] }
+subtle = "2.6"
+rpassword = "7.5"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 syn = { version = "2", features = ["full"] }
 quote = "1.0.47"

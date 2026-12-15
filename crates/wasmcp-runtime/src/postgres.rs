@@ -10,7 +10,7 @@ use serde_json::{Map, Value as JsonValue, json};
 use tokio_postgres::types::{IsNull, ToSql, Type, private::BytesMut};
 use tokio_postgres::{Client, NoTls, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
-use wasmcp_telemetry::Redactor;
+use wasmcp_telemetry::{Redactor, SecretString};
 
 use crate::error::RuntimeError;
 use crate::manifest::{PostgresMode, PostgresPermissions};
@@ -20,7 +20,7 @@ use crate::manifest::{PostgresMode, PostgresPermissions};
 pub struct ScopedPostgresDb {
     pub alias: String,
     pub config_key: String,
-    pub connection_uri: Option<String>,
+    pub connection_uri: Option<SecretString>,
     pub mode: PostgresMode,
 }
 
@@ -42,7 +42,7 @@ impl fmt::Debug for ScopedPostgresDb {
 /// and registers every URI and embedded password in `redactor` before any query or log runs.
 pub fn resolve_postgres_databases(
     permissions: &PostgresPermissions,
-    host_config: &HashMap<String, String>,
+    host_config: &HashMap<String, SecretString>,
     redactor: &mut Redactor,
 ) -> Result<HashMap<String, ScopedPostgresDb>, RuntimeError> {
     let mut resolved = HashMap::with_capacity(permissions.databases.len());
@@ -63,7 +63,7 @@ pub fn resolve_postgres_databases(
 
         let uri = host_config
             .get(config_key)
-            .map(|s| s.trim().to_owned())
+            .map(|s| SecretString::from(s.trim()))
             .filter(|s| !s.is_empty());
 
         if let Some(ref raw_uri) = uri {
@@ -260,7 +260,7 @@ pub async fn execute_mutation(
         .map_err(|e| redactor.redact_str(&e))
 }
 
-fn require_connection_uri(db: &ScopedPostgresDb) -> Result<String, String> {
+fn require_connection_uri(db: &ScopedPostgresDb) -> Result<SecretString, String> {
     db.connection_uri.clone().ok_or_else(|| {
         format!(
             "missing host config key `{}` for postgres alias `{}`",

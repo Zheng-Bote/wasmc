@@ -76,7 +76,7 @@ flowchart TD
 | **1. Scoped WASI & Integrity** | SHA-256 pinning of `.wasm`, AOT `.cwasm` and canonical manifest in `~/.wasmcp/registry.lock`, verified on load into the component cache (a tampered `.cwasm` is recompiled, never executed; a modified manifest is refused); `0700` registry root checked by `wasmcp doctor`; explicit `$WORKSPACE` & `/state` preopens, egress `host:port` allowlists for `wasmcp:http` (validated by `validate`/`sign`/`install`; concrete loopback ports in built-in connectors, overridable via `--allow-outbound`), `process.execute = false` | Install & `wasmcp-runtime` |
 | **2. Role Separation & Kill Switch** | Named Agent Profiles (`--profile <name>`) with mutually exclusive `enabled_tools` / `disabled_tools`, `max_access_level`, plus runtime `--read-only-mode` kill switch | Load-time, `wasmcp-policy` & `wasmcp-dispatcher` |
 | **3. Resource & Resilience Guardrails** | Strict JSON Schema (`additionalProperties: false`), per-tool Circuit Breakers & Rate Limiters, Tool Shadowing (`--shadow`), fuel/memory/Epoch timeouts (`notifications/cancelled`), `max_output_bytes` truncation | `wasmcp-policy`, `wasmcp-dispatcher` & `wasmcp-runtime` |
-| **4. Credential Isolation & HTTP Hardening** | Host-injected secrets (`wasmcp:config`, remote `bearer_token`, legacy `secrets`) automatically redacted via `Redactor`; fail-closed non-loopback listeners with constant-time Bearer auth (`--mcp-bearer-token`, `--a2a-bearer-token`, `--admin-bearer-token`), `1 MiB` body limit (`413`), `Origin` DNS-rebinding guard (`403 Forbidden`); host-only `[legacy_stdio.*]` opt-in | `wasmcp-runtime`, `wasmcp-dispatcher`, `wasmcp-mcp`, `wasmcp-telemetry` |
+| **4. Credential Isolation & HTTP Hardening** | Encrypted host secret store (`wasmcp-secrets`, `secrets.wcfg`, `secret:<name>` references) with `SecretString` memory/Debug hygiene; host-injected secrets (`wasmcp:config`, remote `bearer_token`, legacy `secrets`) automatically redacted via `Redactor`; fail-closed non-loopback listeners with `subtle` constant-time Bearer auth (`--mcp-bearer-token`, `--a2a-bearer-token`, `--admin-bearer-token`), `1 MiB` body limit (`413`), `Origin` DNS-rebinding guard (`403 Forbidden`); host-only `[legacy_stdio.*]` opt-in (`WASMCP_SECRETS_KEY` blocked from `inherit_env`) | `wasmcp-secrets`, `wasmcp-runtime`, `wasmcp-dispatcher`, `wasmcp-mcp`, `wasmcp-telemetry` |
 | **5. Tamper-Resistant HITL** | `destructive` / `requires_approval` tools return `ApprovalRequiredError` with short-lived single-use SHA-256 `approval_id` (256-bit CSPRNG nonce, fail-closed) that an operator confirms or rejects out-of-band (Admin API `GET /approvals`, `POST /approvals/{id}/confirm`, `POST /approvals/{id}/reject`, or `wasmcp approvals list \| confirm \| reject` over the per-process Unix socket `<registry>/run/approvals-<pid>.sock`); a rejection is final for that call, and the agent's own MCP channel can never decide. Approvals are bound to the execution mode (dry run vs. real; ADR 0010) | `wasmcp-policy` & `wasmcp-dispatcher` |
 | **6. Non-Fatal Containment** | Guest traps, panics, OOMs, timeouts, legacy subprocess crashes, and policy denials return MCP `isError: true` with `retryable` metadata—never crashing the host runtime | `wasmcp-runtime`, `wasmcp-dispatcher` & `wasmcp-mcp` |
 
@@ -225,6 +225,10 @@ wasmcp sign <component.wasm> --key <signing.key> [--manifest <manifest.toml>] [-
 wasmcp approvals list [--json]
 wasmcp approvals confirm <id>
 wasmcp approvals reject <id>
+wasmcp secrets init [--passphrase]
+wasmcp secrets set <name>
+wasmcp secrets list
+wasmcp secrets rm <name>
 ```
 
 `wasmcp sign` produces `wasmcp-v2` signatures over the binary **and** the canonical manifest (everything except `signature`), so a signed component's capabilities cannot be widened by editing its manifest. Older `wasmcp-v1` signatures (binary only) still install with a deprecation warning while `trusted_keys.toml` sets `require_signed = false`, and are rejected when it sets `require_signed = true`; re-sign them with `wasmcp sign`. The binding to the publisher is enforced only with `require_signed = true` and a trusted key; independently of that, a component installed with a `wasmcp-v2` signature is never replaced by an unsigned or v1-signed manifest of the same id unless it is removed first. A change to `trusted_keys.toml` takes effect on the next call, also in a running `wasmcp serve`.
@@ -255,6 +259,50 @@ wasmcp approvals reject <approval_id>
 ```
 
 Each `wasmcp serve` process listens on `<registry>/run/approvals-<pid>.sock`; `run/` is a verified `0700` directory owned by the registry owner, the socket is `0600`, and the peer UID is checked against the registry owner. `confirm` and `reject` exit non-zero when no server accepts the decision. **Unix only:** on Windows `wasmcp approvals` reports that the Admin API (`--admin-port`, `POST /approvals/{id}/confirm|reject`) must be used instead.
+
+### Encrypted Secret Store (ADR 0007, ADR 0012)
+
+Keep credentials encrypted at rest in `<registry>/secrets.wcfg` (`WCFG` container, AES-256-GCM with 34-byte authenticated header, mode `0600`, atomic updates under `secrets.lock`) and reference them from `~/.wasmcp/config.toml` as `"secret:<name>"`:
+
+```bash
+# Create an empty store (uses WASMCP_SECRETS_KEY if set, otherwise generates <registry>/secrets.key;
+# pass --passphrase to protect it with an Argon2id terminal passphrase instead)
+wasmcp secrets init
+
+# Add or replace a secret (hidden prompt on a terminal, or standard input — never a CLI argument)
+wasmcp secrets set openrouter_api_key
+wasmcp secrets set example_remote_token < /path/to/token-file
+
+# List secret names only (alphabetical order, never values) or remove a secret
+wasmcp secrets list
+wasmcp secrets rm example_remote_token
+```
+
+Reference stored secrets in `~/.wasmcp/config.toml` (allowed in `components.<id>.<key>` except keys ending in `_mode`, `_address`, `_host`, `_port` or `_model`, `remote_mcp.<n>.bearer_token`, `remote_a2a.<n>.bearer_token`, and `[legacy_stdio.<n>.secrets]`; a reference anywhere else or an unresolved reference stops startup, and configurations without references need no store or key):
+
+```toml
+[secrets]
+# Optional: absolute path to a regular, non-symlink 0600 key file (default: <registry>/secrets.key)
+# key_file = "/path/to/secrets.key"
+
+[components.openrouter-connect]
+openrouter_api_key = "secret:openrouter_api_key"
+
+[remote_mcp.example]
+url = "https://mcp.example.invalid/mcp"
+bearer_token = "secret:example_remote_token"
+```
+
+- **Key sources (checked in order; a present but unusable source is an error, never a fallback):**
+  1. `WASMCP_SECRETS_KEY` environment variable (64 hex characters; legacy STDIO bridges are blocked from inheriting it).
+  2. Key file: `[secrets] key_file` (must be an absolute path) or default `<registry>/secrets.key` (64 hex characters, regular file, not a symlink, mode `0600`).
+  3. Interactive passphrase on a terminal only (Argon2id, only for stores created with `init --passphrase`; unattended starts such as `wasmcp serve` launched by an MCP client cannot prompt).
+- **Moving an existing plaintext value into the store:**
+  1. Run `wasmcp secrets init` and back up the generated key file separately (keep it out of backups and syncs that contain `secrets.wcfg`).
+  2. Store the value with `wasmcp secrets set <name>` (via hidden prompt or standard input).
+  3. Replace the plaintext value in `~/.wasmcp/config.toml` with `"secret:<name>"`.
+  4. Verify permissions and resolution with `wasmcp doctor`.
+- **Scope and limits:** The store protects against copied files (backups, cloud or dotfile sync, copied `config.toml` or `secrets.wcfg` without the key). It does **not** protect against a process running as the same user that can read the key file or `WASMCP_SECRETS_KEY`, and a component still receives the resolved value through `wasmcp:config` until secret handles (ADR 0007 decision 4, WIT `0.4.0`) exist.
 
 ### Network Listeners & Authentication
 
@@ -287,12 +335,13 @@ Each `wasmcp serve` process listens on `<registry>/run/approvals-<pid>.sock`; `r
 │   ├── wasmcp-tool.wit       # Canonical wasmcp:tool@0.3.0 WIT contracts
 │   └── wasmcp-agent.wit      # Canonical wasmcp:agent@0.2.0 local AgentTool WIT contract
 ├── crates/
-│   ├── wasmcp-cli/           # `wasmcp` CLI binary entrypoint (serve, call, install, validate, doctor, keygen, sign)
+│   ├── wasmcp-cli/           # `wasmcp` CLI binary entrypoint (serve, call, install, validate, doctor, approvals, secrets, keygen, sign)
 │   ├── wasmcp-mcp/           # MCP STDIO & Streamable HTTP, A2A Gateway (Agent Card + SSE), Admin & Session API
 │   ├── wasmcp-policy/        # Profiles, Topologies (DAG/Overlap), Sessions, Circuit Breaker, Rate Limit, Shadow, HITL
 │   ├── wasmcp-dispatcher/    # Unified catalog (Tool/Agent WASM + Remote MCP + Legacy STDIO + Remote A2A), routing
 │   ├── wasmcp-runtime/       # Wasmtime 51 (on-demand & pooling), SHA-256 + Ed25519 signing, WASI P2, SQLite, PostgreSQL & HTTP
-│   ├── wasmcp-telemetry/     # Structured JSON stderr telemetry & automatic redaction
+│   ├── wasmcp-secrets/       # Host-only encrypted secret store (WCFG, AES-256-GCM, Argon2id, zeroize)
+│   ├── wasmcp-telemetry/     # Structured JSON stderr telemetry, SecretString & automatic redaction
 │   └── wasmcp-sdk/           # Guest Rust SDK & #[wasmcp_tool] proc-macro crate
 ├── components/
 │   ├── README.md             # Tabular component catalog & custom component authoring guide

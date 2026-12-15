@@ -8,6 +8,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Encrypted Host Secret Store, CLI & `secret:<name>` References (`crates/wasmcp-secrets`, `crates/wasmcp-cli`, `crates/wasmcp-dispatcher`, `crates/wasmcp-runtime`, ADR 0007, ADR 0012):**
+  - Added host-only leaf crate `crates/wasmcp-secrets` (adapted from `wasm_config-mgr`, no `wasmcp-*` dependencies) implementing the `WCFG` encrypted container (`AES-256-GCM` with the 34-byte header authenticated as AAD, `Argon2id` profile 1 [19 MiB, 2 iterations, 1 lane], random salt/nonce via workspace `getrandom`, `zeroize` `KeyMaterial`, atomic `0600` writes serialized by `<registry>/secrets.lock`).
+  - Added CLI subcommands `wasmcp secrets init [--passphrase]`, `wasmcp secrets set <name>` (hidden terminal prompt via `rpassword` 7 or standard input, never a CLI argument), `wasmcp secrets rm <name>`, and `wasmcp secrets list` (names only in alphabetical order); `init` never overwrites an existing store or key file.
+  - Added `secret:<name>` reference resolution in `~/.wasmcp/config.toml` for component config (`components.<id>.<key>`), remote MCP and A2A `bearer_token`, and `[legacy_stdio.<name>.secrets]`, with key source precedence `WASMCP_SECRETS_KEY` → key file (default `<registry>/secrets.key` or optional absolute `[secrets] key_file` in `config.toml`, regular non-symlink `0600` file) → interactive terminal passphrase (Argon2id stores only). Configurations without references need no store or key.
+  - Extended `wasmcp doctor` to verify `0600` permissions on `secrets.wcfg` and `secrets.key` and to resolve `secret:<name>` references (reporting unresolvable references by field and name, never values).
+
 - **Fail-Closed Network Listener Flags & Diagnostics (`crates/wasmcp-cli`, `crates/wasmcp-mcp`, `crates/wasmcp-telemetry`):**
   - Added `--mcp-bearer-token` (env `WASMCP_MCP_BEARER_TOKEN`) for MCP Streamable HTTP (`POST`/`GET`/`DELETE /mcp`; under two-layer auth with `--require-session-token`, session tokens use `X-Wasmcp-Session-Token`).
   - Added `--insecure-bind` override for isolated test networks and `EventType::SecurityInsecureBind` (`"security.insecure_bind"`) emitting a `WARN` telemetry event per unauthenticated non-loopback listener at startup.
@@ -22,6 +28,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added OpenAPI v2.5.1 contract-validated E2E tests (`crates/wasmcp-mcp/tests/opencode_connect_v2_e2e_test.rs`) and optional live service verification (`WASMCP_OPENCODE_LIVE_URL` / `WASMCP_OPENCODE_LIVE_PASSWORD`).
 
 ### Security
+
+- **Secret Memory Hygiene, `Debug` Redaction, Safe Config Parse Errors & `subtle` Comparison (`crates/wasmcp-telemetry`, `crates/wasmcp-dispatcher`, `crates/wasmcp-policy`, `crates/wasmcp-runtime`, `crates/wasmcp-cli`, ADR 0007):**
+  - Added `SecretString` (`Zeroizing<String>` whose `Debug` prints `[REDACTED]` and which has no `Display`) in `wasmcp-telemetry` and stored component config, remote `bearer_token`, legacy `secrets`, invocation config, and `Redactor` secrets in `SecretString`, so `Debug` output of host config, redactor, `KeyMaterial`, and `SecretStore` never exposes secret values.
+  - Seeded the process-wide `StderrSink` telemetry redactor with every resolved secret before starting the dispatcher, and marked outbound `Authorization` headers to remote MCP and A2A servers as sensitive.
+  - `config.toml` TOML parse errors now report only the line number and the kind of error, never the source line or the offending value (either may be a plaintext secret), and store payload TOML parse errors drop the parser message entirely.
+  - Errors returned by Wasm components and agents are redacted before they reach MCP, A2A and CLI callers. Previously only telemetry was redacted. The config values of the component are replaced, including URLs, but not values of keys ending in `_mode`, `_address`, `_host`, `_port` or `_model`. These keys cannot hold a secret reference.
+  - `LegacyStdioServerConfig::validate` rejects `WASMCP_SECRETS_KEY` in `inherit_env` so a legacy STDIO bridge cannot inherit the store master key; `Dispatcher::new` and `Dispatcher::new_async` refuse any host config that still contains an unresolved `secret:<name>` reference, even when constructed without the CLI.
+  - Replaced the hand-written constant-time loop in `wasmcp_policy::constant_time_token_eq` with `subtle::ConstantTimeEq` over SHA-256 digests (ADR 0007 decision 3).
+  - Extended `Registry::permission_problems` to check `secrets.wcfg` and `secrets.key` (at most `0600`) alongside the registry root (`0700`) and `config.toml`.
 
 - **Linux `aarch64` in CI (`.github/workflows/ci.yml`, issue #83):** The full Rust job (format, clippy, tests) also runs on `ubuntu-24.04-arm`.
 - **Concrete Loopback Ports in Built-in Connectors & Outbound Allowlist Validation (`components/*-connect`, `crates/wasmcp-runtime`, `crates/wasmcp-cli`, issue #83):**
@@ -102,6 +117,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - **Breaking Change:** Enabled `#[serde(deny_unknown_fields)]` on `.wasmcp.toml` structs and on manifest `[permissions.sqlite]` database entries (`SqliteDatabasePermission`), rejecting unknown tables, keys, or database fields (including typos and extra fields).
 
 ### Changed
+
+- **Secret Reference Prefix Reserved in `config.toml` (`crates/wasmcp-dispatcher`, ADR 0007):**
+  - **Behavior change:** A plaintext string value in `~/.wasmcp/config.toml` starting with `secret:` (case-insensitive, ignoring leading whitespace) is now treated as a secret reference and fails startup if it is malformed, placed in a field that does not accept secret references, or cannot be resolved from the store (previously any literal string was accepted).
 
 - **Faster CI (`.github/workflows/ci.yml`, `Cargo.toml`, issue #85):** Dependencies are built with `opt-level = 2` in dev and test builds, so Wasmtime compiles the test components faster. Pull requests run the Rust job on `ubuntu-latest` only; pushes to `main` and manual runs cover `ubuntu-latest`, `ubuntu-24.04-arm` and `macos-15`. A new push cancels the outdated run of the same pull request.
 - **OpenCode Connector Defaults & Manifest (`components/opencode-connect`):**

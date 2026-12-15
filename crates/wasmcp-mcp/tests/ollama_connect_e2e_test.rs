@@ -417,7 +417,10 @@ fn test_ollama_connect_other_local_port_needs_allow_outbound() {
 
         let components = BTreeMap::from([(
             "ollama-connect".to_owned(),
-            HashMap::from([("ollama_base_url".to_owned(), format!("http://{addr}"))]),
+            HashMap::from([(
+                "ollama_base_url".to_owned(),
+                format!("http://{addr}").into(),
+            )]),
         )]);
         let make_dispatcher = |engine: Arc<RuntimeEngine>, registry: Registry| {
             Dispatcher::new(DispatcherConfig {
@@ -432,6 +435,7 @@ fn test_ollama_connect_other_local_port_needs_allow_outbound() {
                     legacy_stdio: BTreeMap::new(),
                     remote_a2a: BTreeMap::new(),
                     limits: Default::default(),
+                    secrets: Default::default(),
                     default_profile: None,
                 },
                 approval_store: Arc::new(ApprovalStore::new()),
@@ -527,10 +531,13 @@ fn test_ollama_connect_read_only_tools_and_validation() {
         components.insert(
             "ollama-connect".to_owned(),
             HashMap::from([
-                ("ollama_base_url".to_owned(), format!("http://{addr}")),
+                (
+                    "ollama_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
                 (
                     "ollama_embed_model".to_owned(),
-                    "nomic-embed-text:latest".to_owned(),
+                    "nomic-embed-text:latest".into(),
                 ),
             ]),
         );
@@ -547,6 +554,7 @@ fn test_ollama_connect_read_only_tools_and_validation() {
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -696,11 +704,11 @@ fn test_ollama_connect_mutating_tools_dry_run_and_error_classification() {
         components.insert(
             "ollama-connect".to_owned(),
             HashMap::from([
-                ("ollama_base_url".to_owned(), format!("http://{addr}")),
                 (
-                    "ollama_default_model".to_owned(),
-                    "llama3.2:latest".to_owned(),
+                    "ollama_base_url".to_owned(),
+                    format!("http://{addr}").into(),
                 ),
+                ("ollama_default_model".to_owned(), "llama3.2:latest".into()),
             ]),
         );
 
@@ -716,6 +724,7 @@ fn test_ollama_connect_mutating_tools_dry_run_and_error_classification() {
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -877,7 +886,10 @@ fn test_ollama_connect_delete_hitl_profile_and_shadow() {
         let mut components = BTreeMap::new();
         components.insert(
             "ollama-connect".to_owned(),
-            HashMap::from([("ollama_base_url".to_owned(), format!("http://{addr}"))]),
+            HashMap::from([(
+                "ollama_base_url".to_owned(),
+                format!("http://{addr}").into(),
+            )]),
         );
 
         // 1. Read-only profile hides and blocks ollama_delete_model
@@ -903,6 +915,7 @@ max_access_level = "read_only"
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -940,6 +953,7 @@ max_access_level = "read_only"
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::clone(&approvals),
@@ -1022,6 +1036,7 @@ max_access_level = "read_only"
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -1108,8 +1123,11 @@ fn test_ollama_connect_bearer_redaction_and_multi_connector_coexistence() {
         components.insert(
             "ollama-connect".to_owned(),
             HashMap::from([
-                ("ollama_base_url".to_owned(), format!("http://{addr}")),
-                ("ollama_api_key".to_owned(), api_key.to_owned()),
+                (
+                    "ollama_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
+                ("ollama_api_key".to_owned(), api_key.into()),
             ]),
         );
 
@@ -1126,6 +1144,7 @@ fn test_ollama_connect_bearer_redaction_and_multi_connector_coexistence() {
                     legacy_stdio: BTreeMap::new(),
                     remote_a2a: BTreeMap::new(),
                     limits: Default::default(),
+                    secrets: Default::default(),
                     default_profile: None,
                 },
                 approval_store: Arc::new(ApprovalStore::new()),
@@ -1185,8 +1204,11 @@ fn test_ollama_connect_bearer_redaction_and_multi_connector_coexistence() {
         bad_components.insert(
             "ollama-connect".to_owned(),
             HashMap::from([
-                ("ollama_base_url".to_owned(), format!("http://{addr}")),
-                ("ollama_api_key".to_owned(), "wrong-secret-000".to_owned()),
+                (
+                    "ollama_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
+                ("ollama_api_key".to_owned(), "wrong-secret-000".into()),
             ]),
         );
         let bad_disp = Dispatcher::new(DispatcherConfig {
@@ -1201,6 +1223,7 @@ fn test_ollama_connect_bearer_redaction_and_multi_connector_coexistence() {
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),

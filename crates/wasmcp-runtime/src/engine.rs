@@ -11,7 +11,9 @@ use std::time::{Duration, Instant, SystemTime};
 use sha2::{Digest, Sha256};
 
 use tokio::sync::Notify;
-use wasmcp_telemetry::{EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink};
+use wasmcp_telemetry::{
+    EventType, LogLevel, Redactor, SecretString, TelemetryEvent, TelemetrySink,
+};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{
     Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Store, Trap,
@@ -27,7 +29,7 @@ use crate::host::{AbortReason, HostState, HostStateConfig};
 use crate::http::HostHttpClient;
 use crate::manifest::{
     AccessLevel, ComponentKind, ComponentManifest, PostgresMode, SqliteDatabasePermission,
-    SqliteMode, SqlitePermissions, ToolMetadata,
+    SqliteMode, SqlitePermissions, ToolMetadata, is_plain_config_key,
 };
 use crate::postgres::{ScopedPostgresDb, resolve_postgres_databases};
 use crate::registry::{LockedComponent, Registry, compute_sha256_hex};
@@ -184,7 +186,7 @@ pub struct ExecutionRequest<'a> {
     pub input_json: String,
     pub context: InvocationContext,
     pub workspace_dir: Option<PathBuf>,
-    pub host_config: HashMap<String, String>,
+    pub host_config: HashMap<String, SecretString>,
     pub cancel: CancellationHandle,
     /// Validated project-local SQLite narrowing (`.wasmcp.toml`, requirements §7.5 rule 4):
     /// may rebind a declared alias inside `$WORKSPACE` and lower its mode, never raise it.
@@ -753,7 +755,8 @@ impl RuntimeEngine {
             }
             Err(err) => {
                 self.emit_error_event(&req, &tool_access, start, fuel_consumed, &err, &redactor);
-                Err(err)
+                // The caller is an agent or a remote client, so it gets no more than the log.
+                Err(err.redacted(&redactor))
             }
         }
     }
@@ -983,8 +986,8 @@ fn configure_store_guardrails(
 
 fn build_scoped_config_and_redactor(
     manifest: &ComponentManifest,
-    host_config: &HashMap<String, String>,
-) -> Result<(HashMap<String, String>, Redactor), RuntimeError> {
+    host_config: &HashMap<String, SecretString>,
+) -> Result<(HashMap<String, SecretString>, Redactor), RuntimeError> {
     for required in &manifest.config.required_keys {
         if !host_config.contains_key(required) {
             return Err(RuntimeError::Manifest(format!(
@@ -999,7 +1002,9 @@ fn build_scoped_config_and_redactor(
     for (k, v) in host_config {
         if manifest.config.is_declared(k) {
             scoped.insert(k.clone(), v.clone());
-            redactor.register_secret(v.clone());
+            if !is_plain_config_key(k) {
+                redactor.register_secret(v.clone());
+            }
         }
     }
     Ok((scoped, redactor))
