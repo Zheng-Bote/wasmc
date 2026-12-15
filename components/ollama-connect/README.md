@@ -5,7 +5,7 @@ Sandboxed **Ollama REST API** connector targeting **WASI Preview 2** (`wasm32-wa
 ## Capabilities & Limits (`manifest.toml`)
 
 - **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
-- **Outbound Network Allowlist:** `["127.0.0.1:*", "localhost:*", "ollama.com:443"]` (redirects blocked via `Policy::none()`; add custom remote hosts with `wasmcp install --allow-outbound <host:port>`)
+- **Outbound Network Allowlist:** `["127.0.0.1:11434", "localhost:11434", "ollama.com:443"]` (redirects blocked via `Policy::none()`; add other local ports or custom remote hosts with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 60000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
@@ -38,7 +38,7 @@ wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_ollama_connec
 
 ### Local Mode (`~/.wasmcp/config.toml`)
 
-No `~/.wasmcp/config.toml` entry is required when Ollama runs on `http://127.0.0.1:11434` and you pass `"model"` in tool calls. Recommended local configuration:
+No `~/.wasmcp/config.toml` entry is required when Ollama runs on `http://127.0.0.1:11434` and you pass `"model"` in tool calls. If your local Ollama daemon listens on another port, authorize it at install time with `--allow-outbound 127.0.0.1:<port>` (loopback wildcards like `127.0.0.1:*` stay valid for development manifests and `--allow-outbound`). Recommended local configuration:
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)

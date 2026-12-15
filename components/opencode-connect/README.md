@@ -6,8 +6,7 @@ Sandboxed **OpenCode v2.5 HTTP API** connector (manifest `0.3.0`) targeting **WA
 
 - **Manifest Version:** `0.3.0`
 - **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
-- **Outbound Network Allowlist:** `["127.0.0.1:*", "localhost:*"]` (loopback default; redirects blocked via `Policy::none()`; add cloud/self-hosted hosts with `wasmcp install --allow-outbound <host:port>`).
-  > **Note:** The loopback egress allowlist remains `127.0.0.1:*` / `localhost:*` for now; narrowing to the concrete port is planned for v0.4.
+- **Outbound Network Allowlist:** `["127.0.0.1:49374", "localhost:49374"]` (loopback default for `opencode service`; redirects blocked via `Policy::none()`; add other local ports or cloud/self-hosted hosts with `wasmcp install --allow-outbound <host:port>`).
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 20000` (`[tool_overrides.opencode_wait_session] timeout_ms = 120000`), `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
@@ -44,7 +43,13 @@ wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_opencode_conn
 
 ### Local Mode (`~/.wasmcp/config.toml`)
 
-Targets the OpenCode v2.5 background service (`opencode service`) at `http://127.0.0.1:49374` by default (`opencode service status` prints the active address). If you run `opencode serve --port <p>` instead, set `opencode_url` to match.
+Targets the OpenCode v2.5 background service (`opencode service`) at `http://127.0.0.1:49374` by default (`opencode service status` prints the active address). If you run `opencode serve --port <p>` on another local port, set `opencode_url` to match and authorize that port at install time:
+
+```bash
+wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_opencode_connect.wasm \
+  --manifest components/opencode-connect/manifest.toml \
+  --allow-outbound 127.0.0.1:<p>
+```
 
 Authentication uses HTTP Basic with username `opencode`. For unattended use, configure a fixed password:
 - **Background service:** `opencode service set password <your-password>`

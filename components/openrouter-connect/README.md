@@ -5,7 +5,7 @@ Sandboxed **OpenRouter API** connector targeting **WASI Preview 2** (`wasm32-was
 ## Capabilities & Limits (`manifest.toml`)
 
 - **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
-- **Outbound Network Allowlist:** `["openrouter.ai:443", "127.0.0.1:*", "localhost:*"]` (redirects blocked via `Policy::none()`; add custom gateways with `wasmcp install --allow-outbound <host:port>`)
+- **Outbound Network Allowlist:** `["openrouter.ai:443", "127.0.0.1:11434", "localhost:11434"]` (redirects blocked via `Policy::none()`; add other local ports or custom gateways with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 30000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
@@ -53,7 +53,13 @@ openrouter_app_name = "wasmcp"
 
 ### Local Mode — Local OpenAI-Compatible Server (Ollama `/v1`, LM Studio, vLLM, LiteLLM)
 
-Loopback (`127.0.0.1:*`, `localhost:*`) is allowed in the default manifest and `openrouter_api_key` is optional on loopback:
+Loopback port `11434` (`127.0.0.1:11434`, `localhost:11434`) is allowed in the default manifest and `openrouter_api_key` is optional on loopback. When targeting another local port (such as LM Studio on `1234` or LiteLLM on `4000`), authorize that port at install time with `--allow-outbound`:
+
+```bash
+wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_openrouter_connect.wasm \
+  --manifest components/openrouter-connect/manifest.toml \
+  --allow-outbound 127.0.0.1:1234
+```
 
 ```toml
 # ~/.wasmcp/config.toml (chmod 600)

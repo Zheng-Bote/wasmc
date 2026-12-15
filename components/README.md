@@ -29,19 +29,19 @@ All five connectors target `world wasmcp-http-tool` (zero filesystem, state, or 
 
 | Connector | README | Default Egress Allowlist | Local & Cloud Modes | Tools | Description |
 |---|---|---|---|---|---|
-| `ollama-connect` | [`ollama-connect/README.md`](./ollama-connect/README.md) | `127.0.0.1:*`, `localhost:*`, `ollama.com:443` | `ollama_mode`: `local` (`127.0.0.1:11434`, 0-config) / `cloud` (`https://ollama.com`, Bearer) | 7 (`ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model`) | Local Ollama daemon, Ollama Cloud, or self-hosted Ollama proxy |
-| `claude-connect` | [`claude-connect/README.md`](./claude-connect/README.md) | `api.anthropic.com:443`, `127.0.0.1:*`, `localhost:*` | `claude_mode`: `cloud` (`api.anthropic.com`, `x-api-key`) / `local` (Anthropic-compat proxy / Ollama) | 3 (`claude_list_models`, `claude_count_tokens`, `claude_send_message`) | Anthropic Claude Cloud API or local Anthropic-compatible gateway |
-| `openrouter-connect` | [`openrouter-connect/README.md`](./openrouter-connect/README.md) | `openrouter.ai:443`, `127.0.0.1:*`, `localhost:*` | `openrouter_mode`: `cloud` (`openrouter.ai/api/v1`, Bearer) / `local` (OpenAI-compat `/v1`) | 5 (`openrouter_list_models`, `openrouter_get_key_info`, `openrouter_get_generation`, `openrouter_embeddings`, `openrouter_chat`) | OpenRouter 300+ cloud models or local OpenAI-compatible server (Ollama `/v1`, LM Studio, vLLM, LiteLLM) |
-| `opencode-connect` | [`opencode-connect/README.md`](./opencode-connect/README.md) | `127.0.0.1:*`, `localhost:*` *(+ `--allow-outbound`)* | `opencode_mode`: `local` (`127.0.0.1:4096`) / `cloud` (self-hosted HTTPS, Bearer or Basic) | 7 (`opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_create_session`, `opencode_send_prompt`, `opencode_interrupt_session`, `opencode_delete_session`) | Local or remote OpenCode V2 HTTP server |
-| `agy-connect` | [`agy-connect/README.md`](./agy-connect/README.md) | `127.0.0.1:*`, `localhost:*` *(+ `--allow-outbound`)* | `agy_mode`: `local` (`http://` + CSRF/Bearer) / `cloud` (`https://` + Bearer/CSRF) | 5 (`agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation`) | Local or remote Antigravity `ConversationService` Connect endpoint |
+| `ollama-connect` | [`ollama-connect/README.md`](./ollama-connect/README.md) | `127.0.0.1:11434`, `localhost:11434`, `ollama.com:443` | `ollama_mode`: `local` (`127.0.0.1:11434`, 0-config) / `cloud` (`https://ollama.com`, Bearer) | 7 (`ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model`) | Local Ollama daemon, Ollama Cloud, or self-hosted Ollama proxy |
+| `claude-connect` | [`claude-connect/README.md`](./claude-connect/README.md) | `api.anthropic.com:443`, `127.0.0.1:11434`, `localhost:11434` | `claude_mode`: `cloud` (`api.anthropic.com`, `x-api-key`) / `local` (Anthropic-compat proxy / Ollama) | 3 (`claude_list_models`, `claude_count_tokens`, `claude_send_message`) | Anthropic Claude Cloud API or local Anthropic-compatible gateway |
+| `openrouter-connect` | [`openrouter-connect/README.md`](./openrouter-connect/README.md) | `openrouter.ai:443`, `127.0.0.1:11434`, `localhost:11434` | `openrouter_mode`: `cloud` (`openrouter.ai/api/v1`, Bearer) / `local` (OpenAI-compat `/v1`) | 5 (`openrouter_list_models`, `openrouter_get_key_info`, `openrouter_get_generation`, `openrouter_embeddings`, `openrouter_chat`) | OpenRouter 300+ cloud models or local OpenAI-compatible server (Ollama `/v1`, LM Studio, vLLM, LiteLLM) |
+| `opencode-connect` | [`opencode-connect/README.md`](./opencode-connect/README.md) | `127.0.0.1:49374`, `localhost:49374` *(+ `--allow-outbound`)* | `opencode_mode`: `local` (`127.0.0.1:49374`) / `cloud` (self-hosted HTTPS, Bearer or Basic) | 7 (`opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_create_session`, `opencode_send_prompt`, `opencode_interrupt_session`, `opencode_delete_session`) | Local or remote OpenCode V2 HTTP server |
+| `agy-connect` | [`agy-connect/README.md`](./agy-connect/README.md) | `[]` *(required: `--allow-outbound 127.0.0.1:<port>` or `<host:port>`)* | `agy_mode`: `local` (`http://` + CSRF/Bearer) / `cloud` (`https://` + Bearer/CSRF) | 5 (`agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation`) | Local or remote Antigravity `ConversationService` Connect endpoint |
 
-> **Self-Hosted / Enterprise Remote Endpoints:** Authorize any explicit `host:port` at install time without hand-editing manifests:
+> **Non-Default Local Ports & Remote Endpoints:** Authorize another local port (`--allow-outbound 127.0.0.1:<port>`, required for `agy-connect` and any connector on a non-default local port) or a self-hosted remote `host:port` at install time without hand-editing manifests:
 > ```bash
 > wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_opencode_connect.wasm \
 >   --manifest components/opencode-connect/manifest.toml \
 >   --allow-outbound opencode.example.com:443
 > ```
-> Wildcard remote hosts (`*:443`) and non-loopback wildcard ports (`example.com:*`) are strictly rejected to preserve deny-by-default isolation.
+> Loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) stay valid for development manifests and `--allow-outbound`. Wildcard remote hosts (`*:443`) and non-loopback wildcard ports (`example.com:*`) are strictly rejected by `wasmcp validate`, `wasmcp sign`, and `wasmcp install` to preserve deny-by-default isolation. Egress refusals name both `host:port` and `wasmcp install --allow-outbound <host:port>`.
 
 ### Reference Components (2)
 
@@ -104,8 +104,9 @@ read = []
 write = []
 
 [permissions.network]
-# Pin explicit cloud host:port plus loopback for local mode:
-outbound = ["api.example.com:443", "127.0.0.1:*", "localhost:*"]
+# Pin explicit cloud and local host:port entries (loopback wildcards such as
+# "127.0.0.1:*" are valid for development manifests, not shipped connectors):
+outbound = ["api.example.com:443", "127.0.0.1:8080", "localhost:8080"]
 
 [permissions.state]
 enabled = false
