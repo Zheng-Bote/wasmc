@@ -14,11 +14,13 @@ use tokio::sync::oneshot;
 use wasmcp_policy::{HostLimits, PolicyError};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata};
 use wasmcp_telemetry::{
-    EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink, resource_limit_event,
+    EventType, LogLevel, Redactor, SecretString, TelemetryEvent, TelemetrySink,
+    resource_limit_event,
 };
 
 use crate::frame::{FRAME_TOO_LARGE, LineRead, Overflow, read_bounded_line};
 use crate::remote_mcp::REMOTE_MCP_PROTOCOL_VERSION;
+use crate::secret_refs::SECRETS_KEY_ENV;
 
 fn default_discovery_timeout_ms() -> u64 {
     5_000
@@ -54,7 +56,7 @@ pub struct LegacyStdioServerConfig {
     pub env: BTreeMap<String, String>,
     /// Secret environment variables injected into the child process and registered with `Redactor`.
     #[serde(default)]
-    pub secrets: BTreeMap<String, String>,
+    pub secrets: BTreeMap<String, SecretString>,
     /// Optional allowlist of parent environment variable names inherited by the child process.
     #[serde(default)]
     pub inherit_env: Vec<String>,
@@ -113,6 +115,11 @@ impl LegacyStdioServerConfig {
         if self.command.trim().is_empty() {
             return Err(PolicyError::Manifest(format!(
                 "legacy STDIO bridge `{server_name}` command must not be empty"
+            )));
+        }
+        if self.inherit_env.iter().any(|v| v == SECRETS_KEY_ENV) {
+            return Err(PolicyError::Manifest(format!(
+                "legacy STDIO bridge `{server_name}` must not inherit `{SECRETS_KEY_ENV}`"
             )));
         }
         if self.discovery_timeout_ms == 0 {
@@ -225,7 +232,7 @@ impl LegacyStdioClient {
             cmd.env(k, v);
         }
         for (k, v) in &config.secrets {
-            cmd.env(k, v);
+            cmd.env(k, &**v);
         }
         if let Some(dir) = &config.working_dir {
             cmd.current_dir(dir);

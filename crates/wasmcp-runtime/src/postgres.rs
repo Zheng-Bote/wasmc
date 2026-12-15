@@ -10,7 +10,7 @@ use serde_json::{Map, Value as JsonValue, json};
 use tokio_postgres::types::{IsNull, ToSql, Type, private::BytesMut};
 use tokio_postgres::{Client, NoTls, Row};
 use tokio_postgres_rustls::MakeRustlsConnect;
-use wasmcp_telemetry::Redactor;
+use wasmcp_telemetry::{Redactor, SecretString};
 
 use crate::error::RuntimeError;
 use crate::manifest::{PostgresMode, PostgresPermissions};
@@ -42,7 +42,7 @@ impl fmt::Debug for ScopedPostgresDb {
 /// and registers every URI and embedded password in `redactor` before any query or log runs.
 pub fn resolve_postgres_databases(
     permissions: &PostgresPermissions,
-    host_config: &HashMap<String, String>,
+    host_config: &HashMap<String, SecretString>,
     redactor: &mut Redactor,
 ) -> Result<HashMap<String, ScopedPostgresDb>, RuntimeError> {
     let mut resolved = HashMap::with_capacity(permissions.databases.len());

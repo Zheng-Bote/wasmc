@@ -10,7 +10,7 @@ use wasmcp_policy::{HostLimits, PolicyError, Sweep};
 
 use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, ToolMetadata};
-use wasmcp_telemetry::Redactor;
+use wasmcp_telemetry::{Redactor, SecretString};
 
 /// Well-known discovery path for an A2A Agent Card (`GET /.well-known/agent-card.json`).
 pub const AGENT_CARD_PATH: &str = "/.well-known/agent-card.json";
@@ -34,7 +34,7 @@ pub struct RemoteA2aServerConfig {
     pub url: String,
     /// Optional Bearer token sent in outbound `Authorization` header (never logged).
     #[serde(default)]
-    pub bearer_token: Option<String>,
+    pub bearer_token: Option<SecretString>,
     /// Optional namespace prefix prepended as `<prefix>_<skill_id>` (defaults to server name).
     #[serde(default)]
     pub tool_prefix: Option<String>,
@@ -531,8 +531,9 @@ impl A2aClient {
             .as_deref()
             .filter(|t| !t.trim().is_empty())
         {
-            let value = HeaderValue::from_str(&format!("Bearer {}", tok.trim()))
+            let mut value = HeaderValue::from_str(&format!("Bearer {}", tok.trim()))
                 .map_err(|e| format!("invalid bearer token header: {e}"))?;
+            value.set_sensitive(true);
             headers.insert(AUTHORIZATION, value);
         }
         Ok(headers)

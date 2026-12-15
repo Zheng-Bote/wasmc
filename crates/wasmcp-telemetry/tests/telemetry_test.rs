@@ -80,3 +80,15 @@ fn test_buffer_sink_and_rfc3339_formatting() {
     assert!(!msg.contains("top-secret-api-key"));
     assert!(msg.contains(REDACTED));
 }
+
+// encrypted-secret-store AC-6: `Debug` of a secret and of the redactor shows no value, and the redactor still replaces it
+#[test]
+fn test_secret_string_and_redactor_debug_show_no_value() {
+    let secret = wasmcp_telemetry::SecretString::from("sealed-value-1");
+    assert_eq!(&*secret, "sealed-value-1");
+    let redactor = Redactor::with_secrets([secret.clone()]);
+    let shown = format!("{secret:?} {redactor:?}");
+    assert!(shown.contains("[REDACTED]"), "{shown}");
+    assert!(!shown.contains("sealed-value-1"), "{shown}");
+    assert_eq!(redactor.redact_str("a sealed-value-1 b"), "a [REDACTED] b");
+}

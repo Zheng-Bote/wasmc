@@ -1,3 +1,5 @@
+mod secret;
+
 use std::fmt;
 use std::io::{self, Write};
 use std::sync::{Mutex, OnceLock};
@@ -5,6 +7,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
+
+pub use secret::SecretString;
 
 /// Current SemVer schema version for emitted telemetry JSON records.
 pub const SCHEMA_VERSION: &str = "1.0.0";
@@ -221,7 +225,7 @@ fn builtin_patterns() -> &'static BuiltinPatterns {
 /// Scrubs registered secret values, Bearer tokens, and common credential patterns.
 #[derive(Debug, Clone, Default)]
 pub struct Redactor {
-    secrets: Vec<String>,
+    secrets: Vec<SecretString>,
 }
 
 impl Redactor {
@@ -236,7 +240,7 @@ impl Redactor {
     pub fn with_secrets<I, S>(secrets: I) -> Self
     where
         I: IntoIterator<Item = S>,
-        S: Into<String>,
+        S: Into<SecretString>,
     {
         let mut redactor = Self::new();
         for secret in secrets {
@@ -247,7 +251,7 @@ impl Redactor {
 
     /// Registers an exact secret value to be replaced with `[REDACTED]`.
     /// Values shorter than 4 characters are ignored to avoid corrupting normal text.
-    pub fn register_secret(&mut self, secret: impl Into<String>) {
+    pub fn register_secret(&mut self, secret: impl Into<SecretString>) {
         let s = secret.into();
         if s.len() >= 4 && !self.secrets.contains(&s) {
             self.secrets.push(s);
@@ -262,8 +266,8 @@ impl Redactor {
     pub fn redact_str(&self, input: &str) -> String {
         let mut out = input.to_owned();
         for secret in &self.secrets {
-            if out.contains(secret.as_str()) {
-                out = out.replace(secret.as_str(), REDACTED);
+            if out.contains(&**secret) {
+                out = out.replace(&**secret, REDACTED);
             }
         }
         let patterns = builtin_patterns();

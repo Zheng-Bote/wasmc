@@ -157,7 +157,7 @@ fn run_typescript_e2e_on_engine(engine_cfg: EngineConfig) {
     block_on(registry.install(&engine, ref_ts_wasm(), &manifest_path)).expect("install ref-ts");
 
     let mut comp_cfg = HashMap::new();
-    comp_cfg.insert("greeting_prefix".to_owned(), "POLYGLOT".to_owned());
+    comp_cfg.insert("greeting_prefix".to_owned(), "POLYGLOT".into());
     let mut components = BTreeMap::new();
     components.insert("ref-ts".to_owned(), comp_cfg);
 
@@ -174,6 +174,7 @@ fn run_typescript_e2e_on_engine(engine_cfg: EngineConfig) {
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),

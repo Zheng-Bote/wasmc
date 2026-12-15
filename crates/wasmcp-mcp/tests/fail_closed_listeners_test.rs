@@ -241,6 +241,7 @@ fn test_mcp_bearer_with_session_token_header() {
 }
 
 // fail-closed-listeners AC-5: token comparison is equality on SHA-256 digests (constant time, no length short-cut)
+// encrypted-secret-store AC-7: the comparison behind every bearer check uses `subtle`
 #[test]
 fn test_constant_time_token_eq() {
     assert!(constant_time_token_eq("s3cret-token", "s3cret-token"));

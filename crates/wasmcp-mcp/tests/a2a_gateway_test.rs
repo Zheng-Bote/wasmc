@@ -143,7 +143,7 @@ fn test_a2a_gateway_agent_card_security_and_hitl_send() {
             A2aGatewayConfig {
                 name: "memory-agent".to_owned(),
                 description: "Stateful memory A2A agent".to_owned(),
-                bearer_token: Some(bearer.to_owned()),
+                bearer_token: Some(bearer.into()),
                 ..A2aGatewayConfig::default()
             },
         )
@@ -529,7 +529,7 @@ fn test_a2a_gateway_to_dispatcher_bridge_end_to_end() {
             A2aGatewayConfig {
                 name: "peer-mem".to_owned(),
                 description: "Peer memory agent".to_owned(),
-                bearer_token: Some(token.to_owned()),
+                bearer_token: Some(token.into()),
                 ..A2aGatewayConfig::default()
             },
         )
@@ -549,7 +549,7 @@ fn test_a2a_gateway_to_dispatcher_bridge_end_to_end() {
             "mem".to_owned(),
             RemoteA2aServerConfig {
                 url: format!("http://{peer_addr}"),
-                bearer_token: Some(token.to_owned()),
+                bearer_token: Some(token.into()),
                 tool_prefix: Some("peer".to_owned()),
                 discovery_timeout_ms: 5_000,
                 call_timeout_ms: 10_000,
@@ -570,6 +570,7 @@ fn test_a2a_gateway_to_dispatcher_bridge_end_to_end() {
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a,
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -703,7 +704,7 @@ max_access_level = "read_only"
             "mem".to_owned(),
             RemoteA2aServerConfig {
                 url: format!("http://{peer_addr}"),
-                bearer_token: Some(token.to_owned()),
+                bearer_token: Some(token.into()),
                 tool_prefix: Some("peer".to_owned()),
                 discovery_timeout_ms: 5_000,
                 call_timeout_ms: 10_000,
@@ -723,6 +724,7 @@ max_access_level = "read_only"
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: remote_a2a2,
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -781,7 +783,7 @@ fn test_a2a_gateway_has_no_approval_methods() {
         let (addr, _handle) = spawn_gateway(
             dispatcher,
             A2aGatewayConfig {
-                bearer_token: Some(bearer.to_owned()),
+                bearer_token: Some(bearer.into()),
                 ..A2aGatewayConfig::default()
             },
         )

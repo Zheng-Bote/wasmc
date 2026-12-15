@@ -11,7 +11,9 @@ use std::time::{Duration, Instant, SystemTime};
 use sha2::{Digest, Sha256};
 
 use tokio::sync::Notify;
-use wasmcp_telemetry::{EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink};
+use wasmcp_telemetry::{
+    EventType, LogLevel, Redactor, SecretString, TelemetryEvent, TelemetrySink,
+};
 use wasmtime::component::{Component, Linker};
 use wasmtime::{
     Config, Engine, InstanceAllocationStrategy, PoolingAllocationConfig, Store, Trap,
@@ -184,7 +186,7 @@ pub struct ExecutionRequest<'a> {
     pub input_json: String,
     pub context: InvocationContext,
     pub workspace_dir: Option<PathBuf>,
-    pub host_config: HashMap<String, String>,
+    pub host_config: HashMap<String, SecretString>,
     pub cancel: CancellationHandle,
     /// Validated project-local SQLite narrowing (`.wasmcp.toml`, requirements §7.5 rule 4):
     /// may rebind a declared alias inside `$WORKSPACE` and lower its mode, never raise it.
@@ -983,8 +985,8 @@ fn configure_store_guardrails(
 
 fn build_scoped_config_and_redactor(
     manifest: &ComponentManifest,
-    host_config: &HashMap<String, String>,
-) -> Result<(HashMap<String, String>, Redactor), RuntimeError> {
+    host_config: &HashMap<String, SecretString>,
+) -> Result<(HashMap<String, SecretString>, Redactor), RuntimeError> {
     for required in &manifest.config.required_keys {
         if !host_config.contains_key(required) {
             return Err(RuntimeError::Manifest(format!(

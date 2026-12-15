@@ -555,16 +555,16 @@ fn test_openrouter_connect_readonly_tools_and_headers() {
         components.insert(
             "openrouter-connect".to_owned(),
             HashMap::from([
-                ("openrouter_api_key".to_owned(), api_key.to_owned()),
+                ("openrouter_api_key".to_owned(), api_key.into()),
                 (
                     "openrouter_base_url".to_owned(),
-                    format!("http://{addr}/api/v1"),
+                    format!("http://{addr}/api/v1").into(),
                 ),
-                ("openrouter_site_url".to_owned(), site_url.to_owned()),
-                ("openrouter_app_name".to_owned(), app_name.to_owned()),
+                ("openrouter_site_url".to_owned(), site_url.into()),
+                ("openrouter_app_name".to_owned(), app_name.into()),
                 (
                     "openrouter_embed_model".to_owned(),
-                    "openai/text-embedding-3-small".to_owned(),
+                    "openai/text-embedding-3-small".into(),
                 ),
             ]),
         );
@@ -704,10 +704,10 @@ fn test_openrouter_connect_readonly_tools_and_headers() {
         no_model_cfg.insert(
             "openrouter-connect".to_owned(),
             HashMap::from([
-                ("openrouter_api_key".to_owned(), api_key.to_owned()),
+                ("openrouter_api_key".to_owned(), api_key.into()),
                 (
                     "openrouter_base_url".to_owned(),
-                    format!("http://{addr}/api/v1"),
+                    format!("http://{addr}/api/v1").into(),
                 ),
             ]),
         );
@@ -775,14 +775,14 @@ fn test_openrouter_connect_chat_dry_run_and_error_classification() {
         components.insert(
             "openrouter-connect".to_owned(),
             HashMap::from([
-                ("openrouter_api_key".to_owned(), api_key.to_owned()),
+                ("openrouter_api_key".to_owned(), api_key.into()),
                 (
                     "openrouter_base_url".to_owned(),
-                    format!("http://{addr}/api/v1"),
+                    format!("http://{addr}/api/v1").into(),
                 ),
                 (
                     "openrouter_default_model".to_owned(),
-                    "openai/gpt-4o-mini".to_owned(),
+                    "openai/gpt-4o-mini".into(),
                 ),
             ]),
         );
@@ -940,7 +940,7 @@ fn test_openrouter_connect_chat_dry_run_and_error_classification() {
         let mut no_default = BTreeMap::new();
         no_default.insert(
             "openrouter-connect".to_owned(),
-            HashMap::from([("openrouter_api_key".to_owned(), api_key.to_owned())]),
+            HashMap::from([("openrouter_api_key".to_owned(), api_key.into())]),
         );
         let no_default_disp = Dispatcher::new(DispatcherConfig {
             registry,
@@ -1035,14 +1035,14 @@ fn test_openrouter_connect_redaction_and_five_connector_coexistence() {
         components.insert(
             "openrouter-connect".to_owned(),
             HashMap::from([
-                ("openrouter_api_key".to_owned(), api_key.to_owned()),
+                ("openrouter_api_key".to_owned(), api_key.into()),
                 (
                     "openrouter_base_url".to_owned(),
-                    format!("http://{addr}/api/v1"),
+                    format!("http://{addr}/api/v1").into(),
                 ),
                 (
                     "openrouter_default_model".to_owned(),
-                    "openai/gpt-4o-mini".to_owned(),
+                    "openai/gpt-4o-mini".into(),
                 ),
             ]),
         );
@@ -1197,10 +1197,10 @@ max_access_level = "read_only"
         bad_components.insert(
             "openrouter-connect".to_owned(),
             HashMap::from([
-                ("openrouter_api_key".to_owned(), wrong_key.to_owned()),
+                ("openrouter_api_key".to_owned(), wrong_key.into()),
                 (
                     "openrouter_base_url".to_owned(),
-                    format!("http://{addr}/api/v1"),
+                    format!("http://{addr}/api/v1").into(),
                 ),
             ]),
         );

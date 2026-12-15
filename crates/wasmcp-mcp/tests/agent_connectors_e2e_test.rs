@@ -446,9 +446,9 @@ fn test_agy_connect_component_e2e() {
             .expect("install agy-connect");
 
         let mut agy_cfg = HashMap::new();
-        agy_cfg.insert("agy_address".to_owned(), addr.to_string());
-        agy_cfg.insert("agy_csrf_token".to_owned(), csrf.to_owned());
-        agy_cfg.insert("agy_default_model".to_owned(), "flash".to_owned());
+        agy_cfg.insert("agy_address".to_owned(), addr.to_string().into());
+        agy_cfg.insert("agy_csrf_token".to_owned(), csrf.into());
+        agy_cfg.insert("agy_default_model".to_owned(), "flash".into());
 
         let mut components = BTreeMap::new();
         components.insert("agy-connect".to_owned(), agy_cfg);
@@ -466,6 +466,7 @@ fn test_agy_connect_component_e2e() {
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::clone(&approvals),
@@ -613,8 +614,8 @@ fn test_opencode_connect_component_e2e() {
             .expect("install opencode-connect");
 
         let mut oc_cfg = HashMap::new();
-        oc_cfg.insert("opencode_url".to_owned(), format!("http://{addr}"));
-        oc_cfg.insert("opencode_password".to_owned(), "oc-pass-42".to_owned());
+        oc_cfg.insert("opencode_url".to_owned(), format!("http://{addr}").into());
+        oc_cfg.insert("opencode_password".to_owned(), "oc-pass-42".into());
 
         let mut components = BTreeMap::new();
         components.insert("opencode-connect".to_owned(), oc_cfg);
@@ -632,6 +633,7 @@ fn test_opencode_connect_component_e2e() {
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::clone(&approvals),
@@ -773,8 +775,11 @@ optional_keys = ["anthropic_base_url", "anthropic_version", "claude_default_mode
             .expect("install claude-connect");
 
         let mut claude_cfg = HashMap::new();
-        claude_cfg.insert("anthropic_api_key".to_owned(), api_key.to_owned());
-        claude_cfg.insert("anthropic_base_url".to_owned(), format!("http://{addr}"));
+        claude_cfg.insert("anthropic_api_key".to_owned(), api_key.into());
+        claude_cfg.insert(
+            "anthropic_base_url".to_owned(),
+            format!("http://{addr}").into(),
+        );
         let mut components = BTreeMap::new();
         components.insert("claude-connect".to_owned(), claude_cfg);
 
@@ -790,6 +795,7 @@ optional_keys = ["anthropic_base_url", "anthropic_version", "claude_default_mode
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -951,24 +957,27 @@ optional_keys = ["anthropic_base_url"]
         components.insert(
             "agy-connect".to_owned(),
             HashMap::from([
-                ("agy_address".to_owned(), agy_addr.to_string()),
-                ("agy_csrf_token".to_owned(), csrf.to_owned()),
+                ("agy_address".to_owned(), agy_addr.to_string().into()),
+                ("agy_csrf_token".to_owned(), csrf.into()),
             ]),
         );
         components.insert(
             "opencode-connect".to_owned(),
             HashMap::from([
-                ("opencode_url".to_owned(), format!("http://{oc_addr}")),
-                ("opencode_password".to_owned(), oc_pass.to_owned()),
+                (
+                    "opencode_url".to_owned(),
+                    format!("http://{oc_addr}").into(),
+                ),
+                ("opencode_password".to_owned(), oc_pass.into()),
             ]),
         );
         components.insert(
             "claude-connect".to_owned(),
             HashMap::from([
-                ("anthropic_api_key".to_owned(), claude_key.to_owned()),
+                ("anthropic_api_key".to_owned(), claude_key.into()),
                 (
                     "anthropic_base_url".to_owned(),
-                    format!("http://{claude_addr}"),
+                    format!("http://{claude_addr}").into(),
                 ),
             ]),
         );
@@ -997,6 +1006,7 @@ max_access_level = "read_only"
                     legacy_stdio: BTreeMap::new(),
                     remote_a2a: BTreeMap::new(),
                     limits: Default::default(),
+                    secrets: Default::default(),
                     default_profile: None,
                 },
                 approval_store: Arc::new(ApprovalStore::new()),
@@ -1047,6 +1057,7 @@ max_access_level = "read_only"
                 legacy_stdio: BTreeMap::new(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),

@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use wasmcp_telemetry::{EventType, LogLevel, Redactor, TelemetryEvent, TelemetrySink};
+use wasmcp_telemetry::{
+    EventType, LogLevel, Redactor, SecretString, TelemetryEvent, TelemetrySink,
+};
 use wasmtime::{ResourceLimiter, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
 
@@ -75,7 +77,7 @@ pub struct HostState {
     wasi: WasiCtx,
     table: ResourceTable,
     pub(crate) limits: TrackingLimiter,
-    scoped_config: HashMap<String, String>,
+    scoped_config: HashMap<String, SecretString>,
     sqlite_dbs: HashMap<String, ScopedSqliteDb>,
     postgres_dbs: HashMap<String, ScopedPostgresDb>,
     http_client: Arc<HostHttpClient>,
@@ -107,7 +109,7 @@ impl fmt::Debug for HostState {
 #[derive(Debug)]
 pub struct HostStateConfig {
     pub max_memory_bytes: usize,
-    pub scoped_config: HashMap<String, String>,
+    pub scoped_config: HashMap<String, SecretString>,
     pub sqlite_dbs: HashMap<String, ScopedSqliteDb>,
     pub postgres_dbs: HashMap<String, ScopedPostgresDb>,
     pub http_client: Arc<HostHttpClient>,
@@ -179,7 +181,7 @@ impl agent_wit_types::Host for HostState {}
 
 impl agent_wit_config::Host for HostState {
     async fn get(&mut self, key: String) -> Option<String> {
-        self.scoped_config.get(&key).cloned()
+        self.scoped_config.get(&key).map(|v| v.to_string())
     }
 }
 
@@ -207,7 +209,7 @@ impl agent_wit_logging::Host for HostState {
 
 impl wit_config::Host for HostState {
     async fn get(&mut self, key: String) -> Option<String> {
-        self.scoped_config.get(&key).cloned()
+        self.scoped_config.get(&key).map(|v| v.to_string())
     }
 }
 

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasmcp_policy::{HostLimits, PolicyError};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata};
-use wasmcp_telemetry::Redactor;
+use wasmcp_telemetry::{Redactor, SecretString};
 
 use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body};
 
@@ -36,7 +36,7 @@ pub struct RemoteMcpServerConfig {
     pub url: String,
     /// Optional Bearer token sent in outbound `Authorization` header (never logged).
     #[serde(default)]
-    pub bearer_token: Option<String>,
+    pub bearer_token: Option<SecretString>,
     /// Optional namespace prefix prepended as `<prefix>_<tool>` to discovered remote tools.
     #[serde(default)]
     pub tool_prefix: Option<String>,
@@ -481,8 +481,9 @@ impl RemoteMcpClient {
             HeaderValue::from_static("application/json, text/event-stream"),
         );
         if let Some(token) = &self.config.bearer_token {
-            let val = HeaderValue::from_str(&format!("Bearer {token}"))
+            let mut val = HeaderValue::from_str(&format!("Bearer {}", &**token))
                 .map_err(|_| "invalid bearer_token header value".to_owned())?;
+            val.set_sensitive(true);
             headers.insert(AUTHORIZATION, val);
         }
         if let Ok(guard) = self.session_id.lock()

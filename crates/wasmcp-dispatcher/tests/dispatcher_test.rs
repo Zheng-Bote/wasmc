@@ -129,7 +129,7 @@ required_keys = ["api_token"]
     let mut host_config = HostConfigFile::default();
     host_config.components.insert(
         "comp-a".to_owned(),
-        std::collections::HashMap::from([("api_token".to_owned(), "host-secret-42".to_owned())]),
+        std::collections::HashMap::from([("api_token".to_owned(), "host-secret-42".into())]),
     );
 
     let profile = ProfileBundle::parse_toml(

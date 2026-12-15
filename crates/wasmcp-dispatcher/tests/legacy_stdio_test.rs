@@ -140,7 +140,7 @@ fn py_bridge_config(
 ) -> LegacyStdioServerConfig {
     let mut secrets = BTreeMap::new();
     if let Some(s) = secret {
-        secrets.insert("BRIDGE_SECRET".to_owned(), s.to_owned());
+        secrets.insert("BRIDGE_SECRET".to_owned(), s.into());
     }
     let mut env = BTreeMap::new();
     env.insert("TAG".to_owned(), "wrapped".to_owned());
@@ -282,6 +282,7 @@ fn test_legacy_stdio_discovery_and_timeout_resilience() {
                 legacy_stdio,
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -347,6 +348,7 @@ fn test_legacy_stdio_full_guardrail_pipeline() {
                 legacy_stdio: legacy_stdio.clone(),
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::clone(&approvals),
@@ -453,6 +455,7 @@ fn test_legacy_stdio_full_guardrail_pipeline() {
                 legacy_stdio,
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -520,6 +523,7 @@ fn test_legacy_stdio_stderr_redacted_telemetry() {
                 legacy_stdio,
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),
@@ -611,6 +615,7 @@ fn test_legacy_stdio_crash_containment_and_circuit_breaker() {
                 legacy_stdio,
                 remote_a2a: BTreeMap::new(),
                 limits: Default::default(),
+                secrets: Default::default(),
                 default_profile: None,
             },
             approval_store: Arc::new(ApprovalStore::new()),

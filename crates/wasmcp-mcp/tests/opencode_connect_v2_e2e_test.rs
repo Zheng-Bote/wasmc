@@ -308,10 +308,10 @@ async fn build_dispatcher_with(
 
     let mut cfg = HashMap::new();
     if let Some(url) = url {
-        cfg.insert("opencode_url".to_owned(), url);
+        cfg.insert("opencode_url".to_owned(), url.into());
     }
     if !password.is_empty() {
-        cfg.insert("opencode_password".to_owned(), password.to_owned());
+        cfg.insert("opencode_password".to_owned(), password.into());
     }
     let mut components = BTreeMap::new();
     components.insert("opencode-connect".to_owned(), cfg);
@@ -328,6 +328,7 @@ async fn build_dispatcher_with(
             legacy_stdio: BTreeMap::new(),
             remote_a2a: BTreeMap::new(),
             limits: Default::default(),
+            secrets: Default::default(),
             default_profile: None,
         },
         approval_store: approvals,

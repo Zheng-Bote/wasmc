@@ -462,40 +462,46 @@ fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
         components.insert(
             "ollama-connect".to_owned(),
             HashMap::from([
-                ("ollama_mode".to_owned(), "local".to_owned()),
-                ("ollama_base_url".to_owned(), format!("http://{addr}")),
+                ("ollama_mode".to_owned(), "local".into()),
+                (
+                    "ollama_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
             ]),
         );
         components.insert(
             "claude-connect".to_owned(),
             HashMap::from([
-                ("claude_mode".to_owned(), "local".to_owned()),
-                ("anthropic_base_url".to_owned(), format!("http://{addr}")),
+                ("claude_mode".to_owned(), "local".into()),
+                (
+                    "anthropic_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
             ]),
         );
         components.insert(
             "openrouter-connect".to_owned(),
             HashMap::from([
-                ("openrouter_mode".to_owned(), "local".to_owned()),
+                ("openrouter_mode".to_owned(), "local".into()),
                 (
                     "openrouter_base_url".to_owned(),
-                    format!("http://{addr}/api/v1"),
+                    format!("http://{addr}/api/v1").into(),
                 ),
             ]),
         );
         components.insert(
             "opencode-connect".to_owned(),
             HashMap::from([
-                ("opencode_mode".to_owned(), "local".to_owned()),
-                ("opencode_url".to_owned(), format!("http://{addr}")),
+                ("opencode_mode".to_owned(), "local".into()),
+                ("opencode_url".to_owned(), format!("http://{addr}").into()),
             ]),
         );
         components.insert(
             "agy-connect".to_owned(),
             HashMap::from([
-                ("agy_mode".to_owned(), "local".to_owned()),
-                ("agy_address".to_owned(), addr.to_string()),
-                ("agy_csrf_token".to_owned(), "local-csrf-token".to_owned()),
+                ("agy_mode".to_owned(), "local".into()),
+                ("agy_address".to_owned(), addr.to_string().into()),
+                ("agy_csrf_token".to_owned(), "local-csrf-token".into()),
             ]),
         );
 
@@ -550,7 +556,7 @@ fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
         ] {
             bad_modes.insert(
                 cid.to_owned(),
-                HashMap::from([(mode_key.to_owned(), "hybrid".to_owned())]),
+                HashMap::from([(mode_key.to_owned(), "hybrid".into())]),
             );
         }
         let bad_disp = Dispatcher::new(DispatcherConfig {
@@ -615,39 +621,45 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
         unauth_cloud.insert(
             "ollama-connect".to_owned(),
             HashMap::from([
-                ("ollama_mode".to_owned(), "cloud".to_owned()),
-                ("ollama_base_url".to_owned(), format!("http://{addr}")),
+                ("ollama_mode".to_owned(), "cloud".into()),
+                (
+                    "ollama_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
             ]),
         );
         unauth_cloud.insert(
             "claude-connect".to_owned(),
             HashMap::from([
-                ("claude_mode".to_owned(), "cloud".to_owned()),
-                ("anthropic_base_url".to_owned(), format!("http://{addr}")),
+                ("claude_mode".to_owned(), "cloud".into()),
+                (
+                    "anthropic_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
             ]),
         );
         unauth_cloud.insert(
             "openrouter-connect".to_owned(),
             HashMap::from([
-                ("openrouter_mode".to_owned(), "cloud".to_owned()),
+                ("openrouter_mode".to_owned(), "cloud".into()),
                 (
                     "openrouter_base_url".to_owned(),
-                    format!("http://{addr}/api/v1"),
+                    format!("http://{addr}/api/v1").into(),
                 ),
             ]),
         );
         unauth_cloud.insert(
             "opencode-connect".to_owned(),
             HashMap::from([
-                ("opencode_mode".to_owned(), "cloud".to_owned()),
-                ("opencode_url".to_owned(), format!("http://{addr}")),
+                ("opencode_mode".to_owned(), "cloud".into()),
+                ("opencode_url".to_owned(), format!("http://{addr}").into()),
             ]),
         );
         unauth_cloud.insert(
             "agy-connect".to_owned(),
             HashMap::from([
-                ("agy_mode".to_owned(), "cloud".to_owned()),
-                ("agy_address".to_owned(), format!("http://{addr}")),
+                ("agy_mode".to_owned(), "cloud".into()),
+                ("agy_address".to_owned(), format!("http://{addr}").into()),
             ]),
         );
 
@@ -702,53 +714,50 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
         auth_cloud.insert(
             "ollama-connect".to_owned(),
             HashMap::from([
-                ("ollama_mode".to_owned(), "cloud".to_owned()),
-                ("ollama_base_url".to_owned(), format!("http://{addr}")),
-                ("ollama_api_key".to_owned(), "ollama-cloud-tok".to_owned()),
+                ("ollama_mode".to_owned(), "cloud".into()),
+                (
+                    "ollama_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
+                ("ollama_api_key".to_owned(), "ollama-cloud-tok".into()),
             ]),
         );
         auth_cloud.insert(
             "claude-connect".to_owned(),
             HashMap::from([
-                ("claude_mode".to_owned(), "cloud".to_owned()),
-                ("anthropic_base_url".to_owned(), format!("http://{addr}")),
+                ("claude_mode".to_owned(), "cloud".into()),
                 (
-                    "anthropic_api_key".to_owned(),
-                    "sk-ant-cloud-tok".to_owned(),
+                    "anthropic_base_url".to_owned(),
+                    format!("http://{addr}").into(),
                 ),
+                ("anthropic_api_key".to_owned(), "sk-ant-cloud-tok".into()),
             ]),
         );
         auth_cloud.insert(
             "openrouter-connect".to_owned(),
             HashMap::from([
-                ("openrouter_mode".to_owned(), "cloud".to_owned()),
+                ("openrouter_mode".to_owned(), "cloud".into()),
                 (
                     "openrouter_base_url".to_owned(),
-                    format!("http://{addr}/api/v1"),
+                    format!("http://{addr}/api/v1").into(),
                 ),
-                (
-                    "openrouter_api_key".to_owned(),
-                    "sk-or-cloud-tok".to_owned(),
-                ),
+                ("openrouter_api_key".to_owned(), "sk-or-cloud-tok".into()),
             ]),
         );
         auth_cloud.insert(
             "opencode-connect".to_owned(),
             HashMap::from([
-                ("opencode_mode".to_owned(), "cloud".to_owned()),
-                ("opencode_url".to_owned(), format!("http://{addr}")),
-                (
-                    "opencode_api_key".to_owned(),
-                    "oc-bearer-cloud-tok".to_owned(),
-                ),
+                ("opencode_mode".to_owned(), "cloud".into()),
+                ("opencode_url".to_owned(), format!("http://{addr}").into()),
+                ("opencode_api_key".to_owned(), "oc-bearer-cloud-tok".into()),
             ]),
         );
         auth_cloud.insert(
             "agy-connect".to_owned(),
             HashMap::from([
-                ("agy_mode".to_owned(), "cloud".to_owned()),
-                ("agy_address".to_owned(), format!("http://{addr}")),
-                ("agy_api_key".to_owned(), "agy-bearer-cloud-tok".to_owned()),
+                ("agy_mode".to_owned(), "cloud".into()),
+                ("agy_address".to_owned(), format!("http://{addr}").into()),
+                ("agy_api_key".to_owned(), "agy-bearer-cloud-tok".into()),
             ]),
         );
 
@@ -868,15 +877,21 @@ fn test_all_five_connectors_scrub_secrets_in_errors_and_telemetry() {
         components.insert(
             "ollama-connect".to_owned(),
             HashMap::from([
-                ("ollama_base_url".to_owned(), format!("http://{addr}")),
-                ("ollama_api_key".to_owned(), secrets[0].to_owned()),
+                (
+                    "ollama_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
+                ("ollama_api_key".to_owned(), secrets[0].into()),
             ]),
         );
         components.insert(
             "claude-connect".to_owned(),
             HashMap::from([
-                ("anthropic_base_url".to_owned(), format!("http://{addr}")),
-                ("anthropic_api_key".to_owned(), secrets[1].to_owned()),
+                (
+                    "anthropic_base_url".to_owned(),
+                    format!("http://{addr}").into(),
+                ),
+                ("anthropic_api_key".to_owned(), secrets[1].into()),
             ]),
         );
         components.insert(
@@ -884,24 +899,24 @@ fn test_all_five_connectors_scrub_secrets_in_errors_and_telemetry() {
             HashMap::from([
                 (
                     "openrouter_base_url".to_owned(),
-                    format!("http://{addr}/api/v1"),
+                    format!("http://{addr}/api/v1").into(),
                 ),
-                ("openrouter_api_key".to_owned(), secrets[2].to_owned()),
+                ("openrouter_api_key".to_owned(), secrets[2].into()),
             ]),
         );
         components.insert(
             "opencode-connect".to_owned(),
             HashMap::from([
-                ("opencode_url".to_owned(), format!("http://{addr}")),
-                ("opencode_api_key".to_owned(), secrets[3].to_owned()),
+                ("opencode_url".to_owned(), format!("http://{addr}").into()),
+                ("opencode_api_key".to_owned(), secrets[3].into()),
             ]),
         );
         components.insert(
             "agy-connect".to_owned(),
             HashMap::from([
-                ("agy_address".to_owned(), format!("http://{addr}")),
-                ("agy_csrf_token".to_owned(), secrets[4].to_owned()),
-                ("agy_api_key".to_owned(), secrets[5].to_owned()),
+                ("agy_address".to_owned(), format!("http://{addr}").into()),
+                ("agy_csrf_token".to_owned(), secrets[4].into()),
+                ("agy_api_key".to_owned(), secrets[5].into()),
             ]),
         );
 

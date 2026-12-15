@@ -115,8 +115,8 @@ fn test_call_agent_fresh_store_config_redaction_and_errors() {
 
         let secret = "subagent-secret-token-xyz-42";
         let host_config = HashMap::from([
-            ("agent_persona".to_owned(), "incident-commander".to_owned()),
-            ("agent_secret".to_owned(), secret.to_owned()),
+            ("agent_persona".to_owned(), "incident-commander".into()),
+            ("agent_secret".to_owned(), secret.into()),
         ]);
 
         // 1. Two sequential invocations both see `store_call_count == 1` (fresh Store isolation).

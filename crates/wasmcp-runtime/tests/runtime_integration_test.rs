@@ -506,9 +506,9 @@ optional_keys = ["region"]
     assert!(matches!(missing_err, RuntimeError::Manifest(_)));
 
     let host_config = HashMap::from([
-        ("api_token".to_owned(), "tok-secret-value-123".to_owned()),
-        ("region".to_owned(), "eu-central-1".to_owned()),
-        ("undeclared_secret".to_owned(), "must-not-leak".to_owned()),
+        ("api_token".to_owned(), "tok-secret-value-123".into()),
+        ("region".to_owned(), "eu-central-1".into()),
+        ("undeclared_secret".to_owned(), "must-not-leak".into()),
     ]);
 
     let required_res = block_on(engine.call_tool(ExecutionRequest {
@@ -823,7 +823,7 @@ required_keys = ["api_token"]
     install_with_manifest(&registry, &engine, valid_fixture_wasm(), manifest).expect("install");
 
     let secret = "my-injected-secret-987654";
-    let host_config = HashMap::from([("api_token".to_owned(), secret.to_owned())]);
+    let host_config = HashMap::from([("api_token".to_owned(), secret.into())]);
 
     let res = block_on(engine.call_tool(ExecutionRequest {
         registry: &registry,
