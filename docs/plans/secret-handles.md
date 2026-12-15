@@ -15,4 +15,4 @@ archive-after:
 - [x] AC-5 Secret headers in the HTTP client.
 - [x] AC-6 Redaction of responses.
 - [x] AC-7 Migration of the connectors and the other components.
-- [ ] AC-8 Documentation (Agy), constitution wording, all quality and SDD gates.
+- [x] AC-8 Documentation (Agy), constitution wording, all quality and SDD gates.
