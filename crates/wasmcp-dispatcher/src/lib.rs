@@ -24,8 +24,8 @@ use wasmcp_policy::{
 };
 use wasmcp_runtime::{
     AccessLevel, CancellationHandle, ComponentKind, ComponentManifest, ConfigSpec,
-    ExecutionRequest, InvocationContext, Limits, Registry, RuntimeEngine, RuntimeError,
-    ToolMetadata,
+    ExecutionRequest, InvocationContext, Limits, Registry, RiskAssessment, RiskClass,
+    RuntimeEngine, RuntimeError, ToolMetadata,
 };
 use wasmcp_telemetry::{
     EventType, LogLevel, SecretString, TelemetryEvent, TelemetrySink, resource_limit_event,
@@ -273,6 +273,9 @@ pub struct RegisteredTool {
     pub metadata: ToolMetadata,
     pub effective_limits: Limits,
     pub source: ToolSource,
+    /// Risk class of the owning component. `None` for remote servers, whose permissions the host
+    /// does not know.
+    pub risk_class: Option<RiskClass>,
 }
 
 /// Whether the host itself guarantees that a dry run of `tool` has no external effect, which is
@@ -713,6 +716,7 @@ impl Dispatcher {
             let manifest = cfg.registry.load_verified_manifest(&locked)?;
             installed_manifests.insert(locked.id.clone(), manifest.clone());
 
+            let risk_class = RiskAssessment::of(&manifest.permissions).class;
             for tool in locked.tools {
                 if let Some(existing) = full_catalog.get(&tool.name) {
                     return Err(DispatcherError::Policy(PolicyError::Manifest(format!(
@@ -740,6 +744,7 @@ impl Dispatcher {
                             metadata: tool,
                             effective_limits,
                             source,
+                            risk_class: Some(risk_class),
                         },
                         backend,
                     },
@@ -782,6 +787,7 @@ impl Dispatcher {
                                 server_name: server_name.clone(),
                                 remote_tool_name: discovered.remote_tool_name,
                             },
+                            risk_class: None,
                         },
                         backend: ToolBackend::RemoteMcp(Arc::clone(&batch.client)),
                     },
@@ -824,6 +830,8 @@ impl Dispatcher {
                                 server_name: server_name.clone(),
                                 remote_tool_name: discovered.remote_tool_name,
                             },
+                            // Host-level process outside the sandbox (ADR 0004).
+                            risk_class: Some(RiskClass::L4),
                         },
                         backend: ToolBackend::LegacyStdio(Arc::clone(&batch.client)),
                     },
@@ -869,6 +877,7 @@ impl Dispatcher {
                                     server_name: server_name.clone(),
                                     skill_id: discovered.skill_id,
                                 },
+                                risk_class: None,
                             },
                             backend: ToolBackend::RemoteA2a {
                                 client: Arc::clone(&batch.client),
@@ -901,6 +910,7 @@ impl Dispatcher {
                             metadata: tool,
                             effective_limits: lifecycle_limits.clone(),
                             source: ToolSource::A2aLifecycle,
+                            risk_class: None,
                         },
                         backend: ToolBackend::A2aLifecycle(Arc::clone(&bridge)),
                     },

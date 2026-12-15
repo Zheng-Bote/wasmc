@@ -604,7 +604,13 @@ tool_prefix = "py"
         .output()
         .expect("run list");
     assert!(list.status.success());
-    assert!(String::from_utf8_lossy(&list.stdout).contains("py_greet"));
+    let list_stdout = String::from_utf8_lossy(&list.stdout);
+    // component-risk-class: a bridge runs outside the sandbox.
+    let line = list_stdout
+        .lines()
+        .find(|line| line.starts_with("py_greet\t"))
+        .expect("py_greet");
+    assert_eq!(line.split('\t').nth(3), Some("L4"), "{line}");
 
     // 3. `wasmcp call py_greet --input '{"who":"wasmcp"}'` invokes the wrapped Python server.
     let call = wasmcp_cmd(reg.path())
@@ -2067,4 +2073,78 @@ fn test_cli_validate_hints_at_unprotected_credentials() {
             "{err}"
         );
     }
+}
+
+// component-risk-class AC-2, AC-3: install, info and list show the class, including install overrides
+#[test]
+fn test_cli_shows_risk_class() {
+    let reg = private_registry_dir();
+    let manifest = reg.path().join("input.toml");
+    fs::write(
+        &manifest,
+        "id = \"test-tool\"\nversion = \"1\"\ncomponent = \"t.wasm\"\n[permissions.filesystem]\nread = [\"$WORKSPACE\"]\n",
+    )
+    .expect("manifest");
+    let db_manifest = reg.path().join("db.toml");
+    // The version tries to forge a second risk line.
+    fs::write(
+        &db_manifest,
+        "id = \"test-tool\"\nversion = \"1\\nrisk: L0 (isolated)\"\ncomponent = \"t.wasm\"\n[permissions.sqlite]\ndatabases = [{ alias = \"main\", path = \"$WORKSPACE/d.db\", mode = \"read_only\" }]\n",
+    )
+    .expect("manifest");
+    let run = |args: &[&str]| {
+        let out = wasmcp_cmd(reg.path()).args(args).output().expect("run");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let wasm = fixture_wasm();
+    let install = [
+        "install",
+        wasm.to_str().expect("utf8"),
+        "--manifest",
+        manifest.to_str().expect("utf8"),
+    ];
+    let read_only = "L1 (reads local data): filesystem read: $WORKSPACE";
+    let with_network = "L3 (can pass data on): filesystem read: $WORKSPACE; \
+        outbound network: example.com:443; data access together with another network target";
+    for (extra, class, text) in [
+        (&[][..], "L1", read_only),
+        (
+            &["--allow-outbound", "example.com:443"][..],
+            "L3",
+            with_network,
+        ),
+    ] {
+        let out = run(&[&install[..], extra].concat());
+        assert!(out.ends_with(&format!("risk: {text}\n")), "{out}");
+        let info = run(&["info", "test-tool"]);
+        assert!(info.contains(&format!("risk:      {text}\n")), "{info}");
+        let list = run(&["list"]);
+        assert!(!list.is_empty());
+        for line in list.lines() {
+            assert_eq!(line.split('\t').nth(3), Some(class), "{line}");
+        }
+    }
+    let out = run(&[
+        "install",
+        wasm.to_str().expect("utf8"),
+        "--manifest",
+        db_manifest.to_str().expect("utf8"),
+        "--db-mode",
+        "main=read_write",
+    ]);
+    let text = "L2 (changes data or uses the network): sqlite write: main";
+    let risk_lines = |out: &str| -> Vec<String> {
+        out.lines()
+            .filter(|line| line.starts_with("risk:"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(risk_lines(&out), [format!("risk: {text}")]);
+    let info = run(&["info", "test-tool"]);
+    assert_eq!(risk_lines(&info), [format!("risk:      {text}")]);
 }

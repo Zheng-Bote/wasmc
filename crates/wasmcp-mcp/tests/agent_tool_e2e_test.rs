@@ -162,6 +162,7 @@ fn test_agent_tool_dispatcher_and_mcp_guardrails_e2e() {
             .find(|t| t.metadata.name == "triage_subagent")
             .expect("triage_subagent");
         assert_eq!(agent_entry.source, ToolSource::LocalAgent);
+        assert_eq!(agent_entry.risk_class, Some(wasmcp_runtime::RiskClass::L0));
 
         // 2. Invoke via MCP `tools/call` + reject zombie parameters
         let srv = Arc::new(McpServer::new(Arc::clone(&disp)));

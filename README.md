@@ -235,6 +235,52 @@ wasmcp secrets rm <name>
 
 `wasmcp validate`, `wasmcp sign`, and every `wasmcp install` (with or without `--allow-outbound`) refuse invalid `permissions.network.outbound` entries; loading already-installed components intentionally skips that check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. `wasmcp validate` also prints a hint when a manifest declares a credential-shaped key (`_key`, `_token`, `_password`, `_secret`) outside `[config] secret_keys`. Built-in connectors ship concrete loopback ports (`11434` for `ollama-connect`, `claude-connect`, `openrouter-connect`; `49374` for `opencode-connect`; `[]` for `agy-connect`, whose `agy_address` port changes; cloud endpoints unchanged). Another local port requires `wasmcp install ... --allow-outbound 127.0.0.1:<port>` (named alongside `host:port` in egress refusals); loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) stay valid for development manifests and `--allow-outbound`. Already-installed components keep their manifest until reinstalled.
 
+### Component Risk Classes
+
+`wasmcp` computes a risk class (`L0`–`L4`) on demand from the installed manifest's permissions (including install overrides such as `--allow-outbound` and `--db-mode`). The highest matching class applies:
+
+| Class | Meaning | Rule |
+|---|---|---|
+| `L0` | isolated | none of the permissions below |
+| `L1` | reads local data | filesystem read, a `read_only` SQLite database, or private persistent state |
+| `L2` | changes data or uses the network | filesystem write, a `read_write` SQLite database, any PostgreSQL database, or outbound network |
+| `L3` | can pass data on | a network target (outbound network or a PostgreSQL database) together with any other data access: filesystem, SQLite, private state, or another PostgreSQL database |
+| `L4` | runs outside the sandbox | process execution, or a Legacy STDIO bridge (ADR 0004) |
+
+Where classes are shown:
+- `wasmcp install` prints `risk: <class> (<meaning>): <reasons>` from the installed manifest.
+- `wasmcp info <component-id>` prints the same assessment on its `risk:` line.
+- `wasmcp list` prints the class in a new fourth tab-separated column before the description (`<tool>\t<component>\t[<access level>]\t<class>\t<description>`). Local components use their installed manifest, Legacy STDIO bridges show `L4`, and remote MCP/A2A servers (and A2A lifecycle tools) show `-`.
+
+Limits:
+- **Enforces nothing:** the class changes no permission, policy, or approval rule.
+- **Says nothing about trust:** it shows what a component may do at most, not whether its code or publisher is trustworthy.
+- **Configuration is not included:** a component can read a credential that is not protected by `secret_keys`, whatever its class.
+- **Remote servers show `-`:** the host does not know the permissions of remote MCP or A2A servers.
+
+Example `wasmcp info filesystem` output:
+
+```text
+component: filesystem
+version:   0.1.0
+sha256:    bc41735627f68e23cfbbda568f371edab717a0e6ba3af23167f6b23ccdb8deb5
+cwasm:     cache/filesystem-bc41735627f68e23.cwasm
+risk:      L2 (changes data or uses the network): filesystem read: $WORKSPACE; filesystem write: $WORKSPACE
+limits:    timeout_ms=10000 max_memory_mb=64 max_fuel=20000000 max_output_bytes=65536
+tools (3):
+  - list_directory [read_only] (idempotent=true, open_world=false, dry_run=false, approval=false)
+  - read_file [read_only] (idempotent=true, open_world=false, dry_run=false, approval=false)
+  - write_file [mutating] (idempotent=true, open_world=false, dry_run=true, approval=false)
+```
+
+Example `wasmcp list` output (tab-separated, risk class in column 4 before the description):
+
+```text
+list_directory	filesystem	[read_only]	L2	List entries in a workspace directory
+read_file	filesystem	[read_only]	L2	Read a UTF-8 file inside the scoped workspace
+write_file	filesystem	[mutating]	L2	Write a UTF-8 file inside the scoped workspace (supports dry-run preview)
+```
+
 ### Dry Runs and HITL (ADR 0010)
 
 A dry run (`dry_run: true` / `--dry-run`) skips the HITL approval only when the host itself enforces the dry run. A tool's self-declared `supports_dry_run` metadata is only a hint for agents and grants no waiver.

@@ -23,8 +23,9 @@ use wasmcp_policy::{
     WorkspaceConfig,
 };
 use wasmcp_runtime::{
-    ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine, SigningKeyPair,
-    canonical_manifest_sha256, canonical_manifest_sha256_of_value, compute_sha256_hex,
+    ComponentManifest, EngineConfig, PoolingConfig, Registry, RiskAssessment, RiskClass,
+    RuntimeEngine, SigningKeyPair, canonical_manifest_sha256, canonical_manifest_sha256_of_value,
+    compute_sha256_hex, printable,
 };
 use wasmcp_telemetry::{
     EventType, LogLevel, Redactor, SecretString, StderrSink, TelemetryEvent, TelemetrySink,
@@ -798,6 +799,10 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
+            // The stored manifest of exactly this install, including its overrides.
+            let manifest = registry
+                .load_verified_manifest(&locked)
+                .map_err(|e| e.to_string())?;
             let mut extras = Vec::new();
             if !allow_outbound.is_empty() {
                 extras.push(format!("extra outbound: {}", allow_outbound.join(", ")));
@@ -816,7 +821,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 println!(
                     "installed component `{}` v{} (sha256: {}, {} tools)",
                     locked.id,
-                    locked.version,
+                    printable(&locked.version),
                     locked.sha256,
                     locked.tools.len()
                 );
@@ -824,12 +829,13 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 println!(
                     "installed component `{}` v{} (sha256: {}, {} tools, {})",
                     locked.id,
-                    locked.version,
+                    printable(&locked.version),
                     locked.sha256,
                     locked.tools.len(),
                     extras.join("; ")
                 );
             }
+            println!("risk: {}", RiskAssessment::of(&manifest.permissions));
             Ok(())
         }
         Commands::Remove { component_id } => {
@@ -863,11 +869,12 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             } else {
                 for entry in tools {
                     println!(
-                        "{}\t{}\t[{}]\t{}",
-                        entry.metadata.name,
-                        entry.component_id,
+                        "{}\t{}\t[{}]\t{}\t{}",
+                        printable(&entry.metadata.name),
+                        printable(&entry.component_id),
                         entry.metadata.access_level.as_str(),
-                        entry.metadata.description
+                        entry.risk_class.map_or("-", RiskClass::as_str),
+                        printable(&entry.metadata.description)
                     );
                 }
             }
@@ -879,9 +886,10 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 .verify_component(&component_id)
                 .map_err(|e| e.to_string())?;
             println!("component: {}", locked.id);
-            println!("version:   {}", locked.version);
+            println!("version:   {}", printable(&locked.version));
             println!("sha256:    {}", locked.sha256);
             println!("cwasm:     {}", locked.cwasm_file);
+            println!("risk:      {}", RiskAssessment::of(&manifest.permissions));
             println!(
                 "limits:    timeout_ms={} max_memory_mb={} max_fuel={} max_output_bytes={}",
                 manifest.limits.timeout_ms,
@@ -893,7 +901,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             for tool in &locked.tools {
                 println!(
                     "  - {} [{}] (idempotent={}, open_world={}, dry_run={}, approval={})",
-                    tool.name,
+                    printable(&tool.name),
                     tool.access_level.as_str(),
                     tool.idempotent,
                     tool.open_world,

@@ -4,6 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 
 use tempfile::TempDir;
 use wasmcp_secrets::{KeyMaterial, SecretStoreFile};
@@ -77,30 +78,37 @@ fn fails(out: &Output) -> String {
     text
 }
 
+/// Built once per test binary: a parallel build replaces the file while another test reads it.
+fn fixture_wasm() -> &'static Path {
+    static WASM: OnceLock<PathBuf> = OnceLock::new();
+    WASM.get_or_init(|| {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let target = root.join("target/wasm-fixtures");
+        let built = Command::new("cargo")
+            .args(["build", "--target", "wasm32-wasip2", "--manifest-path"])
+            .arg(root.join("crates/wasmcp-runtime/tests/fixtures/test-tool/Cargo.toml"))
+            .arg("--target-dir")
+            .arg(&target)
+            .output()
+            .expect("build fixture");
+        assert!(built.status.success());
+        target.join("wasm32-wasip2/debug/wasmcp_test_tool.wasm")
+    })
+}
+
 /// Installs the test fixture as `config-tool`; its tool `read_config` returns a config value.
 fn install_config_tool(reg: &Path) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target = root.join("target/wasm-fixtures");
-    let built = Command::new("cargo")
-        .args(["build", "--target", "wasm32-wasip2", "--manifest-path"])
-        .arg(root.join("crates/wasmcp-runtime/tests/fixtures/test-tool/Cargo.toml"))
-        .arg("--target-dir")
-        .arg(&target)
-        .output()
-        .expect("build fixture");
-    assert!(built.status.success());
     let manifest = reg.join("config-tool.toml");
     fs::write(
         &manifest,
         "id = \"config-tool\"\nversion = \"0.1.0\"\ncomponent = \"wasmcp_test_tool.wasm\"\n[config]\nrequired_keys = [\"api_token\"]\n",
     )
     .expect("manifest");
-    let wasm = target.join("wasm32-wasip2/debug/wasmcp_test_tool.wasm");
     ok(&run(
         reg,
         &[
             "install",
-            wasm.to_str().expect("utf8"),
+            fixture_wasm().to_str().expect("utf8"),
             "--manifest",
             manifest.to_str().expect("utf8"),
         ],
