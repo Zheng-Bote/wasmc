@@ -24,5 +24,7 @@ max_output_bytes = 65536
 [config]
 required_keys = []
 optional_keys = ["agy_mode", "agy_address", "agy_csrf_token", "agy_api_key", "agy_default_model", "agy_project_id"]
+# Never readable by the component; the host inserts them into requests (ADR 0013).
+secret_keys = ["agy_csrf_token", "agy_api_key"]
 # Keys a project-local .wasmcp.toml may set (requirements §7.5); credentials, endpoints and modes stay host-only.
 workspace_overridable_keys = ["agy_default_model"]

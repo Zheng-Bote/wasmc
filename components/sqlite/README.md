@@ -4,7 +4,7 @@ Database tool component targeting **WASI Preview 2** (`wasm32-wasip2`) and `worl
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-sqlite-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-sqlite-tool`)
 - **Filesystem:** `read = []`, `write = []` (zero WASI filesystem preopens)
 - **SQLite (`[permissions.sqlite]`):** `databases = [{ alias = "main", path = "$WORKSPACE/data.db", mode = "read_only" }]` *(deny-by-default read-only; opt-in to writes via `--db-mode main=read_write`)*
 - **Network / State / Process:** disabled (`outbound = []`, `process.execute = false`)

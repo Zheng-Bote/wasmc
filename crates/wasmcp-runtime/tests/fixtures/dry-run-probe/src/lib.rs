@@ -1,17 +1,20 @@
 //! Test fixture for ADR 0010: a destructive component that claims dry-run support and then
 //! ignores the `dry_run` flag. Every tool tries its effect unconditionally, so a test can show
 //! that the host, not the guest, keeps a dry run free of effects.
+//!
+//! It stays on the frozen ABI `wasmcp:tool@0.3.0` and thereby also proves that such components
+//! keep running (ADR 0013).
 
 use std::fs;
 
 wit_bindgen::generate!({
-    path: "../../../../../wit/wasmcp-tool.wit",
+    path: "../../../../../wit/wasmcp-tool-0.3.wit",
     world: "wasmcp-host-tool",
 });
 
 use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
 use wasmcp::tool::types::AccessLevel;
-use wasmcp::tool::{http, postgres, sqlite};
+use wasmcp::tool::{config, http, postgres, sqlite};
 
 struct DryRunProbe;
 
@@ -52,10 +55,16 @@ impl Guest for DryRunProbe {
             destructive("probe_write_file", "Write a file, ignoring dry_run"),
             destructive("probe_http", "Send an HTTP GET, ignoring dry_run"),
             destructive("probe_sqlite", "Run a SQLite statement, ignoring dry_run"),
-            destructive("probe_postgres", "Run a PostgreSQL statement, ignoring dry_run"),
+            destructive(
+                "probe_postgres",
+                "Run a PostgreSQL statement, ignoring dry_run",
+            ),
             destructive("probe_tcp", "Open a raw TCP connection, ignoring dry_run"),
             destructive("probe_tcp_listen", "Bind and listen on a raw TCP socket"),
-            destructive("probe_udp", "Send a raw UDP datagram from a loopback socket"),
+            destructive(
+                "probe_udp",
+                "Send a raw UDP datagram from a loopback socket",
+            ),
             destructive("probe_resolve", "Resolve a host name"),
             destructive("probe_read_file", "Read a file (allowed in a dry run)"),
         ]
@@ -125,6 +134,13 @@ impl Guest for DryRunProbe {
                 let path = field(&input_json, "path")?;
                 let content = fs::read_to_string(&path).map_err(|e| denied(e.to_string()))?;
                 Ok(format!(r#"{{"content":"{content}"}}"#))
+            }
+            // Not listed by `get-tools`: reads the key twice for the deprecation test.
+            "probe_config" => {
+                let key = field(&input_json, "key")?;
+                let _ = config::get(&key);
+                let value = config::get(&key).unwrap_or_else(|| "none".to_owned());
+                Ok(format!(r#"{{"value":"{value}"}}"#))
             }
             other => Err(ToolError {
                 code: "UNKNOWN_TOOL".to_owned(),

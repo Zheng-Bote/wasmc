@@ -4,7 +4,7 @@ Host-enforced **PostgreSQL** database component targeting **WASI Preview 2** (`w
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-postgres-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-postgres-tool`)
 - **Filesystem / Network / State / Process:** all disabled (`outbound = []`, `process.execute = false`)
 - **PostgreSQL (`[permissions.postgres]`):** `databases = [{ alias = "main", config_key = "postgres_url", mode = "read_only" }]` *(deny-by-default read-only; opt-in to writes via `--db-mode main=read_write`)*
 - **Limits:** `timeout_ms = 30000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`

@@ -984,6 +984,11 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     path.display(),
                     manifest.id
                 );
+                for key in manifest.config.unprotected_credentials() {
+                    eprintln!(
+                        "hint: `{key}` looks like a credential; list it in `[config] secret_keys` so that the component cannot read it"
+                    );
+                }
             }
             Ok(())
         }

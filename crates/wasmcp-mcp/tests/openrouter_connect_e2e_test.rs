@@ -104,6 +104,7 @@ outbound = ["127.0.0.1:*"]
 
 [config]
 required_keys = ["openrouter_api_key"]
+secret_keys = ["openrouter_api_key"]
 optional_keys = [
   "openrouter_base_url",
   "openrouter_default_model",

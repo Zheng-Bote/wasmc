@@ -263,7 +263,7 @@ Responsibilities:
   - Cooperative cancellation wired to MCP `notifications/cancelled`
   - Wasmtime fuel metering (CPU step budget)
   - Memory growth ceiling (`StoreLimits`)
-- **Scoped Configuration & Secret Injection:** Solves the MCP SDK configuration gap by injecting per-component config/secrets from the host via the `wasmcp:config/store` WIT import without exposing credentials to LLM prompts, tool schemas, or stdout logs.
+- **Scoped Configuration & Secret Handles:** Solves the MCP SDK configuration gap by injecting per-component non-secret config via `wasmcp:config` and keeping credentials declared in `[config] secret_keys` out of `wasmcp:tool@0.4.0` guest memory (`config.get` returns `none`, `config.is-set` reports presence, and `wasmcp:http` inserts `secret-headers` on allowlisted requests and redacts responses; ADR 0013). Frozen `wasmcp:tool@0.3.0` tools and `wasmcp:agent@0.2.0` agents can still read `secret_keys` with a `WARN` `security.secret_read_deprecated` event until `v1.0`. Credentials are never exposed to LLM prompts, tool schemas, or stdout logs.
 - Clean teardown and resource reclamation (no leaked subprocesses or dangling event loops).
 
 Implementation:
@@ -320,12 +320,12 @@ Projects may include a `.wasmcp.toml` at the workspace root (analogous to `.mcp.
 
 All tools must be deployed as **WASM Components** targeting **WASI Preview 2**.
 
-## 8.1 Tool WIT Contract & World Definition (MVP)
+## 8.1 Tool WIT Contract & World Definition
 
-Each tool component must target the `wasmcp-tool` world. The component's `get-tools()` export is the **Single Source of Truth** for tool schemas and intrinsic safety hints—extracted once at `wasmcp install`, cached in `registry.lock`, and mapped directly to MCP `tools/list` fields including standard `ToolAnnotations` and optional `outputSchema`:
+Tool components implement `wit/wasmcp-tool.wit` (`wasmcp:tool@0.4.0`, worlds `wasmcp-tool`, `wasmcp-sqlite-tool`, `wasmcp-postgres-tool`, `wasmcp-http-tool`). The host also runs components built for the frozen `wit/wasmcp-tool-0.3.wit` (`wasmcp:tool@0.3.0`, removed in `v1.0` at the earliest; ADR 0013), detecting the ABI from the exported interface. All built-in tool components use `0.4.0`. The component's `get-tools()` export is the **Single Source of Truth** for tool schemas and intrinsic safety hints—extracted once at `wasmcp install`, cached in `registry.lock`, and mapped directly to MCP `tools/list` fields including standard `ToolAnnotations` and optional `outputSchema`:
 
 ```wit
-package wasmcp:tool@0.3.0;
+package wasmcp:tool@0.4.0;
 
 interface types {
     enum access-level {
@@ -367,14 +367,23 @@ interface types {
     }
 }
 
-/// Host-provided scoped configuration & secret access.
+/// Host-provided scoped configuration. Secrets are used through `http.secret-header` instead.
 interface config {
+    /// Returns the value of a declared key, and `none` for keys in `[config] secret_keys`.
     get: func(key: string) -> option<string>;
+    /// Returns true if a declared key has a non-blank value. Also works for secret keys.
+    is-set: func(key: string) -> bool;
 }
 
 /// Host-provided structured logging (automatically correlated & redacted).
 interface logging {
-    enum level { debug, info, warn, error }
+    enum level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
     log: func(level: level, message: string);
 }
 
@@ -382,6 +391,55 @@ interface logging {
 interface sqlite {
     query: func(db-alias: string, sql: string, params-json: string) -> result<string, string>;
     execute: func(db-alias: string, sql: string, params-json: string) -> result<u64, string>;
+}
+
+/// Optional host-provided PostgreSQL capability (enforces read-only transactions,
+/// statement timeouts, parameterized queries, and host-managed connection URIs).
+interface postgres {
+    query: func(db-alias: string, sql: string, params-json: string) -> result<string, string>;
+    execute: func(db-alias: string, sql: string, params-json: string) -> result<u64, string>;
+}
+
+/// Optional host-provided HTTP client capability enforcing manifest egress allowlists,
+/// no-redirect SSRF protection, timeouts, response size limits, cancellation, and redaction.
+interface http {
+    record http-header {
+        name: string,
+        value: string,
+    }
+
+    /// How the host turns a secret into a header value.
+    variant secret-format {
+        /// This prefix followed by the secret, e.g. `Bearer ` or an empty prefix.
+        prefixed(string),
+        /// HTTP Basic with this user name and the secret as password.
+        basic(string),
+    }
+
+    /// A header whose value the host inserts. The component never sees the secret.
+    record secret-header {
+        name: string,
+        /// A key listed in `[config] secret_keys` of the manifest.
+        secret-key: string,
+        format: secret-format,
+    }
+
+    record http-request {
+        method: string,
+        url: string,
+        headers: list<http-header>,
+        secret-headers: list<secret-header>,
+        body: option<string>,
+        timeout-ms: option<u64>,
+    }
+
+    record http-response {
+        status: u16,
+        headers: list<http-header>,
+        body: string,
+    }
+
+    send: func(req: http-request) -> result<http-response, string>;
 }
 
 interface tool {
@@ -408,6 +466,32 @@ world wasmcp-sqlite-tool {
     import config;
     import logging;
     import sqlite;
+    export tool;
+}
+
+/// Extended world for database-backed components using host-enforced PostgreSQL.
+world wasmcp-postgres-tool {
+    import config;
+    import logging;
+    import postgres;
+    export tool;
+}
+
+/// Extended world for HTTP-backed connector components using host-enforced egress allowlists.
+world wasmcp-http-tool {
+    import config;
+    import logging;
+    import http;
+    export tool;
+}
+
+/// Host superset world linking all optional host capabilities once.
+world wasmcp-host-tool {
+    import config;
+    import logging;
+    import sqlite;
+    import postgres;
+    import http;
     export tool;
 }
 ```
@@ -483,6 +567,9 @@ max_output_bytes = 65536
 # Host-injected settings (never passed through LLM tool arguments)
 required_keys = []
 optional_keys = ["default_branch"]
+# Subset of required/optional keys that `wasmcp:tool@0.4.0` components cannot read via `config.get`;
+# the host inserts them into outgoing `wasmcp:http` requests via `secret-headers` (default: none).
+secret_keys = []
 # Subset of required/optional keys a project `.wasmcp.toml` may set (default: none).
 # Credentials, endpoints (`*_base_url`) and mode switches (`*_mode`) are never permitted here.
 workspace_overridable_keys = ["default_branch"]
@@ -582,9 +669,11 @@ Adapted from the multi-agent security spectrum and production hardening guidelin
 3. **Runtime Input, Output & Resource Guardrails (MVP):**
    - Strict JSON Schema validation and unknown-parameter rejection.
    - Fuel, memory, Epoch-Interrupted wall-clock timeout, and `max_output_bytes` caps mitigate self-DoS, blocking hangs, infinite loops, and context-window overflow.
-4. **Credential Isolation & Redaction (MVP):**
-   - Secrets (API keys, DB credentials, OAuth tokens) are injected strictly by the host via host-managed `~/.wasmcp/config.toml` (`0600`) and its secret references (`wasmcp:config/store`)—never placed in LLM prompts or tool input parameters, and never resolved, selected, or redirected by a project-local `.wasmcp.toml` (see §7.5).
-   - Automatic regex/pattern redaction scrubs credentials and PII before logs or errors are persisted or returned.
+4. **Credential Isolation, Secret Handles & Redaction (MVP / v0.4, ADR 0007, ADR 0013):**
+   - Secrets (API keys, DB credentials, OAuth tokens) come strictly from host-managed `~/.wasmcp/config.toml` (`0600`) and `<registry>/secrets.wcfg` (`secret:<name>` references)—never placed in LLM prompts or tool input parameters, and never resolved, selected, or redirected by a project-local `.wasmcp.toml` (see §7.5).
+   - **Secret handles (`wasmcp:tool@0.4.0`, ADR 0013):** Credentials listed in manifest `[config] secret_keys` (must be declared in `required_keys`/`optional_keys`, absent from `workspace_overridable_keys`, and not plain-config suffixes `_mode`/`_address`/`_host`/`_port`/`_model`) cannot be read by `0.4.0` components (`config.get` returns `none`; `config.is-set` reports non-blank presence). `wasmcp:http/send` inserts `secret-headers` (`prefixed` or `basic`) after the allowlist check, rejects invalid/duplicate/connection headers and undeclared or unset keys before sending, and redacts inserted secrets (raw, JSON-escaped, and Base64 Basic forms) from response headers, response bodies, and errors. Headers that control connection or routing (such as `host`) are refused in every request for both ABIs; with secret headers, `accept-encoding`, `range`, `http://` on port 443, and secrets shorter than 4 characters are refused as well. Agents cannot import host HTTP or database interfaces. `wasmcp validate` hints when a declared key ending in `_key`, `_token`, `_password`, or `_secret` is omitted from `secret_keys`. For frozen `wasmcp:tool@0.3.0` tools and `wasmcp:agent@0.2.0` agents, `config.get` still returns `secret_keys` values with one `WARN` `security.secret_read_deprecated` event per key and invocation until `v1.0`.
+   - **Limits:** A component can send a secret to every host on its allowlist (including loopback ports). A transformed secret returned by a server is not detected. A short or common secret is also replaced where it appears by chance, which can damage a response. Over `http://`, credentials are sent unencrypted. Components on ABI `0.3.0` or `wasmcp:agent@0.2.0` can still read their secret keys until `v1.0`, and keys omitted from `secret_keys` remain readable via `config.get`.
+   - Automatic regex/pattern and registered-secret redaction scrubs credentials and PII before logs or errors are persisted or returned.
 5. **Tamper-Resistant Human-in-the-Loop (HITL) Escalation Policy (MVP Hook / v0.2 Workflow):**
    - Operations tagged `destructive` or `requires_approval = true` never execute silently under restricted profiles.
    - The runtime enforces a **safety-first skip-and-report** behavior returning `ApprovalRequiredError` with exact parameters, optional dry-run preview, and a short-lived cryptographic **`approval_id`** (`sha256(tool || canonical_input_json || agent_profile || dry_run || nonce || expires_at)`).
@@ -902,7 +991,7 @@ wasmcp info <component-id>
 ```bash
 wasmcp validate <manifest-or-profile-path>
 ```
-Checks TOML/JSON Schema validity, scoped capability declarations, mutually exclusive `enabled_tools`/`disabled_tools`, and (v0.3) delegation DAG cycles / capability overlaps.
+Checks TOML/JSON Schema validity, scoped capability declarations (`permissions.network.outbound`, `[config] secret_keys`, printing a hint for credential-shaped keys ending in `_key`, `_token`, `_password`, or `_secret` outside `secret_keys`), mutually exclusive `enabled_tools`/`disabled_tools`, and (v0.3) delegation DAG cycles / capability overlaps.
 
 ### Runtime & Registry Diagnostics
 ```bash
@@ -951,6 +1040,7 @@ Standardized event taxonomy:
 - `approval.confirmed`
 - `approval.rejected`
 - `approval.expired`
+- `security.secret_read_deprecated`
 - `error.occurred`
 
 Example structured event:
@@ -1076,7 +1166,7 @@ Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, te
 - Host resource bounds for stores, request bodies, and bridged frames (§10.3, ADR 0011) (done)
 - Concrete loopback ports in built-in connector manifests and outbound allowlist validation in `validate`/`sign`/`install` (§10.2 layer 6) (done); Linux `aarch64` added to the CI matrix (§5, §21) (done)
 - Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006)
-- Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`; `wasmcp secrets init | set | rm | list` with hidden terminal input via `rpassword`, ADR 0012), `secret:<name>` references in `config.toml`, `SecretString` memory/`Debug` hygiene, and constant-time token comparison via `subtle` (ADR 0007 decisions 1–3, 5) (done); manifest `secret_keys` and WIT `0.4.0` secret handles remain open (ADR 0007 decision 4)
+- Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`; `wasmcp secrets init | set | rm | list` with hidden terminal input via `rpassword`, ADR 0012), `secret:<name>` references in `config.toml`, `SecretString` memory/`Debug` hygiene, and constant-time token comparison via `subtle` (ADR 0007 decisions 1–3, 5) (done); manifest `[config] secret_keys`, `wasmcp:tool@0.4.0` secret handles (`config.is-set`, `secret-headers` with `prefixed`/`basic`, response redaction) next to frozen `wasmcp:tool@0.3.0`, `security.secret_read_deprecated` warnings, and migration of all built-in tool components and connectors (ADR 0007 decision 4, ADR 0013) (done)
 - Computed risk class per component (L0–L4) in `wasmcp list/info`; `cargo deny` in CI; `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620)
 
 ## Version 1.0 — Enterprise Multi-Agent Platform (Local / Standalone / Self-Hosted)

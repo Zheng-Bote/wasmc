@@ -4,7 +4,7 @@ Persistent session key-value memory component targeting **WASI Preview 2** (`was
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-tool`)
 - **State:** `enabled = true` (isolated exclusively to `~/.wasmcp/state/memory/`)
 - **Filesystem / Network / Process:** disabled (`read = []`, `write = []`, `outbound = []`, `process.execute = false`)
 - **Limits:** `timeout_ms = 5000`, `max_memory_mb = 64`, `max_fuel = 15_000_000`, `max_output_bytes = 65536`

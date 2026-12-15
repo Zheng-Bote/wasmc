@@ -32,5 +32,7 @@ optional_keys = [
   "openrouter_site_url",
   "openrouter_app_name",
 ]
+# Never readable by the component; the host inserts them into requests (ADR 0013).
+secret_keys = ["openrouter_api_key"]
 # Keys a project-local .wasmcp.toml may set (requirements §7.5); credentials, endpoints and modes stay host-only.
 workspace_overridable_keys = ["openrouter_default_model", "openrouter_embed_model", "openrouter_app_name"]

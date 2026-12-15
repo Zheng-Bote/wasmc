@@ -1,16 +1,17 @@
 # `claude-connect` Connector (`wasmcp_claude_connect.wasm`)
 
-Sandboxed **Anthropic Claude API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Cloud** (`https://api.anthropic.com`, default, fail-closed `x-api-key` auth) and **Local** Anthropic-compatible servers/proxies (e.g. Ollama Anthropic-compatible API, LiteLLM proxy on `127.0.0.1` / `localhost`, optional API key on loopback), plus custom enterprise gateways via `wasmcp install --allow-outbound`. Credentials are scrubbed in both guest errors and host telemetry, and HTTP `429`/`529`/`5xx` upstream responses are automatically classified as `retryable: true`.
+Sandboxed **Anthropic Claude API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Cloud** (`https://api.anthropic.com`, default, fail-closed `x-api-key` auth) and **Local** Anthropic-compatible servers/proxies (e.g. Ollama Anthropic-compatible API, LiteLLM proxy on `127.0.0.1` / `localhost`, optional API key on loopback), plus custom enterprise gateways via `wasmcp install --allow-outbound`. `anthropic_api_key` stays in the host via `[config] secret_keys` and `secret-headers`, responses, errors, and telemetry are redacted by the host, and HTTP `429`/`529`/`5xx` upstream responses are automatically classified as `retryable: true`.
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-http-tool`)
 - **Outbound Network Allowlist:** `["api.anthropic.com:443", "127.0.0.1:11434", "localhost:11434"]` (redirects blocked via `Policy::none()`; add other local ports or custom gateways with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 30000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
   - **Required:** `anthropic_api_key` is enforced fail-closed in `cloud` mode (default) or for any non-loopback `anthropic_base_url`; optional for `local` loopback endpoints
   - **Optional:** `claude_mode` *(`"cloud"` default or `"local"`)*, `anthropic_api_key`, `anthropic_base_url` *(default `https://api.anthropic.com` in cloud, `http://127.0.0.1:11434` in local)*, `anthropic_version` *(default `2023-06-01`)*, `claude_default_model` *(default `claude-sonnet-4-20250514`)*
+  - **Secret keys (`secret_keys`):** `anthropic_api_key` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host as `x-api-key` via `secret-headers`)
 
 ## Exported Tools
 

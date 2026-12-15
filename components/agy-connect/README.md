@@ -1,16 +1,17 @@
 # `agy-connect` Connector (`wasmcp_agy_connect.wasm`)
 
-Sandboxed **Antigravity (AGY)** agent connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** Antigravity `ConversationService` instances (`http://127.0.0.1:<port>` with `x-antigravity-csrf-token`) and **Cloud / Self-Hosted Remote** Antigravity endpoints (`https://<host>` via `wasmcp install --allow-outbound <host:port>` with Bearer `agy_api_key` and/or `agy_csrf_token`), with zero filesystem, state, or subprocess privileges and guest + host secret scrubbing.
+Sandboxed **Antigravity (AGY)** agent connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** Antigravity `ConversationService` instances (`http://127.0.0.1:<port>` with `x-antigravity-csrf-token`) and **Cloud / Self-Hosted Remote** Antigravity endpoints (`https://<host>` via `wasmcp install --allow-outbound <host:port>` with Bearer `agy_api_key` and/or `agy_csrf_token`), with zero filesystem, state, or subprocess privileges. Credentials stay in the host via `[config] secret_keys` and `secret-headers` and are redacted from HTTP responses, errors, and `stderr` telemetry.
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-http-tool`)
 - **Outbound Network Allowlist:** `[]` (no default outbound address because `agy_address` is mandatory and its local port changes; redirects blocked via `Policy::none()`; grant the target with `wasmcp install --allow-outbound 127.0.0.1:<port>` or `<host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 15000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
   - **Required at runtime:** `agy_address` and at least one of `agy_csrf_token` or `agy_api_key` (enforced fail-closed)
   - **Optional:** `agy_mode` *(`"local"` default `http://`, or `"cloud"` default `https://` for bare `host:port`)*, `agy_csrf_token` *(`x-antigravity-csrf-token`)*, `agy_api_key` *(`Authorization: Bearer`)*, `agy_default_model`, `agy_project_id`
+  - **Secret keys (`secret_keys`):** `agy_csrf_token`, `agy_api_key` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host via `secret-headers`)
 
 ## Exported Tools
 
@@ -39,7 +40,7 @@ wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_agy_connect.w
 
 ### Local Mode (`~/.wasmcp/config.toml`)
 
-Protect `~/.wasmcp/config.toml` with `chmod 600 ~/.wasmcp/config.toml`. Credentials are injected exclusively through `wasmcp:config` and scrubbed automatically from all guest errors and `stderr` telemetry. Authorize the configured local port at install time:
+Protect `~/.wasmcp/config.toml` with `chmod 600 ~/.wasmcp/config.toml`. Credentials are declared in `secret_keys`, inserted by the host via `secret-headers`, and redacted from HTTP responses, errors, and `stderr` telemetry. Authorize the configured local port at install time:
 
 ```bash
 wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_agy_connect.wasm \

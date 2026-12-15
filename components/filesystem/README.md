@@ -4,7 +4,7 @@ Sandboxed workspace filesystem tool component targeting **WASI Preview 2** (`was
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-tool`)
 - **Filesystem:** `read = ["$WORKSPACE"]`, `write = ["$WORKSPACE"]`
 - **Network / State / Process:** disabled (`outbound = []`, `process.execute = false`)
 - **Limits:** `timeout_ms = 10000`, `max_memory_mb = 64`, `max_fuel = 20_000_000`, `max_output_bytes = 65536`

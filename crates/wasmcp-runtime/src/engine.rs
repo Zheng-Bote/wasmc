@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -20,9 +20,11 @@ use wasmtime::{
     UpdateDeadline,
 };
 
+use crate::abi_v03::ToolAbi;
 use crate::bindings::WasmcpHostTool;
 use crate::bindings::agent_bindings::WasmcpAgent;
 use crate::bindings::agent_bindings::wasmcp::agent::types as agent_wit_types;
+use crate::bindings::tool_v03_bindings::WasmcpHostTool as WasmcpHostToolV03;
 use crate::bindings::wasmcp::tool::types as wit_types;
 use crate::error::RuntimeError;
 use crate::host::{AbortReason, HostState, HostStateConfig};
@@ -247,6 +249,8 @@ struct LoadedComponent {
 pub struct RuntimeEngine {
     engine: Engine,
     linker: Linker<HostState>,
+    /// Links only WASI and `wasmcp:agent`: agents have no host HTTP or database access.
+    agent_linker: Linker<HostState>,
     http_client: Arc<HostHttpClient>,
     pooling_enabled: bool,
     loaded: RwLock<HashMap<String, LoadedComponent>>,
@@ -327,8 +331,20 @@ impl RuntimeEngine {
             |state| state,
         )
         .map_err(|e| RuntimeError::Load(format!("failed to add wasmcp WIT to linker: {e}")))?;
-        WasmcpAgent::add_to_linker::<HostState, wasmtime::component::HasSelf<HostState>>(
+        WasmcpHostToolV03::add_to_linker::<HostState, wasmtime::component::HasSelf<HostState>>(
             &mut linker,
+            |state| state,
+        )
+        .map_err(|e| {
+            RuntimeError::Load(format!(
+                "failed to add wasmcp:tool@0.3.0 WIT to linker: {e}"
+            ))
+        })?;
+        let mut agent_linker = Linker::<HostState>::new(&engine);
+        wasmtime_wasi::p2::add_to_linker_async(&mut agent_linker)
+            .map_err(|e| RuntimeError::Load(format!("failed to add WASI P2 to linker: {e}")))?;
+        WasmcpAgent::add_to_linker::<HostState, wasmtime::component::HasSelf<HostState>>(
+            &mut agent_linker,
             |state| state,
         )
         .map_err(|e| {
@@ -353,6 +369,7 @@ impl RuntimeEngine {
         Ok(Self {
             engine,
             linker,
+            agent_linker,
             http_client,
             pooling_enabled,
             loaded: RwLock::new(HashMap::new()),
@@ -391,6 +408,7 @@ impl RuntimeEngine {
         component: &Component,
         component_id: &str,
     ) -> Result<Vec<ToolMetadata>, RuntimeError> {
+        let abi = ToolAbi::detect(component)?;
         let wasi = build_zero_capability_wasi_ctx();
         let abort_reason = Arc::new(Mutex::new(None));
         let cancel_flag = Arc::new(AtomicBool::new(false));
@@ -401,6 +419,8 @@ impl RuntimeEngine {
             HostStateConfig {
                 max_memory_bytes: INSTALL_INSPECT_MEMORY_BYTES,
                 scoped_config: HashMap::new(),
+                secret_keys: HashSet::new(),
+                secrets_readable: false,
                 sqlite_dbs: HashMap::new(),
                 postgres_dbs: HashMap::new(),
                 http_client: Arc::clone(&self.http_client),
@@ -422,18 +442,30 @@ impl RuntimeEngine {
         configure_store_guardrails(&mut store, INSTALL_INSPECT_FUEL)?;
 
         let fut = async {
-            let instance = WasmcpHostTool::instantiate_async(&mut store, component, &self.linker)
-                .await
-                .map_err(|e| {
-                    map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
-                })?;
-            instance
-                .wasmcp_tool_tool()
-                .call_get_tools(&mut store)
-                .await
-                .map_err(|e| {
-                    map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
-                })
+            let failed = |e| {
+                map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
+            };
+            match abi {
+                ToolAbi::V04 => {
+                    WasmcpHostTool::instantiate_async(&mut store, component, &self.linker)
+                        .await
+                        .map_err(failed)?
+                        .wasmcp_tool_tool()
+                        .call_get_tools(&mut store)
+                        .await
+                        .map_err(failed)
+                }
+                ToolAbi::V03 => {
+                    WasmcpHostToolV03::instantiate_async(&mut store, component, &self.linker)
+                        .await
+                        .map_err(failed)?
+                        .wasmcp_tool_tool()
+                        .call_get_tools(&mut store)
+                        .await
+                        .map_err(failed)
+                        .map(|tools| tools.into_iter().map(Into::into).collect())
+                }
+            }
         };
 
         let raw_tools = tokio::time::timeout(INSTALL_INSPECT_TIMEOUT, fut)
@@ -460,6 +492,8 @@ impl RuntimeEngine {
             HostStateConfig {
                 max_memory_bytes: INSTALL_INSPECT_MEMORY_BYTES,
                 scoped_config: HashMap::new(),
+                secret_keys: HashSet::new(),
+                secrets_readable: false,
                 sqlite_dbs: HashMap::new(),
                 postgres_dbs: HashMap::new(),
                 http_client: Arc::clone(&self.http_client),
@@ -481,11 +515,16 @@ impl RuntimeEngine {
         configure_store_guardrails(&mut store, INSTALL_INSPECT_FUEL)?;
 
         let fut = async {
-            let instance = WasmcpAgent::instantiate_async(&mut store, component, &self.linker)
-                .await
-                .map_err(|e| {
-                    map_wasmtime_error(e, &abort_reason, INSTALL_INSPECT_TIMEOUT.as_millis() as u64)
-                })?;
+            let instance =
+                WasmcpAgent::instantiate_async(&mut store, component, &self.agent_linker)
+                    .await
+                    .map_err(|e| {
+                        map_wasmtime_error(
+                            e,
+                            &abort_reason,
+                            INSTALL_INSPECT_TIMEOUT.as_millis() as u64,
+                        )
+                    })?;
             instance
                 .wasmcp_agent_agent()
                 .call_get_info(&mut store)
@@ -548,6 +587,10 @@ impl RuntimeEngine {
         let start = Instant::now();
         let (locked, manifest, component) = self.load_component(req.registry, &req.component_id)?;
 
+        let tool_abi = match expected_kind {
+            ComponentKind::Tool => Some(ToolAbi::detect(&component)?),
+            ComponentKind::Agent => None,
+        };
         let limits = manifest.effective_limits(&req.tool_name);
         let (scoped_config, mut redactor) =
             build_scoped_config_and_redactor(&manifest, &req.host_config)?;
@@ -623,6 +666,8 @@ impl RuntimeEngine {
             HostStateConfig {
                 max_memory_bytes: limits.max_memory_mb.saturating_mul(1024 * 1024),
                 scoped_config,
+                secret_keys: manifest.config.secret_keys.iter().cloned().collect(),
+                secrets_readable: tool_abi != Some(ToolAbi::V04),
                 sqlite_dbs,
                 postgres_dbs,
                 http_client: Arc::clone(&self.http_client),
@@ -660,24 +705,35 @@ impl RuntimeEngine {
             timed = tokio::time::timeout(timeout, async {
                 match expected_kind {
                     ComponentKind::Tool => {
-                        let instance =
+                        let failed = |e| map_wasmtime_error(e, &abort_reason, limits.timeout_ms);
+                        let guest_res = if tool_abi == Some(ToolAbi::V03) {
+                            WasmcpHostToolV03::instantiate_async(&mut store, &component, &self.linker)
+                                .await
+                                .map_err(failed)?
+                                .wasmcp_tool_tool()
+                                .call_call_tool(
+                                    &mut store,
+                                    &wit_ctx.into(),
+                                    &tool_name_for_call,
+                                    &input_json_for_call,
+                                )
+                                .await
+                                .map_err(failed)?
+                                .map_err(Into::into)
+                        } else {
                             WasmcpHostTool::instantiate_async(&mut store, &component, &self.linker)
                                 .await
-                                .map_err(|e| {
-                                    map_wasmtime_error(e, &abort_reason, limits.timeout_ms)
-                                })?;
-                        let guest_res = instance
-                            .wasmcp_tool_tool()
-                            .call_call_tool(
-                                &mut store,
-                                &wit_ctx,
-                                &tool_name_for_call,
-                                &input_json_for_call,
-                            )
-                            .await
-                            .map_err(|e| {
-                                map_wasmtime_error(e, &abort_reason, limits.timeout_ms)
-                            })?;
+                                .map_err(failed)?
+                                .wasmcp_tool_tool()
+                                .call_call_tool(
+                                    &mut store,
+                                    &wit_ctx,
+                                    &tool_name_for_call,
+                                    &input_json_for_call,
+                                )
+                                .await
+                                .map_err(failed)?
+                        };
                         match guest_res {
                             Ok(output_json) => Ok(output_json),
                             Err(tool_err) => Err(RuntimeError::Invocation {
@@ -690,7 +746,7 @@ impl RuntimeEngine {
                     ComponentKind::Agent => {
                         let agent_msg = agent_msg_opt.expect("agent message built");
                         let instance =
-                            WasmcpAgent::instantiate_async(&mut store, &component, &self.linker)
+                            WasmcpAgent::instantiate_async(&mut store, &component, &self.agent_linker)
                                 .await
                                 .map_err(|e| {
                                     map_wasmtime_error(e, &abort_reason, limits.timeout_ms)
@@ -1004,6 +1060,10 @@ fn build_scoped_config_and_redactor(
             scoped.insert(k.clone(), v.clone());
             if !is_plain_config_key(k) {
                 redactor.register_secret(v.clone());
+                // Connectors and secret headers use the value without surrounding whitespace.
+                if v.trim().len() != v.len() {
+                    redactor.register_secret(v.trim());
+                }
             }
         }
     }
