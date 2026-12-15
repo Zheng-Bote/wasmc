@@ -17,6 +17,7 @@ touches:
   - docs/docs.json
   - docs/img/**
   - opencode.json
+  - .opencode/agents/local_tier-0.md
   - README.md
   - CHANGELOG.md
 ---
@@ -50,9 +51,9 @@ A component uses a credential without seeing it: it names the key, and the host 
 
 - `AC-1`: The host runs components of `wasmcp:tool@0.3.0` and `wasmcp:tool@0.4.0` with the same limits, permissions, dry-run rules and error handling. A component that exports neither is refused at install with an error that names both versions.
 - `AC-2`: The manifest field `[config] secret_keys` is validated: every entry must be declared in `required_keys` or `optional_keys`, must not be in `workspace_overridable_keys`, and must not be a key that never holds a secret (such as `*_mode`).
-- `AC-3`: For a `0.4.0` component, `config.get` returns `none` for a secret key and `config.is-set` reports whether it has a non-empty value. `is-set` reports `false` for undeclared keys.
+- `AC-3`: For a `0.4.0` component, `config.get` returns `none` for a secret key and `config.is-set` reports whether it has a non-blank value. `is-set` reports `false` for undeclared keys.
 - `AC-4`: For a `0.3.0` tool or an agent component, `config.get` on a secret key returns the value and emits one deprecation `WARN` per key and invocation, with the key name and without the value.
-- `AC-5`: `http.send` inserts secret headers as `prefix + value` or as HTTP Basic, only after the allowlist check has passed. An undeclared or unset key, an invalid header and a header that the request already contains are refused before anything is sent, with an error that contains no secret.
+- `AC-5`: `http.send` inserts secret headers as `prefix + value` or as HTTP Basic, only after the allowlist check has passed. An undeclared or unset key, an invalid or connection-related header and a header that the request already contains are refused before anything is sent, with an error that contains no secret.
 - `AC-6`: Inserted secrets, including their Basic form, are replaced in response headers, response body and errors before the guest receives them.
 - `AC-7`: The five connectors (`agy`, `claude`, `ollama`, `opencode`, `openrouter`) declare their credentials in `secret_keys`, use secret headers only and contain no call that reads a credential. Their requests and their `MISSING_CONFIG` errors stay the same.
 - `AC-8`: Requirements, arc42, README, component READMEs and CHANGELOG describe both ABI versions, the migration of a component and the limits of secret handles; all quality and SDD gates pass.

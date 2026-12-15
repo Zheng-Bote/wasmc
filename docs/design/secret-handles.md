@@ -17,6 +17,7 @@ touches:
   - docs/docs.json
   - docs/img/**
   - opencode.json
+  - .opencode/agents/local_tier-0.md
   - README.md
   - CHANGELOG.md
 ---
@@ -33,7 +34,7 @@ Implements `docs/prd/secret-handles.md`, ADR 0007 decision 4 and ADR 0013. No ne
 interface config {
     /// Returns `none` for keys in `[config] secret_keys`.
     get: func(key: string) -> option<string>;
-    /// True if a declared key has a non-empty value. Works for secret keys.
+    /// True if a declared key has a non-blank value. Works for secret keys.
     is-set: func(key: string) -> bool;
 }
 
@@ -64,6 +65,8 @@ interface http {
 
 `ConfigSpec` gets `secret_keys` (default empty), checked in `ComponentManifest::validate`. The manifest digest covers the field like every other one. `wasmcp validate` prints a hint for a manifest that declares a credential-shaped key (`_key`, `_token`, `_password`, `_secret`) outside `secret_keys`.
 
+Agents use a separate `Linker` with only WASI and `wasmcp:agent`. An agent component that imports `wasmcp:tool/http` or a database interface is refused.
+
 ## 4. Configuration access — AC-3, AC-4
 
 `HostState` holds the secret key names next to the scoped config. `config.get` of `0.4.0` returns `none` for them, also if the key is set. The older ABIs return the value and log the `WARN` event `security.secret_read_deprecated`. The redactor still knows all values, whichever ABI is used.
@@ -72,10 +75,13 @@ interface http {
 
 The host function looks up the key first. Order in `HostHttpClient::send`: URL, allowlist, method, ordinary headers, then secret headers, so that a header value is built only for a permitted host.
 
-- The key must be in `secret_keys` and have a non-empty value. `prefixed` uses the value without surrounding whitespace, as the connectors did before. `basic` uses it unchanged; a user name with `:` is refused (RFC 7617).
-- A secret header whose name the request already contains is refused. `host`, `content-length`, `transfer-encoding` and `connection` are refused as secret headers.
+- The key must be in `secret_keys` and have a value of at least 4 characters besides surrounding whitespace. A blank value counts as not set, also for `opencode_password`. `prefixed` uses the value without surrounding whitespace, as the connectors did before. `basic` uses it unchanged; a user name with `:` is refused (RFC 7617).
+- A secret header whose name the request already contains is refused. Headers that control connection or routing (`host`, `content-length`, `transfer-encoding`, `connection`, `proxy-connection`, `proxy-authorization`, `forwarded`, `x-forwarded-host` and others) are refused in every request, secret or not, for both ABIs: with `host`, a component could reach another site behind a permitted address.
+- Together with secret headers, `accept-encoding` and `range` are refused, because a compressed or partial answer would hide a returned secret. A prefix has at most 64 and a user name at most 256 bytes.
+- `http://` to port 443 is refused for requests with secrets, so that a component cannot drop the encryption of a host permitted for HTTPS.
+- Loopback targets never use a proxy of the host environment. For other targets the proxy settings of the operator apply.
 - The header value is built in a `SecretString` and marked as sensitive.
-- The response passes through a redactor that holds exactly the inserted values: the secret its JSON-escaped form and, for Basic, the encoded form. Secrets shorter than 4 characters are not replaced, as in the redactor. Other configuration values stay readable in the response, because connectors need them.
+- The response passes through a redactor that holds exactly the inserted values: the secret its JSON-escaped form and, for Basic, the encoded form. A response header whose name contains a secret is dropped. Other configuration values stay readable in the response, because connectors need them.
 - The encoded form needs no entry in the redactor of the invocation: the guest never receives it, so it cannot appear in logs or errors.
 
 Redirects stay blocked, so a secret cannot leave the allowlist that way. In a dry run `send` is refused before any secret is read (ADR 0010).
@@ -95,8 +101,9 @@ The checks for missing configuration use `is-set`. The guests' own scrubbing cod
 ## 7. Limits and documentation — AC-8
 
 - A component can send a secret to every host on its allowlist, including the loopback ports of the connectors.
-- A server that returns a transformed secret is not detected.
-- With an `http://` address the credential is sent unencrypted, as before.
+- A server that returns a transformed secret is not detected. The length of a secret can be derived from the length of an answer that contains it.
+- A short or common secret is also replaced where it appears by chance, which can damage a response. Use long random values.
+- With an `http://` address on another port the credential is sent unencrypted, as before.
 - A key that is not in `secret_keys` is readable as before. Operators see `secret_keys` in the manifest.
 
 ## 8. Tests
