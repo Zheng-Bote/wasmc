@@ -19,7 +19,7 @@ use wasmcp_dispatcher::{
 };
 use wasmcp_mcp::McpServer;
 use wasmcp_policy::{ApprovalStore, PolicyError, ProfileBundle};
-use wasmcp_runtime::{ComponentManifest, Registry, RuntimeEngine};
+use wasmcp_runtime::{ComponentManifest, InstallOptions, Registry, RuntimeEngine};
 use wasmcp_telemetry::BufferSink;
 
 fn block_on<F: Future>(fut: F) -> F::Output {
@@ -340,22 +340,15 @@ fn test_ollama_connect_manifest_and_install() {
         assert!(manifest.permissions.filesystem.write.is_empty());
         assert!(!manifest.permissions.state.enabled);
         assert!(!manifest.permissions.process.execute);
-        assert!(
-            manifest
-                .permissions
-                .network
-                .outbound
-                .iter()
-                .any(|e| e == "127.0.0.1:*")
+        assert_eq!(
+            manifest.permissions.network.outbound,
+            vec![
+                "127.0.0.1:11434".to_owned(),
+                "localhost:11434".to_owned(),
+                "ollama.com:443".to_owned(),
+            ]
         );
-        assert!(
-            manifest
-                .permissions
-                .network
-                .outbound
-                .iter()
-                .any(|e| e == "localhost:*")
-        );
+        assert!(!raw.contains(":*"));
         assert!(manifest.config.required_keys.is_empty());
 
         let reg_dir = TempDir::new().expect("reg dir");
@@ -404,6 +397,105 @@ fn test_ollama_connect_manifest_and_install() {
     });
 }
 
+// connector-loopback-ports AC-2: a connector on another local port is refused without --allow-outbound and works after the exact port is granted
+#[test]
+fn test_ollama_connect_other_local_port_needs_allow_outbound() {
+    block_on(async {
+        let (addr, _counters) = spawn_mock_ollama_server(None).await;
+        let manifest_path = workspace_root().join("components/ollama-connect/manifest.toml");
+        let reg_dir = TempDir::new().expect("reg dir");
+        let registry = Registry::open(reg_dir.path()).expect("open registry");
+        let sink = Arc::new(BufferSink::new());
+        let engine = Arc::new(
+            RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
+                .expect("engine"),
+        );
+        registry
+            .install(&engine, ollama_connect_wasm(), &manifest_path)
+            .await
+            .expect("install default manifest");
+
+        let components = BTreeMap::from([(
+            "ollama-connect".to_owned(),
+            HashMap::from([("ollama_base_url".to_owned(), format!("http://{addr}"))]),
+        )]);
+        let make_dispatcher = |engine: Arc<RuntimeEngine>, registry: Registry| {
+            Dispatcher::new(DispatcherConfig {
+                registry,
+                engine,
+                profile: None,
+                workspace_dir: None,
+                workspace_config: None,
+                host_config: HostConfigFile {
+                    components: components.clone(),
+                    remote_mcp: BTreeMap::new(),
+                    legacy_stdio: BTreeMap::new(),
+                    remote_a2a: BTreeMap::new(),
+                    limits: Default::default(),
+                    default_profile: None,
+                },
+                approval_store: Arc::new(ApprovalStore::new()),
+                guardrails: GuardrailConfig::default(),
+                telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
+            })
+            .expect("dispatcher")
+        };
+
+        let denied = make_dispatcher(Arc::clone(&engine), registry.clone());
+        let err = denied
+            .invoke(DispatchRequest {
+                request_id: Some("denied-port".to_owned()),
+                tool_name: "ollama_list_models".to_owned(),
+                arguments: json!({}),
+                dry_run: false,
+                approval_id: None,
+                trace_id: None,
+                parent_span_id: None,
+                session_id: None,
+            })
+            .await
+            .expect_err("non-default local port must be refused without --allow-outbound");
+        let msg = err.to_string();
+        assert!(msg.contains(&format!("127.0.0.1:{}", addr.port())), "{msg}");
+        assert!(msg.contains("--allow-outbound"), "{msg}");
+
+        registry
+            .install_with_options(
+                &engine,
+                ollama_connect_wasm(),
+                &manifest_path,
+                &InstallOptions {
+                    extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
+                    ..InstallOptions::default()
+                },
+            )
+            .await
+            .expect("install with exact outbound port");
+        let allowed_engine = Arc::new(
+            RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
+                .expect("engine"),
+        );
+        let allowed = make_dispatcher(allowed_engine, registry);
+        let res = allowed
+            .invoke(DispatchRequest {
+                request_id: Some("allowed-port".to_owned()),
+                tool_name: "ollama_list_models".to_owned(),
+                arguments: json!({}),
+                dry_run: false,
+                approval_id: None,
+                trace_id: None,
+                parent_span_id: None,
+                session_id: None,
+            })
+            .await
+            .expect("granted exact port must work");
+        assert_eq!(
+            res.structured_content.expect("structured")["service"],
+            "ollama"
+        );
+    });
+}
+
 // ollama-connect AC-2: Read-only Ollama tools (/api/tags, /api/ps, /api/show, /api/embed) honor config fallbacks and reject empty inputs
 #[test]
 fn test_ollama_connect_read_only_tools_and_validation() {
@@ -419,7 +511,15 @@ fn test_ollama_connect_read_only_tools_and_validation() {
         );
         let manifest_path = workspace_root().join("components/ollama-connect/manifest.toml");
         registry
-            .install(&engine, ollama_connect_wasm(), &manifest_path)
+            .install_with_options(
+                &engine,
+                ollama_connect_wasm(),
+                &manifest_path,
+                &InstallOptions {
+                    extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
+                    ..InstallOptions::default()
+                },
+            )
             .await
             .expect("install");
 
@@ -580,7 +680,15 @@ fn test_ollama_connect_mutating_tools_dry_run_and_error_classification() {
         );
         let manifest_path = workspace_root().join("components/ollama-connect/manifest.toml");
         registry
-            .install(&engine, ollama_connect_wasm(), &manifest_path)
+            .install_with_options(
+                &engine,
+                ollama_connect_wasm(),
+                &manifest_path,
+                &InstallOptions {
+                    extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
+                    ..InstallOptions::default()
+                },
+            )
             .await
             .expect("install");
 
@@ -754,7 +862,15 @@ fn test_ollama_connect_delete_hitl_profile_and_shadow() {
         );
         let manifest_path = workspace_root().join("components/ollama-connect/manifest.toml");
         registry
-            .install(&engine, ollama_connect_wasm(), &manifest_path)
+            .install_with_options(
+                &engine,
+                ollama_connect_wasm(),
+                &manifest_path,
+                &InstallOptions {
+                    extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
+                    ..InstallOptions::default()
+                },
+            )
             .await
             .expect("install");
 
@@ -951,10 +1067,14 @@ fn test_ollama_connect_bearer_redaction_and_multi_connector_coexistence() {
 
         let root = workspace_root();
         registry
-            .install(
+            .install_with_options(
                 &engine,
                 ollama_connect_wasm(),
                 &root.join("components/ollama-connect/manifest.toml"),
+                &InstallOptions {
+                    extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
+                    ..InstallOptions::default()
+                },
             )
             .await
             .expect("install ollama");

@@ -455,10 +455,11 @@ fn test_openrouter_connect_manifest_and_install() {
             manifest.permissions.network.outbound,
             vec![
                 "openrouter.ai:443".to_owned(),
-                "127.0.0.1:*".to_owned(),
-                "localhost:*".to_owned(),
+                "127.0.0.1:11434".to_owned(),
+                "localhost:11434".to_owned(),
             ]
         );
+        assert!(!raw.contains(":*"));
         assert!(manifest.config.required_keys.is_empty());
         assert!(
             manifest

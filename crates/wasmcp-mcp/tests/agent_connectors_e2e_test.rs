@@ -19,7 +19,7 @@ use wasmcp_dispatcher::{
 };
 use wasmcp_mcp::McpServer;
 use wasmcp_policy::{ApprovalStore, PolicyError, ProfileBundle};
-use wasmcp_runtime::{ComponentManifest, Registry, RuntimeEngine};
+use wasmcp_runtime::{ComponentManifest, InstallOptions, Registry, RuntimeEngine};
 use wasmcp_telemetry::BufferSink;
 
 fn block_on<F: Future>(fut: F) -> F::Output {
@@ -433,7 +433,15 @@ fn test_agy_connect_component_e2e() {
 
         let manifest_path = workspace_root().join("components/agy-connect/manifest.toml");
         registry
-            .install(&engine, agy_connect_wasm(), &manifest_path)
+            .install_with_options(
+                &engine,
+                agy_connect_wasm(),
+                &manifest_path,
+                &InstallOptions {
+                    extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
+                    ..InstallOptions::default()
+                },
+            )
             .await
             .expect("install agy-connect");
 
@@ -592,7 +600,15 @@ fn test_opencode_connect_component_e2e() {
 
         let manifest_path = workspace_root().join("components/opencode-connect/manifest.toml");
         registry
-            .install(&engine, opencode_connect_wasm(), &manifest_path)
+            .install_with_options(
+                &engine,
+                opencode_connect_wasm(),
+                &manifest_path,
+                &InstallOptions {
+                    extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
+                    ..InstallOptions::default()
+                },
+            )
             .await
             .expect("install opencode-connect");
 
@@ -886,18 +902,26 @@ fn test_all_agent_connectors_unified_profiles_hitl_and_redaction() {
 
         let root = workspace_root();
         registry
-            .install(
+            .install_with_options(
                 &engine,
                 agy_connect_wasm(),
                 &root.join("components/agy-connect/manifest.toml"),
+                &InstallOptions {
+                    extra_outbound: vec![format!("127.0.0.1:{}", agy_addr.port())],
+                    ..InstallOptions::default()
+                },
             )
             .await
             .expect("install agy");
         registry
-            .install(
+            .install_with_options(
                 &engine,
                 opencode_connect_wasm(),
                 &root.join("components/opencode-connect/manifest.toml"),
+                &InstallOptions {
+                    extra_outbound: vec![format!("127.0.0.1:{}", oc_addr.port())],
+                    ..InstallOptions::default()
+                },
             )
             .await
             .expect("install opencode");
@@ -1064,26 +1088,37 @@ max_access_level = "read_only"
 fn test_all_agent_connectors_manifests_deny_by_default() {
     let root = workspace_root();
     for (dir, expected_id, expected_outbound) in [
-        ("agy-connect", "agy-connect", "127.0.0.1:*"),
-        ("opencode-connect", "opencode-connect", "127.0.0.1:*"),
-        ("claude-connect", "claude-connect", "api.anthropic.com:443"),
+        ("agy-connect", "agy-connect", Vec::<String>::new()),
+        (
+            "opencode-connect",
+            "opencode-connect",
+            vec!["127.0.0.1:49374".to_owned(), "localhost:49374".to_owned()],
+        ),
+        (
+            "claude-connect",
+            "claude-connect",
+            vec![
+                "api.anthropic.com:443".to_owned(),
+                "127.0.0.1:11434".to_owned(),
+                "localhost:11434".to_owned(),
+            ],
+        ),
     ] {
         let raw = fs::read_to_string(root.join(format!("components/{dir}/manifest.toml")))
             .expect("read manifest");
+        assert!(
+            !raw.contains(":*"),
+            "{dir} manifest must not contain a wildcard port"
+        );
         let manifest = ComponentManifest::parse_toml(&raw).expect("parse manifest");
         assert_eq!(manifest.id, expected_id);
         assert!(manifest.permissions.filesystem.read.is_empty());
         assert!(manifest.permissions.filesystem.write.is_empty());
         assert!(!manifest.permissions.state.enabled);
         assert!(!manifest.permissions.process.execute);
-        assert!(
-            manifest
-                .permissions
-                .network
-                .outbound
-                .iter()
-                .any(|e| e == expected_outbound),
-            "{dir} manifest missing expected outbound allowlist `{expected_outbound}`"
+        assert_eq!(
+            manifest.permissions.network.outbound, expected_outbound,
+            "{dir} manifest outbound allowlist mismatch"
         );
     }
 }
