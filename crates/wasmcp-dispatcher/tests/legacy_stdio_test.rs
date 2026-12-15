@@ -486,6 +486,7 @@ fn test_legacy_stdio_full_guardrail_pipeline() {
 }
 
 // v02-legacy-stdio-bridge AC-4: Child stderr output is asynchronously drained and scrubbed through Redactor into structured guest.log telemetry
+// connector-loopback-ports AC-4: legacy STDIO stderr telemetry is awaited with a 5 s deadline instead of a fixed sleep
 #[test]
 fn test_legacy_stdio_stderr_redacted_telemetry() {
     block_on(async {

@@ -369,6 +369,7 @@ fn test_install_with_options_allow_outbound_validation() {
 }
 
 // connectors-cloud-local AC-2: All 5 connector production manifests enforce zero fs/state/process permissions, permit loopback plus official cloud endpoints, and declare mode/auth keys
+// connector-loopback-ports AC-1: all five built-in connector manifests use exact loopback ports and no wildcard port
 #[test]
 fn test_all_five_connector_manifests_support_cloud_and_local() {
     let root = workspace_root();
