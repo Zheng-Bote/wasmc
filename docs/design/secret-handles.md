@@ -14,6 +14,8 @@ touches:
   - docs/requirements.md
   - docs/arc42.md
   - docs/docs.json
+  - docs/img/**
+  - opencode.json
   - README.md
   - CHANGELOG.md
 ---
