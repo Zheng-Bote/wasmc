@@ -11,6 +11,7 @@
     "docs/adr/0008-local-approval-channel.md": "3a21f06a6146dab3fa16e88c53119818dcbe31c07b3b232a9acf8747861de13f",
     "docs/adr/0009-approval-socket-permissions-without-umask.md": "cb2b3e16cceb893b7d0791c573fae54dee337ebc672f18a172abe218f5e390bb",
     "docs/adr/0010-host-enforced-dry-runs.md": "1b50173ec959e31a127c174778236ce8b8a6b28aa594f14b1ebe57461d5029a1",
-    "docs/adr/0011-host-resource-bounds.md": "71e0716935df454a0a5d370d33822a13036cec3a2bffe54849ca095b0ff02349"
+    "docs/adr/0011-host-resource-bounds.md": "71e0716935df454a0a5d370d33822a13036cec3a2bffe54849ca095b0ff02349",
+    "docs/adr/0012-hidden-terminal-input.md": "fa0de2d7803c4ade10f5ad447d60a790f3bebfe6e94e238815b574f4a2e6e3ba"
   }
 }
