@@ -1,14 +1,42 @@
 {
   "$schema": "https://context7.com/schema/docs7.json",
-  "name": "My docs",
+  "name": "wasmcp",
+  "description": "Multi-agent-ready MCP and A2A runtime that executes tools as sandboxed WebAssembly components (WASI Preview 2) with deny-by-default capabilities.",
   "colors": {
     "primary": "#16A34A"
   },
   "navigation": {
     "groups": [
       {
-        "group": "Guide",
-        "pages": ["index"]
+        "group": "Reference",
+        "pages": [
+          "requirements",
+          "arc42"
+        ]
+      },
+      {
+        "group": "Architecture Decision Records",
+        "pages": [
+          "adr/0001-tech-stack-and-workspace-layout",
+          "adr/0002-sandbox-and-capability-isolation",
+          "adr/0003-network-transports-and-authentication",
+          "adr/0004-legacy-stdio-bridge-host-process-execution",
+          "adr/0005-artifact-integrity-and-signing",
+          "adr/0006-policy-without-active-profile",
+          "adr/0007-encrypted-host-secret-store-and-secret-handles",
+          "adr/0008-local-approval-channel",
+          "adr/0009-approval-socket-permissions-without-umask",
+          "adr/0010-host-enforced-dry-runs",
+          "adr/0011-host-resource-bounds"
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "GitHub",
+        "href": "https://github.com/Zheng-Bote/wasmc"
       }
     ]
   }
