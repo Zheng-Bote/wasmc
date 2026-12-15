@@ -1,16 +1,17 @@
 # `openrouter-connect` Connector (`wasmcp_openrouter_connect.wasm`)
 
-Sandboxed **OpenRouter API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Cloud** (`https://openrouter.ai/api/v1`, default, fail-closed Bearer auth) and **Local** OpenAI-/OpenRouter-compatible servers (e.g. Ollama `/v1`, LM Studio, vLLM, LiteLLM on `127.0.0.1` / `localhost`, optional API key on loopback), plus custom enterprise gateways via `wasmcp install --allow-outbound`. Exposes model catalog search, key/credit inspection, per-generation cost lookup, embeddings, and non-streaming chat completions with guest + host secret scrubbing and `retryable` HTTP `429`/`5xx` classification.
+Sandboxed **OpenRouter API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Cloud** (`https://openrouter.ai/api/v1`, default, fail-closed Bearer auth) and **Local** OpenAI-/OpenRouter-compatible servers (e.g. Ollama `/v1`, LM Studio, vLLM, LiteLLM on `127.0.0.1` / `localhost`, optional API key on loopback), plus custom enterprise gateways via `wasmcp install --allow-outbound`. Exposes model catalog search, key/credit inspection, per-generation cost lookup, embeddings, and non-streaming chat completions. `openrouter_api_key` stays in the host via `[config] secret_keys` and `secret-headers`, responses, errors, and telemetry are redacted by the host, and HTTP `429`/`5xx` responses are classified as `retryable`.
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-http-tool`)
 - **Outbound Network Allowlist:** `["openrouter.ai:443", "127.0.0.1:11434", "localhost:11434"]` (redirects blocked via `Policy::none()`; add other local ports or custom gateways with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 30000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
   - **Required:** `openrouter_api_key` is enforced fail-closed in `cloud` mode (default) or for any non-loopback `openrouter_base_url`; optional for `local` loopback endpoints
   - **Optional:** `openrouter_mode` *(`"cloud"` default or `"local"`)*, `openrouter_api_key`, `openrouter_base_url` *(default `https://openrouter.ai/api/v1` in cloud, `http://127.0.0.1:11434/v1` in local)*, `openrouter_default_model`, `openrouter_embed_model`, `openrouter_site_url` *(sent as `HTTP-Referer`)*, `openrouter_app_name` *(sent as `X-Title`, default `"wasmcp"`)*
+  - **Secret keys (`secret_keys`):** `openrouter_api_key` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host as `Authorization: Bearer ...` via `secret-headers`)
 
 ## Exported Tools
 

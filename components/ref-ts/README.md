@@ -4,7 +4,7 @@ Non-Rust **TypeScript** reference component compiled to **WASI Preview 2** (`was
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-tool`)
 - **Filesystem / Network / State / Process:** all disabled (zero OS permissions)
 - **Limits:** `timeout_ms = 10000`, `max_memory_mb = 64`, `max_fuel = 100_000_000`, `max_output_bytes = 65536`
 - **Optional Host Config (`wasmcp:config`):** `greeting_prefix`

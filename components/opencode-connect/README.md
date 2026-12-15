@@ -1,17 +1,18 @@
 # `opencode-connect` Connector (`wasmcp_opencode_connect.wasm`)
 
-Sandboxed **OpenCode v2.5 HTTP API** connector (manifest `0.3.0`) targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** (`http://127.0.0.1:49374`, the default `opencode service` background service) and **Cloud / Self-Hosted Remote** OpenCode servers (via `wasmcp install --allow-outbound <host:port>` with fail-closed Bearer `opencode_api_key` or Basic `opencode_password` authentication). Credentials are injected exclusively through `wasmcp:config` and scrubbed in both guest errors and host telemetry.
+Sandboxed **OpenCode v2.5 HTTP API** connector (manifest `0.3.0`) targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** (`http://127.0.0.1:49374`, the default `opencode service` background service) and **Cloud / Self-Hosted Remote** OpenCode servers (via `wasmcp install --allow-outbound <host:port>` with fail-closed Bearer `opencode_api_key` or Basic `opencode_password` authentication). Credentials stay in the host via `[config] secret_keys` and `secret-headers` (`prefixed` for Bearer, `basic` for HTTP Basic) and are redacted from HTTP responses, errors, and `stderr` telemetry.
 
 ## Capabilities & Limits (`manifest.toml`)
 
 - **Manifest Version:** `0.3.0`
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-http-tool`)
 - **Outbound Network Allowlist:** `["127.0.0.1:49374", "localhost:49374"]` (loopback default for `opencode service`; redirects blocked via `Policy::none()`; add other local ports or cloud/self-hosted hosts with `wasmcp install --allow-outbound <host:port>`).
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 20000` (`[tool_overrides.opencode_wait_session] timeout_ms = 120000`), `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
   - **Required:** none for local default (`http://127.0.0.1:49374`); in `cloud` mode or for any non-loopback `opencode_url`, `opencode_url` and at least one of `opencode_api_key` or `opencode_password` are enforced fail-closed
   - **Optional:** `opencode_mode` *(`"local"` default or `"cloud"`)*, `opencode_url` *(default `http://127.0.0.1:49374` in local)*, `opencode_api_key` *(Bearer token, preferred if set)*, `opencode_password` *(HTTP Basic Auth)*, `opencode_username` *(defaults to `"opencode"` when password is set)*
+  - **Secret keys (`secret_keys`):** `opencode_api_key`, `opencode_password` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host via `secret-headers` as `Bearer ` or HTTP Basic)
 
 ## Exported Tools
 
@@ -132,7 +133,7 @@ wasmcp call opencode_get_messages \
    `curl -X POST -H "Authorization: Bearer $WASMCP_ADMIN_BEARER_TOKEN" http://127.0.0.1:9998/approvals/<approval_id>/confirm`
 3. The MCP client repeats the identical `tools/call` with `"_meta": {"approval_id": "<approval_id>"}`.
 
-Prefer `decision: "once"`. `always` stores a durable allow rule in OpenCode for that project, and `reject` stops the request. A CLI approval channel (`wasmcp approvals`) is planned for v0.4. To avoid permission prompts in unattended delegation altogether, restrict the delegate with OpenCode's own project `permissions` (`opencode.json`).
+Prefer `decision: "once"`. `always` stores a durable allow rule in OpenCode for that project, and `reject` stops the request. On Unix, operators can also confirm or reject pending approvals locally with `wasmcp approvals list | confirm <id> | reject <id>`. To avoid permission prompts in unattended delegation altogether, restrict the delegate with OpenCode's own project `permissions` (`opencode.json`).
 
 ## Usage Examples
 

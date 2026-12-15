@@ -4,7 +4,7 @@ Pure-Rust, read-only Git inspection component targeting **WASI Preview 2** (`was
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-tool`)
 - **Filesystem:** `read = ["$WORKSPACE"]`, `write = []` (strictly read-only)
 - **Network / State / Process:** disabled (`outbound = []`, `process.execute = false`)
 - **Limits:** `timeout_ms = 15000`, `max_memory_mb = 64`, `max_fuel = 30_000_000`, `max_output_bytes = 65536` (`git_diff` override: `131072`)

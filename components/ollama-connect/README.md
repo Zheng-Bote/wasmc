@@ -1,16 +1,17 @@
 # `ollama-connect` Connector (`wasmcp_ollama_connect.wasm`)
 
-Sandboxed **Ollama REST API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** Ollama daemons (`http://127.0.0.1:11434`, zero required config) and **Ollama Cloud** (`https://ollama.com` with fail-closed Bearer auth) as well as self-hosted remote instances via `wasmcp install --allow-outbound`. Enforces `stream: false`, protects model deletion behind HITL approval, and scrubs API keys in both guest errors and host telemetry.
+Sandboxed **Ollama REST API** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and `world wasmcp-http-tool`. Supports both **Local** Ollama daemons (`http://127.0.0.1:11434`, zero required config) and **Ollama Cloud** (`https://ollama.com` with fail-closed Bearer auth) as well as self-hosted remote instances via `wasmcp install --allow-outbound`. Enforces `stream: false`, protects model deletion behind HITL approval, keeps `ollama_api_key` in the host via `[config] secret_keys` and `secret-headers`, and relies on host redaction for responses, errors, and telemetry.
 
 ## Capabilities & Limits (`manifest.toml`)
 
-- **WIT World:** `wasmcp:tool@0.3.0` (`wasmcp-http-tool`)
+- **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-http-tool`)
 - **Outbound Network Allowlist:** `["127.0.0.1:11434", "localhost:11434", "ollama.com:443"]` (redirects blocked via `Policy::none()`; add other local ports or custom remote hosts with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`)
 - **Limits:** `timeout_ms = 60000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 65536`
 - **Host Config (`wasmcp:config`):**
   - **Required:** none for local loopback (`ollama_api_key` is enforced fail-closed in `cloud` mode or for any non-loopback `ollama_base_url`)
   - **Optional:** `ollama_mode` *(`"local"` default or `"cloud"`)*, `ollama_base_url` *(default `http://127.0.0.1:11434` in local, `https://ollama.com` in cloud)*, `ollama_api_key` *(Bearer token)*, `ollama_default_model`, `ollama_embed_model`
+  - **Secret keys (`secret_keys`):** `ollama_api_key` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host as `Authorization: Bearer ...` via `secret-headers`)
 
 ## Exported Tools
 

@@ -1,6 +1,6 @@
 # `wasmcp` Built-in Components & Connectors
 
-All built-in tool components, HTTP connectors, and reference components under `components/` compile to **WASI Preview 2** (`wasm32-wasip2`) and target the host-enforced WIT contracts in [`wit/`](../wit/). Every component is isolated per invocation (`Fresh Store`), pinned by SHA-256 in `~/.wasmcp/registry.lock`, and declares deny-by-default capabilities in its `manifest.toml`.
+All built-in tool components, HTTP connectors, and reference components under `components/` compile to **WASI Preview 2** (`wasm32-wasip2`) and target the host-enforced WIT contracts in [`wit/`](../wit/) (`wasmcp:tool@0.4.0` for all built-in tool components; `wasmcp:agent@0.2.0` for `ref-agent`). Every component is isolated per invocation (`Fresh Store`), pinned by SHA-256 in `~/.wasmcp/registry.lock`, and declares deny-by-default capabilities in its `manifest.toml`.
 
 ---
 
@@ -25,14 +25,14 @@ All built-in tool components, HTTP connectors, and reference components under `c
 
 ### Cloud & Local HTTP Connectors (5)
 
-All five connectors target `world wasmcp-http-tool` (zero filesystem, state, or subprocess privileges; redirects blocked via `Policy::none()`), support **both Local and Cloud / Self-Hosted Remote** deployments via `<prefix>_mode = "local" | "cloud"`, enforce **fail-closed authentication** on Cloud/non-loopback targets, and scrub credentials in both guest errors and host telemetry.
+All five connectors target `world wasmcp-http-tool` (`wasmcp:tool@0.4.0`; zero filesystem, state, or subprocess privileges; redirects blocked via `Policy::none()`), support **both Local and Cloud / Self-Hosted Remote** deployments via `<prefix>_mode = "local" | "cloud"`, and enforce **fail-closed authentication** on Cloud/non-loopback targets. Each connector declares its credentials in `[config] secret_keys`, checks presence with `config.is-set`, and passes them via `secret-headers` so the host inserts them after the allowlist check and redacts responses, errors, and telemetry without exposing credentials to guest memory.
 
 | Connector | README | Default Egress Allowlist | Local & Cloud Modes | Tools | Description |
 |---|---|---|---|---|---|
 | `ollama-connect` | [`ollama-connect/README.md`](./ollama-connect/README.md) | `127.0.0.1:11434`, `localhost:11434`, `ollama.com:443` | `ollama_mode`: `local` (`127.0.0.1:11434`, 0-config) / `cloud` (`https://ollama.com`, Bearer) | 7 (`ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model`) | Local Ollama daemon, Ollama Cloud, or self-hosted Ollama proxy |
 | `claude-connect` | [`claude-connect/README.md`](./claude-connect/README.md) | `api.anthropic.com:443`, `127.0.0.1:11434`, `localhost:11434` | `claude_mode`: `cloud` (`api.anthropic.com`, `x-api-key`) / `local` (Anthropic-compat proxy / Ollama) | 3 (`claude_list_models`, `claude_count_tokens`, `claude_send_message`) | Anthropic Claude Cloud API or local Anthropic-compatible gateway |
 | `openrouter-connect` | [`openrouter-connect/README.md`](./openrouter-connect/README.md) | `openrouter.ai:443`, `127.0.0.1:11434`, `localhost:11434` | `openrouter_mode`: `cloud` (`openrouter.ai/api/v1`, Bearer) / `local` (OpenAI-compat `/v1`) | 5 (`openrouter_list_models`, `openrouter_get_key_info`, `openrouter_get_generation`, `openrouter_embeddings`, `openrouter_chat`) | OpenRouter 300+ cloud models or local OpenAI-compatible server (Ollama `/v1`, LM Studio, vLLM, LiteLLM) |
-| `opencode-connect` | [`opencode-connect/README.md`](./opencode-connect/README.md) | `127.0.0.1:49374`, `localhost:49374` *(+ `--allow-outbound`)* | `opencode_mode`: `local` (`127.0.0.1:49374`) / `cloud` (self-hosted HTTPS, Bearer or Basic) | 7 (`opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_create_session`, `opencode_send_prompt`, `opencode_interrupt_session`, `opencode_delete_session`) | Local or remote OpenCode V2 HTTP server |
+| `opencode-connect` | [`opencode-connect/README.md`](./opencode-connect/README.md) | `127.0.0.1:49374`, `localhost:49374` *(+ `--allow-outbound`)* | `opencode_mode`: `local` (`127.0.0.1:49374`) / `cloud` (self-hosted HTTPS, Bearer or Basic) | 11 (`opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_wait_session`, `opencode_list_permissions`, `opencode_create_session`, `opencode_send_prompt`, `opencode_set_model`, `opencode_interrupt_session`, `opencode_reply_permission`, `opencode_delete_session`) | Local or remote OpenCode V2 HTTP server |
 | `agy-connect` | [`agy-connect/README.md`](./agy-connect/README.md) | `[]` *(required: `--allow-outbound 127.0.0.1:<port>` or `<host:port>`)* | `agy_mode`: `local` (`http://` + CSRF/Bearer) / `cloud` (`https://` + Bearer/CSRF) | 5 (`agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation`) | Local or remote Antigravity `ConversationService` Connect endpoint |
 
 > **Non-Default Local Ports & Remote Endpoints:** Authorize another local port (`--allow-outbound 127.0.0.1:<port>`, required for `agy-connect` and any connector on a non-default local port) or a self-hosted remote `host:port` at install time without hand-editing manifests:
@@ -123,6 +123,7 @@ max_output_bytes = 65536
 [config]
 required_keys = []
 optional_keys = ["my_mode", "my_base_url", "my_api_key"]
+secret_keys = ["my_api_key"]
 ```
 
 ### 3. Implement Tools with `wasmcp-sdk` (`src/lib.rs`)
@@ -143,7 +144,7 @@ wit_bindgen::generate!({
 
 use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
 use wasmcp::tool::config;
-use wasmcp::tool::http::{self, HttpHeader, HttpRequest};
+use wasmcp::tool::http::{self, HttpHeader, HttpRequest, SecretFormat, SecretHeader};
 use wasmcp::tool::logging::{self, Level as LogLevel};
 use wasmcp::tool::types::AccessLevel;
 
@@ -179,23 +180,30 @@ fn my_ping(ctx: &SdkInvocationContext, input: PingInput) -> Result<PingOutput, S
     let base = config::get("my_base_url")
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "https://api.example.com".to_owned());
-    let api_key = config::get("my_api_key").filter(|s| !s.trim().is_empty());
+    let has_api_key = config::is_set("my_api_key");
 
     // Fail-closed auth on non-loopback/cloud targets
-    if api_key.is_none() && !base.starts_with("http://127.0.0.1") && !base.starts_with("http://localhost") {
+    if !has_api_key && !base.starts_with("http://127.0.0.1") && !base.starts_with("http://localhost") {
         return Err(SdkToolError::permanent("MISSING_CONFIG", "missing `my_api_key` for cloud endpoint"));
     }
 
     logging::log(LogLevel::Info, "my-connector GET /ping");
-    let mut headers = vec![HttpHeader { name: "accept".into(), value: "application/json".into() }];
-    if let Some(ref key) = api_key {
-        headers.push(HttpHeader { name: "authorization".into(), value: format!("Bearer {key}") });
-    }
+    let headers = vec![HttpHeader { name: "accept".into(), value: "application/json".into() }];
+    let secret_headers = if has_api_key {
+        vec![SecretHeader {
+            name: "authorization".into(),
+            secret_key: "my_api_key".into(),
+            format: SecretFormat::Prefixed("Bearer ".into()),
+        }]
+    } else {
+        Vec::new()
+    };
 
     let resp = http::send(&HttpRequest {
         method: "GET".into(),
         url: format!("{base}/ping"),
         headers,
+        secret_headers,
         body: None,
         timeout_ms: None,
     })
@@ -218,8 +226,8 @@ fn my_ping(ctx: &SdkInvocationContext, input: PingInput) -> Result<PingOutput, S
 
 ### 4. Security & Connector Best Practices
 
-- **Never put secrets in tool schemas or arguments:** Read all API keys/tokens exclusively from `wasmcp:config` (`~/.wasmcp/config.toml` with `chmod 600`).
-- **Scrub secrets in guest errors (defense-in-depth):** Replace any configured secret in upstream HTTP error bodies with `[REDACTED]` before returning `ToolError` (complementing host telemetry redaction).
+- **Keep secrets out of guest memory:** Declare credential keys in `[config] secret_keys`, check presence with `config::is_set`, and pass credentials in `HttpRequest.secret_headers` (`SecretFormat::Prefixed` or `SecretFormat::Basic`). Never put secrets in tool schemas or arguments; `wasmcp validate` hints if a credential-shaped key is missing from `secret_keys`.
+- **Host-side redaction:** The host redacts inserted secrets from HTTP response headers, response bodies, errors, and `stderr` telemetry before they reach the component or caller. Guest-side scrubbing is unnecessary for `secret_keys`.
 - **Support both Local & Cloud modes:** Declare a `<prefix>_mode` (`"local"` | `"cloud"`) key, allow zero-auth on loopback (`127.0.0.1`, `localhost`, `[::1]`) when appropriate, and fail closed with permanent `MISSING_CONFIG` on non-loopback/cloud endpoints.
 - **Classify errors accurately:** Return `SdkToolError::retryable(...)` for network timeouts and HTTP `429`/`5xx`; return `SdkToolError::permanent(...)` for input validation, missing config, and HTTP `4xx`.
 - **Mark safety hints honestly:** Set `access = "destructive"` and `requires_approval = true` for irreversible operations (enabling host HITL confirmation) and `supports_dry_run = true` on mutating tools.
