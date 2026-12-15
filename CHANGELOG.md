@@ -8,6 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **oMLX Connector (`components/omlx-connect`):**
+  - Added `wasmcp_omlx_connect.wasm` (`wasmcp:tool@0.4.0`, world `wasmcp-http-tool`) for local oMLX servers (`127.0.0.1:8000` and `localhost:8000`; other ports or remote hosts via `--allow-outbound`), with `timeout_ms = 300000` for model loading and `max_output_bytes = 262144` for embeddings.
+  - Exported seven tools: `omlx_list_models`, `omlx_model_status` (omits host file paths), `omlx_load_model`, `omlx_unload_model`, `omlx_chat` (`stream: false`, optional `enable_thinking` and `json` mode, separate `reasoning` field), `omlx_embed`, and `omlx_rerank` (`return_documents: false`). Load, unload, and chat support dry runs without sending HTTP requests, and model names are percent-encoded as a single path segment (`.` and `..` rejected).
+  - Configured via optional `omlx_base_url` (default `http://127.0.0.1:8000`, strips trailing `/v1`), `omlx_api_key` (in `[config] secret_keys`, optional on loopback, required elsewhere, host-inserted as `Authorization: Bearer` via `secret-headers`), and workspace-overridable model keys `omlx_default_model`, `omlx_embed_model`, and `omlx_rerank_model`.
+
 - **Computed Component Risk Class (`crates/wasmcp-runtime/src/risk.rs`, `crates/wasmcp-cli`):**
   - Added `RiskClass` (`L0`–`L4`) and `RiskAssessment::of(&Permissions)`, computed on demand from the installed manifest's permissions (including `--allow-outbound` and `--db-mode` install overrides) with every matching reason.
   - `wasmcp install` and `wasmcp info` print the class, its meaning, and its reasons; `wasmcp list` prints the class per tool (`L4` for Legacy STDIO bridges, `-` for remote servers and A2A lifecycle tools). The class is informational only and enforces nothing. Control characters in versions, tool names, descriptions and reasons are escaped in these outputs.

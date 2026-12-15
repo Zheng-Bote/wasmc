@@ -589,6 +589,7 @@ fn test_docs_describe_connector_loopback_ports() {
             &["openrouter.ai:443", "127.0.0.1:11434", "localhost:11434"],
         ),
         ("opencode-connect", &["127.0.0.1:49374", "localhost:49374"]),
+        ("omlx-connect", &["127.0.0.1:8000", "localhost:8000"]),
         ("agy-connect", &[]),
     ];
     for (dir, entries) in specs {
