@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::key::new_private_file;
-use crate::{KeyKind, KeyMaterial, SecretsError, decrypt, encrypt, key_kind};
+use crate::key::{new_private_file, sync_parent};
+use crate::{KeyKind, KeyMaterial, SecretsError, create_key_file, decrypt, encrypt, key_kind};
 
 /// Shorter values could not be redacted from logs.
 pub const MIN_VALUE_BYTES: usize = 4;
@@ -154,6 +154,13 @@ impl SecretStore {
     }
 }
 
+fn refuse_existing(path: &Path) -> Result<(), SecretsError> {
+    if fs::symlink_metadata(path).is_ok() {
+        return Err(SecretsError::AlreadyExists(path.display().to_string()));
+    }
+    Ok(())
+}
+
 /// The encrypted store on disk. Writers are serialized by a lock file next to it.
 #[derive(Debug, Clone)]
 pub struct SecretStoreFile {
@@ -188,21 +195,35 @@ impl SecretStoreFile {
         SecretStore::from_payload(&decrypt(&self.read()?, key)?)
     }
 
-    /// Creates an empty store. `make_key` runs only after it is certain, under the writer lock,
-    /// that no store exists.
+    /// Creates an empty store that is unlocked by `key`. If `unless` exists, nothing is created:
+    /// a key file would take precedence over a passphrase and lock the new store.
     ///
     /// # Errors
-    /// Returns [`SecretsError::AlreadyExists`] if there is a store, the error of `make_key`, or
-    /// another [`SecretsError`] if the file cannot be written.
-    pub fn create(
-        &self,
-        make_key: impl FnOnce() -> Result<KeyMaterial, SecretsError>,
-    ) -> Result<(), SecretsError> {
+    /// Returns [`SecretsError::AlreadyExists`] if there is a store or `unless`, or another
+    /// [`SecretsError`] if the file cannot be written.
+    pub fn create(&self, key: &KeyMaterial, unless: Option<&Path>) -> Result<(), SecretsError> {
         let _lock = self.lock()?;
-        if fs::symlink_metadata(&self.path).is_ok() {
-            return Err(SecretsError::AlreadyExists(self.path.display().to_string()));
+        for path in [Some(self.path.as_path()), unless].into_iter().flatten() {
+            refuse_existing(path)?;
         }
-        self.write(&SecretStore::default(), &make_key()?)
+        self.write(&SecretStore::default(), key)
+    }
+
+    /// Creates an empty store together with a new random key in `key_file`. If the store cannot
+    /// be written, the key file is removed again before the writer lock is released.
+    ///
+    /// # Errors
+    /// Returns [`SecretsError::AlreadyExists`] if one of the files exists, or another
+    /// [`SecretsError`] if they cannot be written.
+    pub fn create_with_key_file(&self, key_file: &Path) -> Result<(), SecretsError> {
+        let _lock = self.lock()?;
+        refuse_existing(&self.path)?;
+        let key = KeyMaterial::generate()?;
+        create_key_file(key_file, &key)?;
+        self.write(&SecretStore::default(), &key).inspect_err(|_| {
+            // Created by this call, and nothing is encrypted with it yet.
+            let _ = fs::remove_file(key_file);
+        })
     }
 
     /// Reads, changes and writes the store under an exclusive lock.
@@ -281,14 +302,7 @@ impl SecretStoreFile {
             let _ = fs::remove_file(&tmp);
             return Err(SecretsError::io(&self.path, e));
         }
-        // Makes the rename durable. The content is already in place, so a file system that
-        // cannot sync directories is not an error.
-        #[cfg(unix)]
-        if let Some(dir) = self.path.parent()
-            && let Ok(dir) = fs::File::open(dir)
-        {
-            let _ = dir.sync_all();
-        }
+        sync_parent(&self.path);
         Ok(())
     }
 }

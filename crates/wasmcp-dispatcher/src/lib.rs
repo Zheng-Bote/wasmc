@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 use tokio::sync::broadcast;
@@ -46,7 +46,7 @@ pub use remote_mcp::{
 pub use secret_refs::SECRETS_KEY_ENV;
 
 /// Host-managed component configuration, secrets, remote MCP, legacy STDIO bridges, and remote A2A peers (`~/.wasmcp/config.toml`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct HostConfigFile {
     /// Host-wide default Agent Profile; takes precedence over a workspace `default_profile`
     /// (ADR 0006 decision 3, requirements §7.5 rule 6).
@@ -69,7 +69,7 @@ pub struct HostConfigFile {
 }
 
 /// `[secrets]` in `config.toml`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecretsConfig {
     /// Absolute path of the master key file (default `<registry>/secrets.key`).
@@ -80,19 +80,32 @@ pub struct SecretsConfig {
 impl HostConfigFile {
     /// Parses and validates a `config.toml` document.
     pub fn parse_toml(raw: &str) -> Result<Self, DispatcherError> {
-        // The full error text quotes the source line, which may hold a plaintext secret.
-        let invalid = |e: toml::de::Error| {
+        // The parser quotes the source line, and serde quotes the offending value. Both may be
+        // a plaintext secret, so only the line and texts without values are reported.
+        let invalid = |e: &toml::de::Error, message: &str| {
             let line = e
                 .span()
                 .and_then(|span| raw.get(..span.start))
                 .map_or(1, |before| before.matches('\n').count() + 1);
             DispatcherError::Policy(PolicyError::Manifest(format!(
-                "invalid host config.toml (line {line}): {}",
-                e.message()
+                "invalid host config.toml (line {line}): {message}"
             )))
         };
-        secret_refs::check_positions(&toml::from_str(raw).map_err(invalid)?)?;
-        let parsed: Self = toml::from_str(raw).map_err(invalid)?;
+        let doc: toml::Value = toml::from_str(raw).map_err(|e| invalid(&e, "not valid TOML"))?;
+        secret_refs::check_positions(&doc)?;
+        let parsed: Self = toml::from_str(raw).map_err(|e| {
+            let message = e.message();
+            let names_only =
+                message.starts_with("missing field") || message.starts_with("unknown field");
+            invalid(
+                &e,
+                if names_only {
+                    message
+                } else {
+                    "a value has the wrong type or is not allowed here"
+                },
+            )
+        })?;
         parsed.limits.validate()?;
         if let Some(path) = &parsed.secrets.key_file
             && !path.is_absolute()
@@ -120,12 +133,14 @@ impl HostConfigFile {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let raw = fs::read_to_string(&path).map_err(|e| {
-            DispatcherError::Policy(PolicyError::Manifest(format!(
-                "failed to read `{}`: {e}",
-                path.display()
-            )))
-        })?;
+        let raw = fs::read_to_string(&path)
+            .map(SecretString::from)
+            .map_err(|e| {
+                DispatcherError::Policy(PolicyError::Manifest(format!(
+                    "failed to read `{}`: {e}",
+                    path.display()
+                )))
+            })?;
         Self::parse_toml(&raw)
     }
 }

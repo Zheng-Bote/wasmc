@@ -1015,6 +1015,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             println!("permissions: ok (registry root 0700, config.toml at most 0600)");
             let installed = registry.list().map_err(|e| e.to_string())?;
             let (host_config, resolved) = secrets::load_host_config(&registry_root)?;
+            secrets::check_configured_key_file(&host_config)?;
             println!("secrets:  ok ({} references resolved)", resolved.len());
             let workspace_config = match workspace.as_deref() {
                 Some(dir) => WorkspaceConfig::discover(dir).map_err(|e| e.to_string())?,

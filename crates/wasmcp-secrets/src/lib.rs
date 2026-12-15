@@ -7,11 +7,13 @@
 //! Host-only leaf crate: it depends on no other `wasmcp-*` crate and is never used by guests.
 //! No error of this crate contains a secret value, key material or an excerpt of the payload.
 
+mod bounded;
 mod container;
 mod error;
 mod key;
 mod store;
 
+pub use bounded::read_bounded;
 pub use container::{HEADER_LEN, KeyKind, TAG_LEN, decrypt, encrypt, key_kind};
 pub use error::SecretsError;
 pub use key::{KeyMaterial, create_key_file, read_key_file};

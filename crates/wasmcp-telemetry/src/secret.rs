@@ -3,14 +3,14 @@
 use std::fmt;
 use std::ops::Deref;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use zeroize::Zeroizing;
 
 /// A secret such as an API key or a bearer token (ADR 0007 decision 5).
 ///
-/// `Debug` prints `[REDACTED]`, there is no `Display`, and the memory is wiped on drop.
-/// Serialization writes the plain value, because host configuration is a file format.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `Debug` prints `[REDACTED]`, the memory is wiped on drop, and there is deliberately neither
+/// `Display` nor `Serialize`.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub struct SecretString(Zeroizing<String>);
 

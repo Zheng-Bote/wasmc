@@ -969,3 +969,43 @@ requires_approval = true
         .expect_err("unknown tool override must fail");
     assert!(matches!(err, RuntimeError::Manifest(_)));
 }
+
+// encrypted-secret-store AC-6: an error returned by a component reaches the caller without config values
+#[test]
+fn test_component_error_is_redacted_for_caller() {
+    let tmp = TempDir::new().expect("tempdir");
+    let registry = Registry::open(tmp.path()).expect("open registry");
+    let engine = RuntimeEngine::new(Arc::new(BufferSink::new())).expect("create engine");
+    let manifest = r#"
+id = "config-tool"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+
+[config]
+required_keys = ["api_token"]
+"#;
+    install_with_manifest(&registry, &engine, valid_fixture_wasm(), manifest)
+        .expect("install config-tool");
+    let err = block_on(engine.call_tool(ExecutionRequest {
+        registry: &registry,
+        component_id: "config-tool".to_owned(),
+        tool_name: "fail_domain".to_owned(),
+        input_json: r#"{"retryable":true,"leak_key":"api_token"}"#.to_owned(),
+        context: default_ctx(),
+        workspace_dir: None,
+        host_config: HashMap::from([("api_token".to_owned(), "leaky-value-77".into())]),
+        cancel: CancellationHandle::new(),
+        sqlite_overrides: Vec::new(),
+    }))
+    .expect_err("domain error");
+    assert!(matches!(
+        err,
+        RuntimeError::Invocation {
+            retryable: true,
+            ..
+        }
+    ));
+    let shown = format!("{err} {err:?}");
+    assert!(shown.contains("failure for [REDACTED]"), "{shown}");
+    assert!(!shown.contains("leaky-value-77"), "{shown}");
+}

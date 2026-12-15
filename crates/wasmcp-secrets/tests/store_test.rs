@@ -166,8 +166,8 @@ fn test_store_file_roundtrip() {
         file.load(&key),
         Err(SecretsError::StoreMissing(_))
     ));
-    file.create(|| Ok(vector_key())).expect("create");
-    let again = file.create(|| panic!("no key may be made for an existing store"));
+    file.create(&vector_key(), None).expect("create");
+    let again = file.create(&vector_key(), None);
     assert!(matches!(again, Err(SecretsError::AlreadyExists(_))));
 
     let value = "quote\" back\\slash\nnew line äöü";
@@ -207,12 +207,74 @@ fn test_store_file_roundtrip() {
     }
 }
 
+// encrypted-secret-store AC-2: an oversized key file is refused instead of cut off
+#[test]
+fn test_oversized_key_file_is_refused() {
+    let dir = tempfile::tempdir().expect("dir");
+    let path = dir.path().join("secrets.key");
+    create_key_file(&path, &vector_key()).expect("create");
+    let mut raw = fs::read_to_string(&path).expect("read");
+    raw.push_str(&" ".repeat(191));
+    fs::write(&path, &raw).expect("write");
+    read_key_file(&path).expect("256 bytes are allowed");
+    raw.push_str("garbage");
+    fs::write(&path, &raw).expect("write");
+    assert!(read_key_file(&path).is_err());
+}
+
+// encrypted-secret-store AC-3: a failed `init` leaves no key file behind, and a key file that
+// appears in the meantime stops the creation of a passphrase store
+#[test]
+fn test_create_leaves_no_half_state() {
+    let dir = tempfile::tempdir().expect("dir");
+    let (store, key_file) = (
+        dir.path().join("secrets.wcfg"),
+        dir.path().join("secrets.key"),
+    );
+    let file = SecretStoreFile::new(&store);
+    create_key_file(&key_file, &vector_key()).expect("key");
+    let before = fs::read(&key_file).expect("key");
+    assert!(matches!(
+        file.create(&passphrase(), Some(&key_file)),
+        Err(SecretsError::AlreadyExists(_))
+    ));
+    assert!(matches!(
+        file.create_with_key_file(&key_file),
+        Err(SecretsError::AlreadyExists(_))
+    ));
+    assert_eq!(before, fs::read(&key_file).expect("key"));
+    assert!(!store.exists());
+    fs::remove_file(&key_file).expect("remove");
+
+    // The key file can be written, the store cannot.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let registry = dir.path().join("registry");
+        fs::create_dir(&registry).expect("dir");
+        fs::write(registry.join("secrets.lock"), "").expect("lock");
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o500)).expect("chmod");
+        let failing = SecretStoreFile::new(registry.join("secrets.wcfg"));
+        let result = failing.create_with_key_file(&key_file);
+        fs::set_permissions(&registry, fs::Permissions::from_mode(0o700)).expect("chmod");
+        // Root ignores directory permissions; then there is nothing to check.
+        if result.is_err() {
+            assert!(!key_file.exists(), "key file left behind");
+        } else {
+            fs::remove_file(&key_file).expect("remove");
+        }
+    }
+    file.create_with_key_file(&key_file).expect("create");
+    file.load(&read_key_file(&key_file).expect("key"))
+        .expect("load");
+}
+
 // encrypted-secret-store AC-3: parallel writers lose no entry
 #[test]
 fn test_parallel_writers_lose_no_entry() {
     let dir = tempfile::tempdir().expect("dir");
     let file = Arc::new(SecretStoreFile::new(dir.path().join("secrets.wcfg")));
-    file.create(|| Ok(vector_key())).expect("create");
+    file.create(&vector_key(), None).expect("create");
     let threads: Vec<_> = (0..16)
         .map(|i| {
             let file = Arc::clone(&file);
@@ -260,7 +322,7 @@ fn test_invalid_names_values_and_payloads() {
 fn test_debug_shows_no_secret() {
     let dir = tempfile::tempdir().expect("dir");
     let file = SecretStoreFile::new(dir.path().join("secrets.wcfg"));
-    file.create(|| Ok(passphrase())).expect("create");
+    file.create(&passphrase(), None).expect("create");
     file.update(&passphrase(), |s| s.set("demo", text("value-in-store")))
         .expect("set");
     let shown = format!(

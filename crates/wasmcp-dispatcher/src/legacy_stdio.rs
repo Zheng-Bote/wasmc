@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -41,7 +41,7 @@ fn default_enabled() -> bool {
 /// Host-authorized configuration for a Legacy STDIO MCP Wrapper Bridge (`[legacy_stdio.<name>]`).
 ///
 /// Parsed strictly from host-managed `~/.wasmcp/config.toml` (never project-local `.wasmcp.toml`).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct LegacyStdioServerConfig {
     /// Executable path or binary name (spawned directly without shell interpolation).
     pub command: String,

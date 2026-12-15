@@ -111,6 +111,43 @@ impl HostConfigFile {
         fields
     }
 
+    /// Every other text field, with its path in `config.toml`. References are refused there.
+    fn plain_fields(&self) -> Vec<(String, &str)> {
+        let mut fields = Vec::new();
+        if let Some(profile) = &self.default_profile {
+            fields.push(("default_profile".to_owned(), profile.as_str()));
+        }
+        for (name, remote) in &self.remote_mcp {
+            fields.push((format!("remote_mcp.{name}.url"), remote.url.as_str()));
+            if let Some(prefix) = &remote.tool_prefix {
+                fields.push((format!("remote_mcp.{name}.tool_prefix"), prefix));
+            }
+        }
+        for (name, remote) in &self.remote_a2a {
+            fields.push((format!("remote_a2a.{name}.url"), remote.url.as_str()));
+            if let Some(prefix) = &remote.tool_prefix {
+                fields.push((format!("remote_a2a.{name}.tool_prefix"), prefix));
+            }
+        }
+        for (name, bridge) in &self.legacy_stdio {
+            let path = |field: &str| format!("legacy_stdio.{name}.{field}");
+            fields.push((path("command"), bridge.command.as_str()));
+            for arg in &bridge.args {
+                fields.push((path("args"), arg));
+            }
+            for (key, value) in &bridge.env {
+                fields.push((path(&format!("env.{key}")), value));
+            }
+            if let Some(dir) = bridge.working_dir.as_deref().and_then(|d| d.to_str()) {
+                fields.push((path("working_dir"), dir));
+            }
+            if let Some(prefix) = &bridge.tool_prefix {
+                fields.push((path("tool_prefix"), prefix));
+            }
+        }
+        fields
+    }
+
     /// Paths of all fields that still hold a secret reference.
     #[must_use]
     pub fn unresolved_secrets(&self) -> Vec<String> {
@@ -137,27 +174,40 @@ impl HostConfigFile {
             if !looks_like_reference(value) {
                 continue;
             }
-            match reference_name(value).and_then(&mut lookup) {
-                Some(secret) => {
-                    resolved.push(secret.clone());
-                    *value = secret;
-                }
-                None => missing.push(format!("`{field}` ({})", &**value)),
+            match reference_name(value) {
+                Some(name) => match lookup(name) {
+                    Some(secret) => resolved.push((value, secret)),
+                    None => missing.push(format!("`{field}` ({PREFIX}{name})")),
+                },
+                // Not quoted: it may be a plaintext secret that happens to look like this.
+                None => missing.push(format!("`{field}` (malformed reference)")),
             }
         }
-        if missing.is_empty() {
-            Ok(resolved)
-        } else {
-            Err(config_error(format!(
+        if !missing.is_empty() {
+            return Err(config_error(format!(
                 "unknown secret in host config.toml: {}; add it with `wasmcp secrets set <name>`",
                 missing.join(", ")
-            )))
+            )));
         }
+        // Nothing is replaced unless every reference resolves.
+        Ok(resolved
+            .into_iter()
+            .map(|(value, secret)| {
+                *value = secret.clone();
+                secret
+            })
+            .collect())
     }
 
     /// Fails if a reference is left, so it never reaches a component, server or process.
     pub(crate) fn ensure_resolved(&self) -> Result<(), DispatcherError> {
-        let left = self.unresolved_secrets();
+        let mut left = self.unresolved_secrets();
+        left.extend(
+            self.plain_fields()
+                .into_iter()
+                .filter(|(_, value)| looks_like_reference(value))
+                .map(|(field, _)| field),
+        );
         if left.is_empty() {
             Ok(())
         } else {

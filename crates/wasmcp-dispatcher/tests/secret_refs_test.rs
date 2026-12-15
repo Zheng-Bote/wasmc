@@ -155,6 +155,87 @@ fn test_debug_and_parse_errors_show_no_value() {
     let err = refused("[components.c]\nk = \"fine\"\napi_key = plaintext-key-value\n");
     assert!(err.contains("line 3"), "{err}");
     assert!(!err.contains("plaintext-key-value"), "{err}");
+
+    // serde quotes the offending value in type and variant errors.
+    for toml in [
+        "[components]\napi_key = \"plaintext-key-value\"\n",
+        "[remote_mcp.r]\nurl = \"http://x\"\ncall_timeout_ms = \"plaintext-key-value\"\n",
+        "[remote_mcp.r]\nurl = \"http://x\"\nmax_access_level = \"plaintext-key-value\"\n",
+    ] {
+        let err = refused(toml);
+        assert!(err.contains("line "), "{err}");
+        assert!(!err.contains("plaintext-key-value"), "{err}");
+    }
+    assert!(refused("[remote_mcp.r]\n").contains("missing field `url`"));
+}
+
+// encrypted-secret-store AC-5: a config built in code cannot smuggle a reference into another field
+#[test]
+fn test_code_built_config_with_misplaced_reference_is_refused() {
+    let dir = tempfile::tempdir().expect("dir");
+    let base = "[legacy_stdio.l]\ncommand = \"c\"\n[remote_mcp.r]\nurl = \"http://x\"\n[remote_a2a.a]\nurl = \"http://x\"\n";
+    type Change = fn(&mut HostConfigFile);
+    let changes: [(&str, Change); 5] = [
+        ("legacy_stdio.l.env.A", |c| {
+            let bridge = c.legacy_stdio.get_mut("l").expect("bridge");
+            bridge.env.insert("A".to_owned(), "secret:x".to_owned());
+        }),
+        ("legacy_stdio.l.args", |c| {
+            let bridge = c.legacy_stdio.get_mut("l").expect("bridge");
+            bridge.args.push("secret:x".to_owned());
+        }),
+        ("remote_mcp.r.url", |c| {
+            c.remote_mcp.get_mut("r").expect("remote").url = "secret:x".to_owned();
+        }),
+        ("remote_a2a.a.url", |c| {
+            c.remote_a2a.get_mut("a").expect("remote").url = "secret:x".to_owned();
+        }),
+        ("default_profile", |c| {
+            c.default_profile = Some("secret:x".to_owned());
+        }),
+    ];
+    for (field, change) in changes {
+        let mut host_config = HostConfigFile::parse_toml(base).expect("parse");
+        change(&mut host_config);
+        let sink: Arc<dyn TelemetrySink> = Arc::new(BufferSink::new());
+        let err = Dispatcher::new(DispatcherConfig {
+            registry: Registry::open(dir.path()).expect("registry"),
+            engine: Arc::new(RuntimeEngine::new(Arc::clone(&sink)).expect("engine")),
+            profile: None,
+            workspace_dir: None,
+            workspace_config: None,
+            host_config,
+            approval_store: Arc::new(ApprovalStore::new()),
+            guardrails: GuardrailConfig::default(),
+            telemetry: sink,
+        })
+        .expect_err(field)
+        .to_string();
+        assert!(err.contains(field), "{err}");
+    }
+}
+
+// encrypted-secret-store AC-6: a failed resolution changes nothing and quotes no malformed value
+#[test]
+fn test_failed_resolution_is_atomic_and_quotes_no_value() {
+    let mut config = HostConfigFile::parse_toml(ALL_FIELDS).expect("parse");
+    let before = config.unresolved_secrets();
+    config
+        .resolve_secrets(|name| (name == "demo.key").then(|| SecretString::from("first-value")))
+        .expect_err("unknown");
+    assert_eq!(config.unresolved_secrets(), before);
+
+    config
+        .components
+        .get_mut("demo")
+        .expect("demo")
+        .insert("api_key".to_owned(), "SECRET:real pass phrase".into());
+    let err = config
+        .resolve_secrets(|_| Some(SecretString::from("any-value")))
+        .expect_err("malformed")
+        .to_string();
+    assert!(err.contains("components.demo.api_key"), "{err}");
+    assert!(!err.contains("real pass"), "{err}");
 }
 
 // encrypted-secret-store AC-2: the key file path must be absolute and `[secrets]` has no other key

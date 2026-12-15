@@ -40,7 +40,7 @@ pub enum SecretsError {
     InvalidValue(&'static str),
     #[error("unknown secret `{0}`")]
     UnknownSecret(String),
-    #[error("`{0}` already exists")]
+    #[error("`{0}` already exists and is not overwritten")]
     AlreadyExists(String),
     #[error("secret store `{0}` does not exist (create it with `wasmcp secrets init`)")]
     StoreMissing(String),

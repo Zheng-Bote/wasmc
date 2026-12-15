@@ -86,14 +86,15 @@ Writers take an exclusive lock on `<registry>/secrets.lock` around read, change 
 
 Only a whole value is a reference; there is no interpolation and no escape. Resolved values are not resolved again. A plaintext value that starts with `secret:` was valid before and now fails with a clear error; the CHANGELOG says so.
 
-`Dispatcher` construction refuses a host config that still contains a reference, whoever built it. `legacy_stdio` validation refuses `WASMCP_SECRETS_KEY` in `inherit_env`; the child environment is already cleared.
+`Dispatcher` construction refuses a host config that still contains a reference in any text field, whoever built it. A failed resolution changes nothing. `legacy_stdio` validation refuses `WASMCP_SECRETS_KEY` in `inherit_env`; the child environment is already cleared.
 
 References from `.wasmcp.toml` remain refused (requirements §7.5 rule 3).
 
 ## 5. Redaction and memory — AC-6
 
-- `wasmcp-telemetry` gets the type `SecretString`, a `Zeroizing<String>` whose `Debug` prints `[REDACTED]` and which has no `Display`. The host config (component config, `bearer_token`, legacy `secrets`), the config of one invocation and the redactor hold values only in this type, so a derived `Debug` cannot show them.
-- A parse error of `config.toml` names the line but does not quote it, because the line may hold a plaintext secret.
+- `wasmcp-telemetry` gets the type `SecretString`, a `Zeroizing<String>` whose `Debug` prints `[REDACTED]` and which has neither `Display` nor `Serialize`. The host config (component config, `bearer_token`, legacy `secrets`), the config of one invocation and the redactor hold values only in this type, so a derived `Debug` cannot show them.
+- A parse error of `config.toml` names the line but quotes neither the line nor the value, because both may be a plaintext secret.
+- An error that a component returns is redacted before it reaches the caller, not only in telemetry. All config values of the component are replaced, so a URL or model name from the config is hidden there too. Successful output is not changed.
 - `Authorization` headers to remote servers are marked as sensitive.
 - The telemetry sink of the process is seeded with every resolved value before the dispatcher starts, in addition to the redactors per invocation.
 - Limit: copies made by the WASM guest, HTTP headers and the child environment cannot be wiped by the host. Secret handles reduce this for guests.
@@ -104,7 +105,7 @@ References from `.wasmcp.toml` remain refused (requirements §7.5 rule 3).
 
 ## 7. Doctor and documentation — AC-8
 
-`Registry::permission_problems` also covers `secrets.wcfg` and `secrets.key`. `doctor` resolves references like `serve` and names the failing field, never a value.
+`Registry::permission_problems` also covers `secrets.wcfg` and `secrets.key`. A key file named in `config.toml` is checked by `doctor` itself. `doctor` resolves references like `serve` and names the failing field, never a value.
 
 Documentation states what the store protects against (backups, syncs, copied config files) and what it does not: a process of the same user that can read the key file or the environment can decrypt it.
 

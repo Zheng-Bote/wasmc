@@ -755,7 +755,8 @@ impl RuntimeEngine {
             }
             Err(err) => {
                 self.emit_error_event(&req, &tool_access, start, fuel_consumed, &err, &redactor);
-                Err(err)
+                // The caller is an agent or a remote client, so it gets no more than the log.
+                Err(err.redacted(&redactor))
             }
         }
     }

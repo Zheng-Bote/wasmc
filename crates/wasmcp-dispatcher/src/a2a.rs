@@ -28,7 +28,7 @@ fn default_max_output_bytes() -> usize {
 }
 
 /// Declarative configuration for a remote A2A peer agent (`[remote_a2a.<name>]` in `~/.wasmcp/config.toml`).
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub struct RemoteA2aServerConfig {
     /// Base URL of the remote A2A server (e.g. `http://127.0.0.1:9999`).
     pub url: String,
@@ -510,7 +510,7 @@ impl A2aClient {
             .as_deref()
             .filter(|t| !t.trim().is_empty())
         {
-            r.register_secret(tok);
+            r.register_secret(tok.trim());
         }
         r
     }
@@ -531,8 +531,9 @@ impl A2aClient {
             .as_deref()
             .filter(|t| !t.trim().is_empty())
         {
-            let mut value = HeaderValue::from_str(&format!("Bearer {}", tok.trim()))
-                .map_err(|e| format!("invalid bearer token header: {e}"))?;
+            let mut value =
+                HeaderValue::from_str(&SecretString::from(format!("Bearer {}", tok.trim())))
+                    .map_err(|e| format!("invalid bearer token header: {e}"))?;
             value.set_sensitive(true);
             headers.insert(AUTHORIZATION, value);
         }
@@ -904,7 +905,7 @@ impl A2aBridge {
                         .as_deref()
                         .filter(|t| !t.trim().is_empty())
                 {
-                    r.register_secret(tok);
+                    r.register_secret(tok.trim());
                 }
             }
             None => {
@@ -915,7 +916,7 @@ impl A2aBridge {
                         .as_deref()
                         .filter(|t| !t.trim().is_empty())
                     {
-                        r.register_secret(tok);
+                        r.register_secret(tok.trim());
                     }
                 }
             }

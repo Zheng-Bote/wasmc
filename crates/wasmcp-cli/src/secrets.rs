@@ -1,15 +1,15 @@
 //! `wasmcp secrets` and the resolution of `secret:<name>` in `config.toml` (ADR 0007, ADR 0012).
 
 use std::env;
-use std::io::{self, IsTerminal, Read};
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use wasmcp_dispatcher::{HostConfigFile, SECRETS_KEY_ENV};
 use wasmcp_runtime::Registry;
 use wasmcp_secrets::{
-    KeyKind, KeyMaterial, MAX_VALUE_BYTES, SecretStoreFile, SecretsError, create_key_file,
-    read_key_file, validate_name,
+    KeyKind, KeyMaterial, MAX_VALUE_BYTES, SecretStoreFile, read_bounded, read_key_file,
+    validate_name,
 };
 use wasmcp_telemetry::SecretString;
 use zeroize::Zeroizing;
@@ -132,21 +132,16 @@ fn read_value(name: &str) -> Result<Zeroizing<String>, String> {
     if io::stdin().is_terminal() {
         return prompt(&format!("Value of `{name}`: "));
     }
-    // Reserved in advance, so that growing the buffer leaves no copy behind. Two bytes more
-    // than allowed leave room for the line break.
-    let limit = MAX_VALUE_BYTES + 3;
-    let mut value = Zeroizing::new(String::with_capacity(limit));
-    io::stdin()
-        .take(limit as u64)
-        .read_to_string(&mut value)
-        .map_err(|_| "standard input is not readable as UTF-8 text".to_owned())?;
-    if value.ends_with('\n') {
-        value.pop();
-        if value.ends_with('\r') {
-            value.pop();
-        }
-    }
-    Ok(value)
+    // Two bytes more than allowed leave room for the line break.
+    let bytes = read_bounded(io::stdin().lock(), MAX_VALUE_BYTES + 2)
+        .map_err(|e| format!("cannot read standard input: {e}"))?
+        .ok_or("invalid secret value: it exceeds 64 KiB")?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| "standard input is not valid UTF-8 text".to_owned())?;
+    let value = text
+        .strip_suffix('\n')
+        .map_or(text, |line| line.strip_suffix('\r').unwrap_or(line));
+    Ok(Zeroizing::new(value.to_owned()))
 }
 
 fn store_file(registry_root: &Path) -> SecretStoreFile {
@@ -179,6 +174,14 @@ pub fn load_host_config(
         .resolve_secrets(|name| store.get(name).cloned().map(SecretString::from))
         .map_err(|e| e.to_string())?;
     Ok((config, resolved))
+}
+
+/// Checks a key file named in `config.toml`, which `Registry::permission_problems` cannot know.
+pub fn check_configured_key_file(config: &HostConfigFile) -> Result<(), String> {
+    match &config.secrets.key_file {
+        Some(path) => read_key_file(path).map(drop).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
 }
 
 /// Runs one `wasmcp secrets` command.
@@ -225,58 +228,34 @@ pub fn run(registry_root: &Path, command: SecretsCommand) -> Result<(), String> 
 }
 
 fn init(file: &SecretStoreFile, source: &KeySource, passphrase: bool) -> Result<(), String> {
+    let store = file.path().display();
+    let key_file = source.key_file.display();
     if file.path().symlink_metadata().is_ok() {
-        return Err(format!("`{}` already exists", file.path().display()));
+        return Err(format!("`{store}` already exists and is not overwritten"));
     }
     let env_key = KeySource::from_env()?;
     if passphrase {
         // Either would take precedence over the passphrase and lock the new store.
         if env_key.is_some() || source.configured || source.key_file.symlink_metadata().is_ok() {
             return Err(format!(
-                "--passphrase cannot be combined with {SECRETS_KEY_ENV} or a key file (`{}`)",
-                source.key_file.display()
+                "--passphrase cannot be combined with {SECRETS_KEY_ENV} or a key file (`{key_file}`)"
             ));
         }
-        let key = new_passphrase()?;
-        file.create(|| Ok(key)).map_err(|e| e.to_string())?;
-        println!(
-            "created `{}` protected by a passphrase",
-            file.path().display()
-        );
+        file.create(&new_passphrase()?, Some(&source.key_file))
+            .map_err(|e| e.to_string())?;
+        println!("created `{store}` protected by a passphrase");
         println!("`wasmcp serve` started by an MCP client cannot ask for it.");
-        return Ok(());
-    }
-    if let Some(key) = env_key {
-        file.create(|| Ok(key)).map_err(|e| e.to_string())?;
+    } else if let Some(key) = env_key {
+        file.create(&key, None).map_err(|e| e.to_string())?;
+        println!("created `{store}` with the key from {SECRETS_KEY_ENV}");
+    } else {
+        file.create_with_key_file(&source.key_file)
+            .map_err(|e| e.to_string())?;
+        println!("created `{store}`");
+        println!("created key file `{key_file}`");
         println!(
-            "created `{}` with the key from {SECRETS_KEY_ENV}",
-            file.path().display()
+            "Back up the key file separately and keep it out of every backup or sync that contains the store: whoever has both files has the secrets."
         );
-        return Ok(());
     }
-    let mut key_created = false;
-    let created = file.create(|| {
-        let key = KeyMaterial::generate()?;
-        create_key_file(&source.key_file, &key)?;
-        key_created = true;
-        Ok(key)
-    });
-    if let Err(e) = created {
-        // Only a key file of this very call is removed; nothing is encrypted with it yet.
-        if key_created {
-            let _ = std::fs::remove_file(&source.key_file);
-        }
-        return Err(match e {
-            SecretsError::AlreadyExists(path) => {
-                format!("`{path}` already exists and is not overwritten")
-            }
-            other => other.to_string(),
-        });
-    }
-    println!("created `{}`", file.path().display());
-    println!("created key file `{}`", source.key_file.display());
-    println!(
-        "Back up the key file separately and keep it out of every backup or sync that contains the store: whoever has both files has the secrets."
-    );
     Ok(())
 }

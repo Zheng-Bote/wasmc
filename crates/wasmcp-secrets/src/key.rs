@@ -2,15 +2,15 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::Path;
 
 use zeroize::Zeroizing;
 
-use crate::{KeyKind, SecretsError};
+use crate::{KeyKind, SecretsError, read_bounded};
 
 /// A key file holds 64 hex characters and at most some surrounding whitespace.
-const MAX_KEY_FILE_BYTES: u64 = 256;
+const MAX_KEY_FILE_BYTES: usize = 256;
 
 /// Unlocks a secret store. Wiped on drop; `Debug` shows only the kind.
 #[derive(Clone)]
@@ -108,12 +108,11 @@ pub fn read_key_file(path: &Path) -> Result<KeyMaterial, SecretsError> {
             ));
         }
     }
-    let mut raw = Zeroizing::new(String::with_capacity(MAX_KEY_FILE_BYTES as usize));
-    file.take(MAX_KEY_FILE_BYTES)
-        .read_to_string(&mut raw)
-        .map_err(|_| key_file_error(path, "cannot be read as text"))?;
-    KeyMaterial::from_hex(&raw)
-        .map_err(|_| key_file_error(path, "does not contain 64 hex characters"))
+    let raw = read_bounded(file, MAX_KEY_FILE_BYTES).map_err(|e| SecretsError::io(path, e))?;
+    raw.as_ref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|text| KeyMaterial::from_hex(text).ok())
+        .ok_or_else(|| key_file_error(path, "does not contain exactly 64 hex characters"))
 }
 
 /// Writes a new key file with mode `0600`. An existing file is never replaced.
@@ -137,7 +136,21 @@ pub fn create_key_file(path: &Path, key: &KeyMaterial) -> Result<(), SecretsErro
         let _ = fs::remove_file(path);
         return Err(SecretsError::io(path, e));
     }
+    sync_parent(path);
     Ok(())
+}
+
+/// Makes a new or renamed directory entry durable. The content is already in place, so a file
+/// system that cannot sync directories is not an error.
+pub(crate) fn sync_parent(path: &Path) {
+    #[cfg(unix)]
+    if let Some(dir) = path.parent()
+        && let Ok(dir) = fs::File::open(dir)
+    {
+        let _ = dir.sync_all();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Creates a file that did not exist before, with mode `0600` on Unix.

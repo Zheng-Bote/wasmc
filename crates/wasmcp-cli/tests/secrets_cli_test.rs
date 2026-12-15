@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use tempfile::TempDir;
+use wasmcp_secrets::{KeyMaterial, SecretStoreFile};
 
 const KEY_ENV: &str = "WASMCP_SECRETS_KEY";
 const VALUE: &str = "store-value-7f3a9c";
@@ -225,6 +226,46 @@ fn test_master_key_sources() {
     assert!(!fresh.path().join("secrets.wcfg").exists());
 }
 
+// encrypted-secret-store AC-2: a passphrase store is never unlocked or prompted for without a
+// terminal, and a present key is a mismatch, not a reason to ask
+#[test]
+fn test_passphrase_store_without_terminal() {
+    let reg = registry();
+    let reg = reg.path();
+    let passphrase = "correct horse battery".to_owned();
+    let key = KeyMaterial::from_passphrase(passphrase.clone().into()).expect("key");
+    SecretStoreFile::new(reg.join("secrets.wcfg"))
+        .create(&key, None)
+        .expect("store");
+    write_config(
+        reg,
+        "[components.config-tool]\napi_token = \"secret:demo\"\n",
+    );
+    for args in [
+        &["secrets", "list"][..],
+        &["secrets", "set", "x"],
+        &["serve"],
+        &["doctor"],
+    ] {
+        let out = run(reg, args, &format!("{passphrase}\n"));
+        let err = fails(&out);
+        assert!(err.contains("only be entered on a terminal"), "{err}");
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("Passphrase"));
+    }
+    let raw = "11".repeat(32);
+    let err = fails(&run_with(reg, &["secrets", "list"], "", Some(&raw)));
+    assert!(err.contains("protected by a passphrase"), "{err}");
+    fs::write(reg.join("secrets.key"), &raw).expect("key file");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(reg.join("secrets.key"), fs::Permissions::from_mode(0o600))
+            .expect("chmod");
+    }
+    let err = fails(&run(reg, &["secrets", "list"], ""));
+    assert!(err.contains("protected by a passphrase"), "{err}");
+}
+
 // encrypted-secret-store AC-4: a component receives the resolved value; unresolvable references
 // stop every command that needs them and name the field
 #[test]
@@ -317,4 +358,17 @@ fn test_doctor_checks_references_and_permissions() {
         assert!(text.contains(name) && text.contains("chmod 600"), "{text}");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).expect("chmod");
     }
+    // A key file elsewhere is checked too, even if nothing refers to a secret yet.
+    let elsewhere = reg.join("state/other.key");
+    fs::copy(reg.join("secrets.key"), &elsewhere).expect("copy");
+    fs::set_permissions(&elsewhere, fs::Permissions::from_mode(0o644)).expect("chmod");
+    write_config(
+        reg,
+        &format!(
+            "[secrets]\nkey_file = \"{}\"\n[components.config-tool]\napi_token = \"plain\"\n",
+            elsewhere.display()
+        ),
+    );
+    let text = fails(&run(reg, &["doctor"], ""));
+    assert!(text.contains("other.key"), "{text}");
 }
