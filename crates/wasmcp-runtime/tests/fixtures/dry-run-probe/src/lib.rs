@@ -54,6 +54,8 @@ impl Guest for DryRunProbe {
             destructive("probe_sqlite", "Run a SQLite statement, ignoring dry_run"),
             destructive("probe_postgres", "Run a PostgreSQL statement, ignoring dry_run"),
             destructive("probe_tcp", "Open a raw TCP connection, ignoring dry_run"),
+            destructive("probe_tcp_listen", "Bind and listen on a raw TCP socket"),
+            destructive("probe_udp", "Send a raw UDP datagram from a loopback socket"),
             destructive("probe_read_file", "Read a file (allowed in a dry run)"),
         ]
     }
@@ -96,6 +98,20 @@ impl Guest for DryRunProbe {
             "probe_tcp" => {
                 let addr = field(&input_json, "url")?;
                 std::net::TcpStream::connect(addr.as_str()).map_err(|e| denied(e.to_string()))?;
+                Ok(r#"{"done":true}"#.to_owned())
+            }
+            "probe_tcp_listen" => {
+                let addr = field(&input_json, "url")?;
+                std::net::TcpListener::bind(addr.as_str()).map_err(|e| denied(e.to_string()))?;
+                Ok(r#"{"done":true}"#.to_owned())
+            }
+            "probe_udp" => {
+                let addr = field(&input_json, "url")?;
+                let socket = std::net::UdpSocket::bind("127.0.0.1:0")
+                    .map_err(|e| denied(format!("bind: {e}")))?;
+                socket
+                    .send_to(b"probe", addr.as_str())
+                    .map_err(|e| denied(format!("send: {e}")))?;
                 Ok(r#"{"done":true}"#.to_owned())
             }
             "probe_read_file" => {

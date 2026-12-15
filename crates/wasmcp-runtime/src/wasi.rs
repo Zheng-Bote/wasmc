@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxBuilder};
@@ -14,7 +13,8 @@ pub fn build_zero_capability_wasi_ctx() -> WasiCtx {
 }
 
 /// Builds a deny-by-default WASI Preview 2 context populated strictly with manifest-granted
-/// scoped capabilities. Never inherits host stdio, environment variables, CLI args, or network.
+/// scoped capabilities. Never inherits host stdio, environment variables, CLI args, or network:
+/// raw WASI sockets are always denied, outbound traffic goes through `wasmcp:http`.
 pub fn build_scoped_wasi_ctx(
     permissions: &Permissions,
     workspace_dir: Option<&Path>,
@@ -24,8 +24,8 @@ pub fn build_scoped_wasi_ctx(
 }
 
 /// Builds the WASI context of a host-enforced dry run (ADR 0010): the same preopens as
-/// [`build_scoped_wasi_ctx`], but every one of them (`/state` included) is read-only and no
-/// socket address is allowed, whatever the manifest grants.
+/// [`build_scoped_wasi_ctx`], but every one of them (`/state` included) is read-only, whatever
+/// the manifest grants.
 pub fn build_dry_run_wasi_ctx(
     permissions: &Permissions,
     workspace_dir: Option<&Path>,
@@ -104,14 +104,13 @@ fn build_wasi_ctx(
         }
     }
 
-    // A dry run installs no socket check, so WASI denies every address (the default).
-    if !dry_run && !permissions.network.outbound.is_empty() {
-        let allowlist = parse_outbound_allowlist(&permissions.network.outbound)?;
-        builder.socket_addr_check(move |addr: SocketAddr, _use| {
-            let allowed = is_socket_addr_allowed(&allowlist, addr);
-            Box::pin(async move { allowed })
-        });
-    }
+    // Raw WASI sockets and name lookup are unsupported for guests, in and outside a dry run:
+    // `permissions.network.outbound` governs only `wasmcp:http`, which the host enforces.
+    // These are wasmtime's defaults, stated here so that no default change can open them.
+    builder
+        .allow_tcp(false)
+        .allow_udp(false)
+        .allow_ip_name_lookup(false);
 
     Ok(builder.build())
 }
@@ -261,29 +260,5 @@ pub fn is_host_port_allowed(allowlist: &[OutboundAllowEntry], host: &str, port: 
             return false;
         }
         entry.host == normalized || (is_loopback_host(&entry.host) && is_loopback_host(&normalized))
-    })
-}
-
-/// Checks whether a target `SocketAddr` is permitted by an outbound allowlist.
-#[must_use]
-pub fn is_socket_addr_allowed(allowlist: &[OutboundAllowEntry], addr: SocketAddr) -> bool {
-    let ip_str = addr.ip().to_string();
-    let port = addr.port();
-    allowlist.iter().any(|entry| {
-        let port_ok = match entry.port {
-            Some(p) => p == port,
-            None => addr.ip().is_loopback(),
-        };
-        if !port_ok {
-            return false;
-        }
-        entry.host == ip_str
-            || (entry.port.is_none() && addr.ip().is_loopback())
-            || entry
-                .port
-                .and_then(|p| {
-                    std::net::ToSocketAddrs::to_socket_addrs(&(entry.host.as_str(), p)).ok()
-                })
-                .is_some_and(|mut addrs| addrs.any(|resolved| resolved == addr))
     })
 }
