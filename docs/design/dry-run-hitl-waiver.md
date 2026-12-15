@@ -39,7 +39,7 @@ Step 7 changes from `!(effective_dry_run && entry.metadata.supports_dry_run)` to
 `RuntimeEngine::execute_invocation` checks `req.context.dry_run`. When it is set:
 
 - `restrict_for_dry_run` sets every resolved SQLite and PostgreSQL alias to `ReadOnly` and clears the HTTP egress allowlist. This is the guarantee: the existing read-only paths (`query_only`, no `execute`, `READ ONLY` transactions) and the empty-allowlist denial apply.
-- `build_dry_run_wasi_ctx` builds the same preopens as `build_scoped_wasi_ctx`, all with `FsPerms::ReadOnly`; `/state` is mounted read-only only if it exists, and a dry run never creates it, and installs no socket address check, so WASI denies every address.
+- `build_dry_run_wasi_ctx` builds the same preopens as `build_scoped_wasi_ctx`, all with `FsPerms::ReadOnly`; `/state` is mounted read-only only if it exists, and a dry run never creates it. Raw WASI sockets and name lookup are denied in every context, dry run or not (issue #75).
 - `HostStateConfig::dry_run` makes `wasmcp:http/send`, `sqlite/execute` and `postgres/execute` return an explicit "denied during a dry run" error before touching the reduced capabilities, so a guest gets a clear message.
 
 Config, secrets, logging, limits and redaction are unchanged. Install-time inspection is unaffected (`dry_run: false`, zero capabilities).
