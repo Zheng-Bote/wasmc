@@ -23,6 +23,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Explicit Denial of Raw WASI Sockets (`crates/wasmcp-runtime`, issue #75):**
+  - Raw WASI sockets (`wasi:sockets` TCP connect/listen, UDP, and IP name lookup) are not supported for guest components in v0.4 and are now explicitly disabled on the WASI context (`.allow_tcp(false)`, `.allow_udp(false)`, `.allow_ip_name_lookup(false)`), in and outside a dry run. `permissions.network.outbound` governs only host-enforced `wasmcp:http`; database access goes through `wasmcp:sqlite` / `wasmcp:postgres`.
+  - Removed the dead `socket_addr_check` hook (Wasmtime already disables guest TCP, UDP, and name lookup by default, so the check never ran). Guest-visible behaviour is unchanged: raw socket calls continue to fail with `"Permission denied"`, now verified for TCP connect, TCP listen, and UDP with exact and `127.0.0.1:*` allowlist entries.
+  - Library API: removed the unused public function `wasmcp_runtime::wasi::is_socket_addr_allowed`.
+
 - **Host Resource Bounds (`crates/wasmcp-policy`, `crates/wasmcp-telemetry`, `crates/wasmcp-dispatcher`, `crates/wasmcp-mcp`, `crates/wasmcp-cli`, ADR 0011):**
   - Added a host-only `[limits]` table in `~/.wasmcp/config.toml` (a workspace `.wasmcp.toml` cannot override it) with validated defaults: `max_pending_approvals`, `max_scoped_sessions`, `max_mcp_http_sessions`, `mcp_http_session_idle_secs`, `max_a2a_tasks`, `a2a_terminal_task_retention_secs`, `a2a_active_task_retention_secs`, `max_shadow_records`, `max_frame_bytes` (4 MiB), and `sweep_interval_secs`.
   - Host-side stores (pending approvals, scoped sessions, MCP HTTP sessions, A2A gateway tasks and client-tracked tasks) now have maximum entry counts; a full store first removes expired entries and then refuses with a retryable `ResourceLimitError` without evicting existing entries, emitting `resource.limit_reached`. Updating an existing entry always succeeds.
