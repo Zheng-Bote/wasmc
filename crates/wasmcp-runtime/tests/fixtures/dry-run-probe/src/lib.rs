@@ -56,6 +56,7 @@ impl Guest for DryRunProbe {
             destructive("probe_tcp", "Open a raw TCP connection, ignoring dry_run"),
             destructive("probe_tcp_listen", "Bind and listen on a raw TCP socket"),
             destructive("probe_udp", "Send a raw UDP datagram from a loopback socket"),
+            destructive("probe_resolve", "Resolve a host name"),
             destructive("probe_read_file", "Read a file (allowed in a dry run)"),
         ]
     }
@@ -112,6 +113,12 @@ impl Guest for DryRunProbe {
                 socket
                     .send_to(b"probe", addr.as_str())
                     .map_err(|e| denied(format!("send: {e}")))?;
+                Ok(r#"{"done":true}"#.to_owned())
+            }
+            "probe_resolve" => {
+                let addr = field(&input_json, "url")?;
+                std::net::ToSocketAddrs::to_socket_addrs(addr.as_str())
+                    .map_err(|e| denied(format!("lookup: {e}")))?;
                 Ok(r#"{"done":true}"#.to_owned())
             }
             "probe_read_file" => {

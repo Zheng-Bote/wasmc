@@ -339,7 +339,11 @@ fn test_dry_run_denies_wasi_sockets() {
 
     let f = Fixture::new(port);
     let input = format!(r#"{{"url":"127.0.0.1:{port}"}}"#);
-    assert_denied(f.call("probe_tcp", &input, true), "WASI socket", "");
+    assert_denied(
+        f.call("probe_tcp", &input, true),
+        "WASI socket",
+        "Permission denied",
+    );
     assert_eq!(
         accepted.load(Ordering::SeqCst),
         0,
@@ -351,7 +355,7 @@ fn test_dry_run_denies_wasi_sockets() {
     drop(rt);
 }
 
-// Issue #75 AC-1: raw WASI sockets (TCP connect, TCP listen, UDP) are refused outside a dry run too, whatever the outbound allowlist says; `wasmcp:http` to the same address works
+// Issue #75 AC-1: raw WASI sockets (TCP connect, TCP listen, UDP) and name lookup are refused outside a dry run too, whatever the outbound allowlist says; `wasmcp:http` to the same address works
 #[test]
 fn test_raw_wasi_sockets_are_refused_despite_allowlist() {
     let rt = tokio::runtime::Builder::new_multi_thread()
@@ -378,6 +382,15 @@ fn test_raw_wasi_sockets_are_refused_despite_allowlist() {
                     if code == "DENIED" && message.contains("Permission denied") => {}
                 other => opened.push(format!("{tool} with outbound `{outbound}`: {other:?}")),
             }
+        }
+        // A refused lookup is a resolver failure, not "Permission denied"; `localhost` always
+        // resolves on the host, so an enabled lookup would succeed here.
+        match f.call("probe_resolve", r#"{"url":"localhost:80"}"#, false) {
+            Err(RuntimeError::Invocation { code, message, .. })
+                if code == "DENIED" && message.starts_with("lookup: ") => {}
+            other => opened.push(format!(
+                "probe_resolve with outbound `{outbound}`: {other:?}"
+            )),
         }
         // Control: the allowlist entry itself is valid and serves `wasmcp:http`.
         f.call(

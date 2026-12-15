@@ -9,7 +9,19 @@ use crate::manifest::Permissions;
 /// Builds a deny-by-default WASI Preview 2 context for zero-capability install inspection.
 #[must_use]
 pub fn build_zero_capability_wasi_ctx() -> WasiCtx {
-    WasiCtxBuilder::new().build()
+    let mut builder = WasiCtxBuilder::new();
+    deny_raw_sockets(&mut builder);
+    builder.build()
+}
+
+/// Raw WASI sockets and name lookup are unsupported for guests, in and outside a dry run:
+/// `permissions.network.outbound` governs only `wasmcp:http`, which the host enforces.
+/// These are wasmtime's defaults, stated here so that no default change can open them.
+fn deny_raw_sockets(builder: &mut WasiCtxBuilder) {
+    builder
+        .allow_tcp(false)
+        .allow_udp(false)
+        .allow_ip_name_lookup(false);
 }
 
 /// Builds a deny-by-default WASI Preview 2 context populated strictly with manifest-granted
@@ -104,13 +116,7 @@ fn build_wasi_ctx(
         }
     }
 
-    // Raw WASI sockets and name lookup are unsupported for guests, in and outside a dry run:
-    // `permissions.network.outbound` governs only `wasmcp:http`, which the host enforces.
-    // These are wasmtime's defaults, stated here so that no default change can open them.
-    builder
-        .allow_tcp(false)
-        .allow_udp(false)
-        .allow_ip_name_lookup(false);
+    deny_raw_sockets(&mut builder);
 
     Ok(builder.build())
 }
