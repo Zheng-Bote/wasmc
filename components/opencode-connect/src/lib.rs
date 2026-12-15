@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 use wasmcp_sdk::{
-    AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
-    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, wasmcp_tool,
+    AccessLevel as SdkAccessLevel, BaseUrl, Deserialize, InvocationContext as SdkInvocationContext,
+    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, shorten_error_body,
+    wasmcp_tool,
 };
 
 wit_bindgen::generate!({
@@ -66,53 +67,6 @@ fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, S
     }
 }
 
-fn is_loopback_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    let without_scheme = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .unwrap_or(trimmed);
-    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
-    };
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "localhost" | "::1"
-    )
-}
-
-/// `scheme://host:port` of the configured base URL, without userinfo, path or query (for logs).
-fn url_origin(base: &str) -> String {
-    let (scheme, rest) = base.split_once("://").unwrap_or(("", base));
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-    if scheme.is_empty() {
-        host_port.to_owned()
-    } else {
-        format!("{scheme}://{host_port}")
-    }
-}
-
-/// Maximum length of an upstream error body embedded into a tool error.
-const MAX_UPSTREAM_ERROR_BODY: usize = 2048;
-
-/// Truncates an upstream error body at a UTF-8 boundary so large payloads do not flood the
-/// model context and telemetry.
-fn truncate_upstream_body(body: &str) -> String {
-    if body.len() <= MAX_UPSTREAM_ERROR_BODY {
-        return body.to_owned();
-    }
-    let mut end = MAX_UPSTREAM_ERROR_BODY;
-    while !body.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}… [truncated, {} bytes total]", &body[..end], body.len())
-}
-
 /// Whether a host transport error reports a deadline. The host (`wasmcp:http`) reports its own
 /// deadline as "HTTP request timed out …"; transport-level timeouts may say "timeout".
 /// `test_wait_session_and_set_model` pins this coupling end to end.
@@ -121,15 +75,12 @@ fn is_timeout_error(message: &str) -> bool {
     lower.contains("timed out") || lower.contains("timeout")
 }
 
-fn opencode_base_url(mode: ConnectorMode) -> Result<String, SdkToolError> {
-    if let Some(raw) = config::get("opencode_url")
-        .map(|s| s.trim().trim_end_matches('/').to_owned())
-        .filter(|s| !s.is_empty())
-    {
-        return Ok(raw);
+fn opencode_base_url(mode: ConnectorMode) -> Result<BaseUrl, SdkToolError> {
+    if let Some(raw) = config::get("opencode_url").filter(|s| !s.trim().is_empty()) {
+        return BaseUrl::parse("opencode_url", &raw);
     }
     match mode {
-        ConnectorMode::Local => Ok(DEFAULT_LOCAL_OPENCODE_URL.to_owned()),
+        ConnectorMode::Local => BaseUrl::parse("opencode_url", DEFAULT_LOCAL_OPENCODE_URL),
         ConnectorMode::Cloud => Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `opencode_url` required for cloud/remote OpenCode mode",
@@ -217,12 +168,12 @@ fn opencode_request(
 ) -> Result<Value, SdkToolError> {
     let mode = parse_mode("opencode_mode", ConnectorMode::Local)?;
     let base = opencode_base_url(mode)?;
-    let url = format!("{base}{path}");
+    let url = format!("{}{path}", base.as_str());
 
     let has_api_key = config::is_set("opencode_api_key");
     let has_password = config::is_set("opencode_password");
 
-    if !has_api_key && !has_password && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
+    if !has_api_key && !has_password && (mode == ConnectorMode::Cloud || !base.is_loopback()) {
         return Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `opencode_api_key` or `opencode_password` required for cloud/remote OpenCode endpoints",
@@ -231,7 +182,7 @@ fn opencode_request(
 
     logging::log(
         LogLevel::Info,
-        &format!("opencode-connect {method} {}{path}", url_origin(&base)),
+        &format!("opencode-connect {method} {}{path}", base.origin()),
     );
 
     let mut headers = vec![HttpHeader {
@@ -285,7 +236,7 @@ fn opencode_request(
     })?;
 
     if resp.status == 429 || resp.status >= 500 {
-        let upstream_body = truncate_upstream_body(&resp.body);
+        let upstream_body = shorten_error_body(&resp.body);
         return Err(SdkToolError::retryable(
             "OPENCODE_UPSTREAM_TRANSIENT",
             format!(
@@ -295,7 +246,7 @@ fn opencode_request(
         ));
     }
     if resp.status >= 400 {
-        let upstream_body = truncate_upstream_body(&resp.body);
+        let upstream_body = shorten_error_body(&resp.body);
         return Err(SdkToolError::permanent(
             "OPENCODE_UPSTREAM_ERROR",
             format!(

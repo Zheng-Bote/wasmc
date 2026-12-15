@@ -13,7 +13,7 @@ Sandboxed **oMLX** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and 
 - **Host Config (`wasmcp:config`):**
   - **Required:** none on loopback addresses (`127.0.0.1`, `localhost`, `::1`); `omlx_api_key` is required fail-closed for any non-loopback `omlx_base_url`
   - **Optional:**
-    - `omlx_base_url` *(default `http://127.0.0.1:8000`; a trailing `/v1` is stripped because tool paths already include `/v1`; only `http`/`https` without user name, query, fragment, backslash, or spaces)*
+    - `omlx_base_url` *(default `http://127.0.0.1:8000`; a trailing `/v1` is stripped because tool paths already include `/v1`; accepts only a plain `http://` or `https://` address without user name, query, fragment, backslash, control characters, or spaces; IPv6 hosts need brackets; any other address fails with `INVALID_CONFIG` without a request and without repeating the value)*
     - `omlx_api_key` *(Bearer token; optional on loopback, required elsewhere)*
     - `omlx_default_model` *(fallback model for `omlx_chat`, and for `omlx_embed` / `omlx_rerank` when their own key is unset)*
     - `omlx_embed_model` *(fallback model for `omlx_embed`)*
@@ -167,12 +167,12 @@ wasmcp call omlx_rerank \
 |---|---|---|
 | `INVALID_INPUT` | `false` | Empty `model`, `prompt`, `query`, `texts`, or `documents`, blank list item, or `.` / `..` as model name |
 | `MISSING_MODEL` | `false` | No `model` argument and no configured fallback model key |
-| `INVALID_CONFIG` | `false` | `omlx_base_url` is not a plain `http://` or `https://` address |
+| `INVALID_CONFIG` | `false` | `omlx_base_url` is not an accepted plain `http://` or `https://` address (rejected without a request and without repeating the value) |
 | `MISSING_CONFIG` | `false` | `omlx_api_key` is not set for a non-loopback `omlx_base_url` |
-| `OMLX_UPSTREAM_ERROR` | `false` | oMLX returned HTTP `4xx` (other than `429`); the error text is cut to 2048 bytes |
+| `OMLX_UPSTREAM_ERROR` | `false` | oMLX returned HTTP `4xx` (other than `429`); error answers are cut to 2048 bytes |
 | `OMLX_INVALID_RESPONSE` | `false` | Non-JSON body, missing expected list or answer, unexpected schema, or mismatched embedding count |
 | `OMLX_HTTP_ERROR` | `true` | Transport error, timeout, or host egress refusal |
-| `OMLX_UPSTREAM_TRANSIENT` | `true` | oMLX returned HTTP `429` or `5xx` |
+| `OMLX_UPSTREAM_TRANSIENT` | `true` | oMLX returned HTTP `429` or `5xx`; error answers are cut to 2048 bytes |
 
 ## Deliberately Not Supported
 

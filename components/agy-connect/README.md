@@ -12,6 +12,8 @@ Sandboxed **Antigravity (AGY)** agent connector targeting **WASI Preview 2** (`w
   - **Required at runtime:** `agy_address` and at least one of `agy_csrf_token` or `agy_api_key` (enforced fail-closed)
   - **Optional:** `agy_mode` *(`"local"` default `http://`, or `"cloud"` default `https://` for bare `host:port`)*, `agy_csrf_token` *(`x-antigravity-csrf-token`)*, `agy_api_key` *(`Authorization: Bearer`)*, `agy_default_model`, `agy_project_id`
   - **Secret keys (`secret_keys`):** `agy_csrf_token`, `agy_api_key` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host via `secret-headers`)
+  - **Address check (`agy_address`):** accepts a plain `http://` or `https://` address (or bare `host:port`, prefixed with `http://` in `local` mode and `https://` in `cloud` mode) without user name, query, fragment, backslash, control characters, or spaces; IPv6 hosts need brackets. Any other address fails with `INVALID_CONFIG` without a request and without repeating the value.
+  - **Error answers:** HTTP error answers from the server (`AGY_UPSTREAM_ERROR`, `AGY_UPSTREAM_TRANSIENT`) are cut to 2048 bytes.
 
 ## Exported Tools
 

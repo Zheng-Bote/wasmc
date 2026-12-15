@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 use wasmcp_sdk::{
-    AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
-    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, wasmcp_tool,
+    AccessLevel as SdkAccessLevel, BaseUrl, Deserialize, InvocationContext as SdkInvocationContext,
+    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, shorten_error_body,
+    wasmcp_tool,
 };
 
 wit_bindgen::generate!({
@@ -41,25 +42,6 @@ fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, S
     }
 }
 
-fn is_loopback_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    let without_scheme = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .unwrap_or(trimmed);
-    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
-    };
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "localhost" | "::1"
-    )
-}
-
 fn openrouter_request(
     method: &str,
     path: &str,
@@ -67,14 +49,14 @@ fn openrouter_request(
 ) -> Result<Value, SdkToolError> {
     let mode = parse_mode("openrouter_mode", ConnectorMode::Cloud)?;
     let base = config::get("openrouter_base_url")
-        .map(|s| s.trim().trim_end_matches('/').to_owned())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| match mode {
             ConnectorMode::Cloud => DEFAULT_CLOUD_OPENROUTER_BASE_URL.to_owned(),
             ConnectorMode::Local => DEFAULT_LOCAL_OPENROUTER_BASE_URL.to_owned(),
         });
+    let base = BaseUrl::parse("openrouter_base_url", &base)?;
     let has_api_key = config::is_set("openrouter_api_key");
-    if !has_api_key && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
+    if !has_api_key && (mode == ConnectorMode::Cloud || !base.is_loopback()) {
         return Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `openrouter_api_key` required for cloud/remote OpenRouter endpoints",
@@ -85,7 +67,7 @@ fn openrouter_request(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| DEFAULT_OPENROUTER_APP_NAME.to_owned());
 
-    let url = format!("{base}{path}");
+    let url = format!("{}{path}", base.as_str());
     logging::log(
         LogLevel::Info,
         &format!("openrouter-connect {method} {path}"),
@@ -148,7 +130,8 @@ fn openrouter_request(
             "OPENROUTER_UPSTREAM_TRANSIENT",
             format!(
                 "OpenRouter API returned HTTP {}: {}",
-                resp.status, resp.body
+                resp.status,
+                shorten_error_body(&resp.body)
             ),
         ));
     }
@@ -157,7 +140,8 @@ fn openrouter_request(
             "OPENROUTER_UPSTREAM_ERROR",
             format!(
                 "OpenRouter API returned HTTP {}: {}",
-                resp.status, resp.body
+                resp.status,
+                shorten_error_body(&resp.body)
             ),
         ));
     }
