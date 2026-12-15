@@ -52,6 +52,10 @@ fn test_risk_class_follows_permissions() {
         (format!("{WRITE}{NET}"), L3),
         (format!("{}{NET}", sqlite("read_only")), L3),
         (format!("{}{NET}", postgres("read_only")), L3),
+        (
+            "[permissions.postgres]\ndatabases = [{ alias = \"a\", config_key = \"a\" }, { alias = \"b\", config_key = \"b\" }]\n".to_owned(),
+            L3,
+        ),
         ("[permissions.process]\nexecute = true\n".to_owned(), L4),
     ];
     for (permissions, class) in cases {
@@ -119,6 +123,17 @@ fn test_risk_assessment_escapes_control_characters() {
     )
     .to_string();
     assert!(!text.contains(['\n', '\u{1b}', '\u{202e}']), "{text:?}");
+}
+
+// component-risk-class AC-3: a tool name or description cannot forge a column of `list`
+#[test]
+fn test_printable_escapes_only_unsafe_characters() {
+    assert_eq!(
+        wasmcp_runtime::printable("a\tL0\r\n\u{1b}[K"),
+        "a\\tL0\\r\\n\\u{1b}[K"
+    );
+    let harmless = "Größe \"x\" C:\\dir 日本 👍";
+    assert_eq!(wasmcp_runtime::printable(harmless), harmless);
 }
 
 // component-risk-class AC-4: the README explains every class with the meaning that the CLI prints
