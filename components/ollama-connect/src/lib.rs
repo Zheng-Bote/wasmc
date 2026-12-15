@@ -11,7 +11,7 @@ wit_bindgen::generate!({
 
 use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
 use wasmcp::tool::config;
-use wasmcp::tool::http::{self, HttpHeader, HttpRequest};
+use wasmcp::tool::http::{self, HttpHeader, HttpRequest, SecretFormat, SecretHeader};
 use wasmcp::tool::logging::{self, Level as LogLevel};
 use wasmcp::tool::types::AccessLevel;
 
@@ -69,23 +69,14 @@ fn ollama_base_url(mode: ConnectorMode) -> String {
         })
 }
 
-fn scrub_secret(text: &str, secret: Option<&str>) -> String {
-    match secret.filter(|s| !s.is_empty()) {
-        Some(s) => text.replace(s, "[REDACTED]"),
-        None => text.to_owned(),
-    }
-}
-
 fn ollama_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value, SdkToolError> {
     let mode = parse_mode("ollama_mode", ConnectorMode::Local)?;
     let base = ollama_base_url(mode);
     let url = format!("{base}{path}");
     logging::log(LogLevel::Info, &format!("ollama-connect {method} {path}"));
 
-    let api_key = config::get("ollama_api_key")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    if api_key.is_none() && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
+    let has_api_key = config::is_set("ollama_api_key");
+    if !has_api_key && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
         return Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `ollama_api_key` required for cloud/remote Ollama endpoints",
@@ -97,12 +88,15 @@ fn ollama_request(method: &str, path: &str, body: Option<&Value>) -> Result<Valu
         value: "application/json".to_owned(),
     }];
 
-    if let Some(ref key) = api_key {
-        headers.push(HttpHeader {
+    let secret_headers = if has_api_key {
+        vec![SecretHeader {
             name: "authorization".to_owned(),
-            value: format!("Bearer {key}"),
-        });
-    }
+            secret_key: "ollama_api_key".to_owned(),
+            format: SecretFormat::Prefixed("Bearer ".to_owned()),
+        }]
+    } else {
+        Vec::new()
+    };
 
     let encoded_body = match body {
         Some(v) => {
@@ -121,25 +115,22 @@ fn ollama_request(method: &str, path: &str, body: Option<&Value>) -> Result<Valu
         method: method.to_owned(),
         url,
         headers,
+        secret_headers,
         body: encoded_body,
         timeout_ms: None,
     })
-    .map_err(|e| {
-        SdkToolError::retryable("OLLAMA_HTTP_ERROR", scrub_secret(&e, api_key.as_deref()))
-    })?;
+    .map_err(|e| SdkToolError::retryable("OLLAMA_HTTP_ERROR", e))?;
 
     if resp.status == 429 || resp.status >= 500 {
-        let safe_body = scrub_secret(&resp.body, api_key.as_deref());
         return Err(SdkToolError::retryable(
             "OLLAMA_UPSTREAM_TRANSIENT",
-            format!("Ollama API returned HTTP {}: {safe_body}", resp.status),
+            format!("Ollama API returned HTTP {}: {}", resp.status, resp.body),
         ));
     }
     if resp.status >= 400 {
-        let safe_body = scrub_secret(&resp.body, api_key.as_deref());
         return Err(SdkToolError::permanent(
             "OLLAMA_UPSTREAM_ERROR",
-            format!("Ollama API returned HTTP {}: {safe_body}", resp.status),
+            format!("Ollama API returned HTTP {}: {}", resp.status, resp.body),
         ));
     }
 

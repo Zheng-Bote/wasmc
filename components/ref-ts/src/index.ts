@@ -1,5 +1,5 @@
-import { get as getConfig } from "wasmcp:tool/config@0.3.0";
-import { log as hostLog } from "wasmcp:tool/logging@0.3.0";
+import { get as getConfig } from "wasmcp:tool/config@0.4.0";
+import { log as hostLog } from "wasmcp:tool/logging@0.4.0";
 
 type AccessLevel = "read-only" | "mutating" | "destructive";
 

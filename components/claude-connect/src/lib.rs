@@ -11,7 +11,7 @@ wit_bindgen::generate!({
 
 use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
 use wasmcp::tool::config;
-use wasmcp::tool::http::{self, HttpHeader, HttpRequest};
+use wasmcp::tool::http::{self, HttpHeader, HttpRequest, SecretFormat, SecretHeader};
 use wasmcp::tool::logging::{self, Level as LogLevel};
 use wasmcp::tool::types::AccessLevel;
 
@@ -61,13 +61,6 @@ fn is_loopback_url(url: &str) -> bool {
     )
 }
 
-fn scrub_secret(text: &str, secret: Option<&str>) -> String {
-    match secret.filter(|s| !s.is_empty()) {
-        Some(s) => text.replace(s, "[REDACTED]"),
-        None => text.to_owned(),
-    }
-}
-
 fn anthropic_request(
     method: &str,
     path: &str,
@@ -81,10 +74,8 @@ fn anthropic_request(
             ConnectorMode::Cloud => DEFAULT_CLOUD_ANTHROPIC_BASE_URL.to_owned(),
             ConnectorMode::Local => DEFAULT_LOCAL_ANTHROPIC_BASE_URL.to_owned(),
         });
-    let api_key = config::get("anthropic_api_key")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    if api_key.is_none() && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
+    let has_api_key = config::is_set("anthropic_api_key");
+    if !has_api_key && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
         return Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `anthropic_api_key` required for cloud/remote Anthropic endpoints",
@@ -107,12 +98,15 @@ fn anthropic_request(
             value: "application/json".to_owned(),
         },
     ];
-    if let Some(ref key) = api_key {
-        headers.push(HttpHeader {
+    let secret_headers = if has_api_key {
+        vec![SecretHeader {
             name: "x-api-key".to_owned(),
-            value: key.clone(),
-        });
-    }
+            secret_key: "anthropic_api_key".to_owned(),
+            format: SecretFormat::Prefixed("".to_owned()),
+        }]
+    } else {
+        Vec::new()
+    };
 
     let encoded_body = match body {
         Some(v) => {
@@ -131,25 +125,22 @@ fn anthropic_request(
         method: method.to_owned(),
         url,
         headers,
+        secret_headers,
         body: encoded_body,
         timeout_ms: None,
     })
-    .map_err(|e| {
-        SdkToolError::retryable("CLAUDE_HTTP_ERROR", scrub_secret(&e, api_key.as_deref()))
-    })?;
+    .map_err(|e| SdkToolError::retryable("CLAUDE_HTTP_ERROR", e))?;
 
     if resp.status == 429 || resp.status == 529 || resp.status >= 500 {
-        let safe_body = scrub_secret(&resp.body, api_key.as_deref());
         return Err(SdkToolError::retryable(
             "CLAUDE_UPSTREAM_TRANSIENT",
-            format!("Anthropic API returned HTTP {}: {safe_body}", resp.status),
+            format!("Anthropic API returned HTTP {}: {}", resp.status, resp.body),
         ));
     }
     if resp.status >= 400 {
-        let safe_body = scrub_secret(&resp.body, api_key.as_deref());
         return Err(SdkToolError::permanent(
             "CLAUDE_UPSTREAM_ERROR",
-            format!("Anthropic API returned HTTP {}: {safe_body}", resp.status),
+            format!("Anthropic API returned HTTP {}: {}", resp.status, resp.body),
         ));
     }
 

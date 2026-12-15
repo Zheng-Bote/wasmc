@@ -11,7 +11,7 @@ wit_bindgen::generate!({
 
 use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
 use wasmcp::tool::config;
-use wasmcp::tool::http::{self, HttpHeader, HttpRequest};
+use wasmcp::tool::http::{self, HttpHeader, HttpRequest, SecretFormat, SecretHeader};
 use wasmcp::tool::logging::{self, Level as LogLevel};
 use wasmcp::tool::types::AccessLevel;
 
@@ -121,16 +121,6 @@ fn is_timeout_error(message: &str) -> bool {
     lower.contains("timed out") || lower.contains("timeout")
 }
 
-fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
-    let mut out = text.to_owned();
-    for secret in secrets {
-        if !secret.is_empty() {
-            out = out.replace(secret, "[REDACTED]");
-        }
-    }
-    out
-}
-
 fn opencode_base_url(mode: ConnectorMode) -> Result<String, SdkToolError> {
     if let Some(raw) = config::get("opencode_url")
         .map(|s| s.trim().trim_end_matches('/').to_owned())
@@ -145,30 +135,6 @@ fn opencode_base_url(mode: ConnectorMode) -> Result<String, SdkToolError> {
             "missing host config key `opencode_url` required for cloud/remote OpenCode mode",
         )),
     }
-}
-
-fn base64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0];
-        let b1 = if chunk.len() > 1 { chunk[1] } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] } else { 0 };
-
-        out.push(TABLE[(b0 >> 2) as usize] as char);
-        out.push(TABLE[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(b2 & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }
 
 fn percent_encode_query(raw: &str) -> String {
@@ -253,15 +219,10 @@ fn opencode_request(
     let base = opencode_base_url(mode)?;
     let url = format!("{base}{path}");
 
-    let api_key = config::get("opencode_api_key")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let password = config::get("opencode_password").filter(|s| !s.is_empty());
+    let has_api_key = config::is_set("opencode_api_key");
+    let has_password = config::is_set("opencode_password");
 
-    if api_key.is_none()
-        && password.is_none()
-        && (mode == ConnectorMode::Cloud || !is_loopback_url(&base))
-    {
+    if !has_api_key && !has_password && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
         return Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `opencode_api_key` or `opencode_password` required for cloud/remote OpenCode endpoints",
@@ -278,26 +239,21 @@ fn opencode_request(
         value: "application/json".to_owned(),
     }];
 
-    let mut secrets: Vec<String> = Vec::new();
-    if let Some(ref key) = api_key {
-        secrets.push(key.clone());
-        headers.push(HttpHeader {
-            name: "authorization".to_owned(),
-            value: format!("Bearer {key}"),
-        });
-    } else if let Some(ref pass) = password {
+    let secret_header = |secret_key: &str, format| SecretHeader {
+        name: "authorization".to_owned(),
+        secret_key: secret_key.to_owned(),
+        format,
+    };
+    let secret_headers = if has_api_key {
+        let format = SecretFormat::Prefixed("Bearer ".to_owned());
+        vec![secret_header("opencode_api_key", format)]
+    } else if has_password {
         let username = config::get("opencode_username").unwrap_or_else(|| "opencode".to_owned());
-        let encoded = base64_encode(format!("{username}:{pass}").as_bytes());
-        // Only this guest scrubs the Base64 form: the host `Redactor` is seeded with the raw
-        // `opencode_password`, not with `base64(user:password)`. Harmless while the host logs no
-        // request headers; any host-side header logging must add the encoded form first.
-        secrets.push(pass.clone());
-        secrets.push(encoded.clone());
-        headers.push(HttpHeader {
-            name: "authorization".to_owned(),
-            value: format!("Basic {encoded}"),
-        });
-    }
+        let format = SecretFormat::Basic(username);
+        vec![secret_header("opencode_password", format)]
+    } else {
+        Vec::new()
+    };
 
     let encoded_body = match body {
         Some(v) => {
@@ -312,35 +268,40 @@ fn opencode_request(
         None => None,
     };
 
-    let secret_refs: Vec<&str> = secrets.iter().map(String::as_str).collect();
     let resp = http::send(&HttpRequest {
         method: method.to_owned(),
         url,
         headers,
+        secret_headers,
         body: encoded_body,
         timeout_ms,
     })
     .map_err(|e| {
-        let safe = scrub_secrets(&e, &secret_refs);
-        if is_timeout_error(&safe) {
-            SdkToolError::retryable("OPENCODE_TIMEOUT", safe)
+        if is_timeout_error(&e) {
+            SdkToolError::retryable("OPENCODE_TIMEOUT", e)
         } else {
-            SdkToolError::retryable("OPENCODE_HTTP_ERROR", safe)
+            SdkToolError::retryable("OPENCODE_HTTP_ERROR", e)
         }
     })?;
 
     if resp.status == 429 || resp.status >= 500 {
-        let safe_body = truncate_upstream_body(&scrub_secrets(&resp.body, &secret_refs));
+        let upstream_body = truncate_upstream_body(&resp.body);
         return Err(SdkToolError::retryable(
             "OPENCODE_UPSTREAM_TRANSIENT",
-            format!("OpenCode server returned HTTP {}: {safe_body}", resp.status),
+            format!(
+                "OpenCode server returned HTTP {}: {upstream_body}",
+                resp.status
+            ),
         ));
     }
     if resp.status >= 400 {
-        let safe_body = truncate_upstream_body(&scrub_secrets(&resp.body, &secret_refs));
+        let upstream_body = truncate_upstream_body(&resp.body);
         return Err(SdkToolError::permanent(
             "OPENCODE_UPSTREAM_ERROR",
-            format!("OpenCode server returned HTTP {}: {safe_body}", resp.status),
+            format!(
+                "OpenCode server returned HTTP {}: {upstream_body}",
+                resp.status
+            ),
         ));
     }
 

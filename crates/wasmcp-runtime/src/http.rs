@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use reqwest::Method;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::redirect::Policy;
-use wasmcp_telemetry::Redactor;
+use wasmcp_telemetry::{Redactor, SecretString};
 
 use crate::error::RuntimeError;
 use crate::wasi::{OutboundAllowEntry, is_host_port_allowed};
@@ -14,12 +14,37 @@ use crate::wasi::{OutboundAllowEntry, is_host_port_allowed};
 /// Maximum response body size (2 MiB) buffered by the host `wasmcp:http/send` capability.
 pub const MAX_HTTP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
+/// Header names that a secret header must not set, because they control the connection.
+const FORBIDDEN_SECRET_HEADERS: &[&str] =
+    &["host", "content-length", "transfer-encoding", "connection"];
+
+/// Secrets shorter than this are not replaced in responses, as in [`Redactor`].
+const MIN_REDACTED_LEN: usize = 4;
+
+/// How a secret becomes a header value, mirroring WIT `http.secret-format`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecretFormat {
+    /// This prefix followed by the secret.
+    Prefixed(String),
+    /// HTTP Basic with this user name and the secret as password.
+    Basic(String),
+}
+
+/// A header whose value comes from a host-held secret.
+#[derive(Debug, Clone)]
+pub struct HostSecretHeader {
+    pub name: String,
+    pub secret: SecretString,
+    pub format: SecretFormat,
+}
+
 /// Host-side HTTP request mirroring WIT `wasmcp:tool/http.http-request`.
 #[derive(Debug, Clone)]
 pub struct HostHttpRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
+    pub secret_headers: Vec<HostSecretHeader>,
     pub body: Option<String>,
     pub timeout_ms: Option<u64>,
 }
@@ -118,6 +143,8 @@ impl HostHttpClient {
                 .map_err(|e| redactor.redact_str(&format!("invalid HTTP header value: {e}")))?;
             header_map.append(h_name, h_val);
         }
+        // After the allowlist check: a secret is never prepared for a host that is not permitted.
+        let inserted = insert_secret_headers(&mut header_map, &req.secret_headers)?;
 
         let now = Instant::now();
         if now >= deadline {
@@ -155,7 +182,7 @@ impl HostHttpClient {
                 .filter_map(|(k, v)| {
                     v.to_str()
                         .ok()
-                        .map(|val| (k.as_str().to_owned(), val.to_owned()))
+                        .map(|val| (k.as_str().to_owned(), remove_secrets(val, &inserted)))
                 })
                 .collect();
 
@@ -177,7 +204,7 @@ impl HostHttpClient {
                 buf.extend_from_slice(&chunk);
             }
 
-            let body = String::from_utf8_lossy(&buf).into_owned();
+            let body = remove_secrets(&String::from_utf8_lossy(&buf), &inserted);
             Ok(HostHttpResponse {
                 status: status.as_u16(),
                 headers: resp_headers,
@@ -199,6 +226,86 @@ impl HostHttpClient {
             }
         }
     }
+}
+
+/// Adds the secret headers and returns every text form of the secrets that a server could echo.
+fn insert_secret_headers(
+    headers: &mut HeaderMap,
+    secret_headers: &[HostSecretHeader],
+) -> Result<Vec<SecretString>, String> {
+    let mut forms = Vec::new();
+    for header in secret_headers {
+        let name = HeaderName::from_bytes(header.name.trim().as_bytes())
+            .map_err(|_| "invalid secret header name".to_owned())?;
+        if FORBIDDEN_SECRET_HEADERS.contains(&name.as_str()) {
+            return Err(format!("secret header `{name}` is not allowed"));
+        }
+        if headers.contains_key(&name) {
+            return Err(format!("header `{name}` is set more than once"));
+        }
+        let (text, plain) = match &header.format {
+            SecretFormat::Prefixed(prefix) => {
+                let secret = SecretString::from(header.secret.trim());
+                (SecretString::from(format!("{prefix}{}", &*secret)), secret)
+            }
+            SecretFormat::Basic(username) => {
+                if username.contains(':') {
+                    return Err(format!(
+                        "the user name of secret header `{name}` must not contain `:`"
+                    ));
+                }
+                let pair = SecretString::from(format!("{username}:{}", &*header.secret));
+                let encoded = SecretString::from(base64_encode(pair.as_bytes()));
+                let text = SecretString::from(format!("Basic {}", &*encoded));
+                forms.push(encoded);
+                (text, header.secret.clone())
+            }
+        };
+        let mut value = HeaderValue::from_str(&text).map_err(|_| {
+            format!("the value of secret header `{name}` contains characters that are not allowed")
+        })?;
+        value.set_sensitive(true);
+        headers.insert(name, value);
+        // In a JSON body, quotes and backslashes of the secret are escaped.
+        if let Ok(json) = serde_json::to_string(&*plain) {
+            forms.push(SecretString::from(json.trim_matches('"')));
+        }
+        forms.push(plain);
+    }
+    forms.retain(|form| form.len() >= MIN_REDACTED_LEN);
+    // Longest first, so that a shorter secret cannot leave parts of a longer one behind.
+    forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+    Ok(forms)
+}
+
+/// Replaces only the inserted secrets. Other texts that look like credentials stay, because the
+/// response belongs to the component.
+fn remove_secrets(text: &str, secrets: &[SecretString]) -> String {
+    secrets.iter().fold(text.to_owned(), |text, secret| {
+        if text.contains(&**secret) {
+            text.replace(&**secret, "[REDACTED]")
+        } else {
+            text
+        }
+    })
+}
+
+/// Standard Base64 with padding (RFC 4648), needed only for HTTP Basic.
+fn base64_encode(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let byte = |i: usize| u32::from(chunk.get(i).copied().unwrap_or(0));
+        let bits = (byte(0) << 16) | (byte(1) << 8) | byte(2);
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(char::from(ALPHABET[(bits >> (18 - 6 * i)) as usize & 63]));
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 fn parse_allowed_method(raw: &str) -> Result<Method, String> {

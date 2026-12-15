@@ -1,4 +1,4 @@
-package wasmcp:tool@0.3.0;
+package wasmcp:tool@0.4.0;
 
 interface types {
     enum access-level {
@@ -40,9 +40,12 @@ interface types {
     }
 }
 
-/// Host-provided scoped configuration & secret access.
+/// Host-provided scoped configuration. Secrets are used through `http.secret-header` instead.
 interface config {
+    /// Returns the value of a declared key, and `none` for keys in `[config] secret_keys`.
     get: func(key: string) -> option<string>;
+    /// Returns true if a declared key has a non-blank value. Also works for secret keys.
+    is-set: func(key: string) -> bool;
 }
 
 /// Host-provided structured logging (automatically correlated & redacted).
@@ -78,10 +81,27 @@ interface http {
         value: string,
     }
 
+    /// How the host turns a secret into a header value.
+    variant secret-format {
+        /// This prefix followed by the secret, e.g. `Bearer ` or an empty prefix.
+        prefixed(string),
+        /// HTTP Basic with this user name and the secret as password.
+        basic(string),
+    }
+
+    /// A header whose value the host inserts. The component never sees the secret.
+    record secret-header {
+        name: string,
+        /// A key listed in `[config] secret_keys` of the manifest.
+        secret-key: string,
+        format: secret-format,
+    }
+
     record http-request {
         method: string,
         url: string,
         headers: list<http-header>,
+        secret-headers: list<secret-header>,
         body: option<string>,
         timeout-ms: option<u64>,
     }

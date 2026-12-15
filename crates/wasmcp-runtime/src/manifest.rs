@@ -272,6 +272,10 @@ pub struct ConfigSpec {
     /// Host-only keys (see [`HOST_ONLY_CONFIG_KEY_SUFFIXES`]) are never allowed here.
     #[serde(default)]
     pub workspace_overridable_keys: Vec<String>,
+    /// Declared keys whose value a component of `wasmcp:tool@0.4.0` cannot read. The host inserts
+    /// it into outgoing requests instead (ADR 0007 decision 4, ADR 0013).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_keys: Vec<String>,
 }
 
 impl ConfigSpec {
@@ -279,6 +283,22 @@ impl ConfigSpec {
     #[must_use]
     pub fn is_declared(&self, key: &str) -> bool {
         self.required_keys.iter().any(|k| k == key) || self.optional_keys.iter().any(|k| k == key)
+    }
+
+    /// Declared keys that are named like a credential but missing in `secret_keys`.
+    #[must_use]
+    pub fn unprotected_credentials(&self) -> Vec<&str> {
+        self.required_keys
+            .iter()
+            .chain(&self.optional_keys)
+            .filter(|key| {
+                ["_key", "_token", "_password", "_secret"]
+                    .iter()
+                    .any(|suffix| key.ends_with(suffix))
+                    && !self.secret_keys.contains(key)
+            })
+            .map(String::as_str)
+            .collect()
     }
 
     /// Returns true if a project-local `.wasmcp.toml` may set `key`.
@@ -493,6 +513,20 @@ impl ComponentManifest {
                     "workspace_overridable_keys must not list `{key}`, the config_key of a PostgreSQL database (DSNs are host-only)"
                 )));
             }
+        }
+        for key in &self.config.secret_keys {
+            let problem = if !self.config.is_declared(key) {
+                "which is not declared in required_keys or optional_keys"
+            } else if self.config.is_workspace_overridable(key) {
+                "which is also listed in workspace_overridable_keys"
+            } else if is_plain_config_key(key) {
+                "whose name marks it as a value that is never secret"
+            } else {
+                continue;
+            };
+            return Err(RuntimeError::Manifest(format!(
+                "secret_keys lists `{key}`, {problem}"
+            )));
         }
         for (tool_name, ov) in &self.tool_overrides {
             if ov.timeout_ms == Some(0) || ov.max_fuel == Some(0) || ov.max_output_bytes == Some(0)

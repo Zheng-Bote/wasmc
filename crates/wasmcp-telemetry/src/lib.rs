@@ -72,6 +72,9 @@ pub enum EventType {
     /// refused a peer whose UID differs from the registry owner (ADR 0008, ADR 0009).
     #[serde(rename = "security.approval_channel")]
     SecurityApprovalChannel,
+    /// A component of an older ABI read a key of `[config] secret_keys` in plaintext (ADR 0013).
+    #[serde(rename = "security.secret_read_deprecated")]
+    SecuritySecretReadDeprecated,
     /// A host store refused a new entry because it is full, the shadow recorder dropped its
     /// first record, or a bridged frame exceeded `max_frame_bytes` (ADR 0011).
     #[serde(rename = "resource.limit_reached")]

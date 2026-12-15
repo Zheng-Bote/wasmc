@@ -7,6 +7,7 @@ touches:
   - constitution.md
   - crates/wasmcp-runtime/**
   - crates/wasmcp-cli/**
+  - crates/wasmcp-telemetry/**
   - crates/wasmcp-mcp/tests/**
   - crates/wasmcp-dispatcher/tests/**
   - components/**
@@ -57,25 +58,25 @@ interface http {
 
 ## 2. Two ABIs in the runtime — AC-1
 
-`bindings.rs` generates a second module for `0.3.0`. Both are added to the one `Linker`; their interface names differ by version. The ABI follows from the exported interface (`wasmcp:tool/tool@0.3.0` or `@0.4.0`) and is determined once when a component is loaded. `get-tools` and `call-tool` are each called through one function that converts the `0.3.0` types into the host types, so that limits, cancellation and error mapping exist only once. The `0.3.0` host implementations delegate to those of `0.4.0`, except for `config.get`.
+`bindings.rs` generates a second module for `0.3.0`. Both are added to the one `Linker`; their interface names differ by version. The ABI follows from the exported interface (`wasmcp:tool/tool@0.3.0` or `@0.4.0`) and is determined from the loaded component before each call. The exported interface also decides about secrets: a component that exports `0.4.0` but imports `config@0.3.0` cannot read them. `get-tools` and `call-tool` are each called through one function that converts the `0.3.0` types into the host types, so that limits, cancellation and error mapping exist only once. The `0.3.0` host implementations delegate to those of `0.4.0`, except for `config.get`.
 
 ## 3. Manifest — AC-2
 
-`ConfigSpec` gets `secret_keys` (default empty), checked in `ComponentManifest::validate`. The manifest digest covers the field like every other one. `wasmcp validate` prints a hint for a `0.4.0` HTTP component that declares a credential-shaped key (`_key`, `_token`, `_password`, `_secret`) outside `secret_keys`.
+`ConfigSpec` gets `secret_keys` (default empty), checked in `ComponentManifest::validate`. The manifest digest covers the field like every other one. `wasmcp validate` prints a hint for a manifest that declares a credential-shaped key (`_key`, `_token`, `_password`, `_secret`) outside `secret_keys`.
 
 ## 4. Configuration access — AC-3, AC-4
 
-`HostState` holds the secret key names next to the scoped config. `config.get` of `0.4.0` returns `none` for them, also if the key is set. The older ABIs return the value and log the `WARN` event `secret_read_deprecated`. The redactor still knows all values, whichever ABI is used.
+`HostState` holds the secret key names next to the scoped config. `config.get` of `0.4.0` returns `none` for them, also if the key is set. The older ABIs return the value and log the `WARN` event `security.secret_read_deprecated`. The redactor still knows all values, whichever ABI is used.
 
 ## 5. Secret headers — AC-5, AC-6
 
-Order in `HostHttpClient::send`: URL, allowlist, method, ordinary headers, then secret headers. Only there is a value read.
+The host function looks up the key first. Order in `HostHttpClient::send`: URL, allowlist, method, ordinary headers, then secret headers, so that a header value is built only for a permitted host.
 
 - The key must be in `secret_keys` and have a non-empty value. `prefixed` uses the value without surrounding whitespace, as the connectors did before. `basic` uses it unchanged; a user name with `:` is refused (RFC 7617).
-- A header name that occurs twice, in ordinary or secret headers, is refused. `host`, `content-length`, `transfer-encoding` and `connection` are refused as secret headers.
+- A secret header whose name the request already contains is refused. `host`, `content-length`, `transfer-encoding` and `connection` are refused as secret headers.
 - The header value is built in a `SecretString` and marked as sensitive.
-- The response passes through a redactor that holds exactly the inserted values: the secret and, for Basic, the encoded form. Other configuration values stay readable in the response, because connectors need them.
-- The redactor of the invocation also receives the encoded form, so that logs and errors cover it.
+- The response passes through a redactor that holds exactly the inserted values: the secret its JSON-escaped form and, for Basic, the encoded form. Secrets shorter than 4 characters are not replaced, as in the redactor. Other configuration values stay readable in the response, because connectors need them.
+- The encoded form needs no entry in the redactor of the invocation: the guest never receives it, so it cannot appear in logs or errors.
 
 Redirects stay blocked, so a secret cannot leave the allowlist that way. In a dry run `send` is refused before any secret is read (ADR 0010).
 

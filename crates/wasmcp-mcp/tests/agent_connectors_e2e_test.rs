@@ -764,6 +764,7 @@ outbound = ["127.0.0.1:*"]
 
 [config]
 required_keys = ["anthropic_api_key"]
+secret_keys = ["anthropic_api_key"]
 optional_keys = ["anthropic_base_url", "anthropic_version", "claude_default_model"]
 "#,
         )
@@ -944,6 +945,7 @@ component = "wasmcp_claude_connect.wasm"
 outbound = ["127.0.0.1:*"]
 [config]
 required_keys = ["anthropic_api_key"]
+secret_keys = ["anthropic_api_key"]
 optional_keys = ["anthropic_base_url"]
 "#,
         )

@@ -1,3 +1,4 @@
+mod abi_v03;
 pub mod bindings;
 pub mod engine;
 pub mod error;

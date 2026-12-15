@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 wit_bindgen::generate!({
     path: "../../../../../wit/wasmcp-tool.wit",
-    world: "wasmcp-tool",
+    world: "wasmcp-http-tool",
 });
 
 use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
 use wasmcp::tool::config;
+use wasmcp::tool::http;
 use wasmcp::tool::logging::{self, Level};
 use wasmcp::tool::types::AccessLevel;
 
@@ -224,6 +225,36 @@ impl Guest for TestTool {
                     code: "E_DOMAIN".to_owned(),
                     message: format!("simulated domain failure{leaked}"),
                     retryable,
+                })
+            }
+            // Not listed by `get-tools`: they exist only for tests that call the engine directly.
+            "config_is_set" => {
+                let key = extract_json_string(&input_json, "key").unwrap_or_default();
+                Ok(format!(r#"{{"set":{}}}"#, config::is_set(&key)))
+            }
+            "send_secret" => {
+                let field = |name| extract_json_string(&input_json, name);
+                let format = match field("username") {
+                    Some(username) => http::SecretFormat::Basic(username),
+                    None => http::SecretFormat::Prefixed("Bearer ".to_owned()),
+                };
+                http::send(&http::HttpRequest {
+                    method: "GET".to_owned(),
+                    url: field("url").unwrap_or_default(),
+                    headers: Vec::new(),
+                    secret_headers: vec![http::SecretHeader {
+                        name: "authorization".to_owned(),
+                        secret_key: field("key").unwrap_or_default(),
+                        format,
+                    }],
+                    body: None,
+                    timeout_ms: None,
+                })
+                .map(|resp| resp.body)
+                .map_err(|message| ToolError {
+                    code: "E_HTTP".to_owned(),
+                    message,
+                    retryable: false,
                 })
             }
             other => Err(ToolError {

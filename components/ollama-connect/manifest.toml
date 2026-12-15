@@ -24,5 +24,7 @@ max_output_bytes = 65536
 [config]
 required_keys = []
 optional_keys = ["ollama_mode", "ollama_base_url", "ollama_api_key", "ollama_default_model", "ollama_embed_model"]
+# Never readable by the component; the host inserts them into requests (ADR 0013).
+secret_keys = ["ollama_api_key"]
 # Keys a project-local .wasmcp.toml may set (requirements §7.5); credentials, endpoints and modes stay host-only.
 workspace_overridable_keys = ["ollama_default_model", "ollama_embed_model"]

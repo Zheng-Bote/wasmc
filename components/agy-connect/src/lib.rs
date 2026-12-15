@@ -11,7 +11,7 @@ wit_bindgen::generate!({
 
 use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
 use wasmcp::tool::config;
-use wasmcp::tool::http::{self, HttpHeader, HttpRequest};
+use wasmcp::tool::http::{self, HttpHeader, HttpRequest, SecretFormat, SecretHeader};
 use wasmcp::tool::logging::{self, Level as LogLevel};
 use wasmcp::tool::types::AccessLevel;
 
@@ -54,16 +54,6 @@ fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, S
     }
 }
 
-fn scrub_secrets(text: &str, secrets: &[&str]) -> String {
-    let mut out = text.to_owned();
-    for secret in secrets {
-        if !secret.is_empty() {
-            out = out.replace(secret, "[REDACTED]");
-        }
-    }
-    out
-}
-
 fn agy_base_url(mode: ConnectorMode) -> Result<String, SdkToolError> {
     let raw = config::get("agy_address")
         .map(|s| s.trim().trim_end_matches('/').to_owned())
@@ -84,14 +74,10 @@ fn agy_base_url(mode: ConnectorMode) -> Result<String, SdkToolError> {
 fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, SdkToolError> {
     let mode = parse_mode("agy_mode", ConnectorMode::Local)?;
     let base = agy_base_url(mode)?;
-    let csrf = config::get("agy_csrf_token")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
-    let api_key = config::get("agy_api_key")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
+    let has_csrf = config::is_set("agy_csrf_token");
+    let has_api_key = config::is_set("agy_api_key");
 
-    if csrf.is_none() && api_key.is_none() {
+    if !has_csrf && !has_api_key {
         return Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `agy_csrf_token` or `agy_api_key`",
@@ -109,7 +95,7 @@ fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, Sdk
         SdkToolError::permanent("SERIALIZATION_ERROR", format!("JSON encode error: {e}"))
     })?;
 
-    let mut headers = vec![
+    let headers = vec![
         HttpHeader {
             name: "content-type".to_owned(),
             value: "application/json".to_owned(),
@@ -119,19 +105,19 @@ fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, Sdk
             value: "1".to_owned(),
         },
     ];
-    let mut secrets: Vec<&str> = Vec::new();
-    if let Some(ref c) = csrf {
-        secrets.push(c.as_str());
-        headers.push(HttpHeader {
+    let mut secret_headers = Vec::new();
+    if has_csrf {
+        secret_headers.push(SecretHeader {
             name: "x-antigravity-csrf-token".to_owned(),
-            value: c.clone(),
+            secret_key: "agy_csrf_token".to_owned(),
+            format: SecretFormat::Prefixed(String::new()),
         });
     }
-    if let Some(ref k) = api_key {
-        secrets.push(k.as_str());
-        headers.push(HttpHeader {
+    if has_api_key {
+        secret_headers.push(SecretHeader {
             name: "authorization".to_owned(),
-            value: format!("Bearer {k}"),
+            secret_key: "agy_api_key".to_owned(),
+            format: SecretFormat::Prefixed("Bearer ".to_owned()),
         });
     }
 
@@ -139,28 +125,27 @@ fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, Sdk
         method: "POST".to_owned(),
         url,
         headers,
+        secret_headers,
         body: Some(body),
         timeout_ms: None,
     })
-    .map_err(|e| SdkToolError::retryable("AGY_HTTP_ERROR", scrub_secrets(&e, &secrets)))?;
+    .map_err(|e| SdkToolError::retryable("AGY_HTTP_ERROR", e))?;
 
     if resp.status == 429 || resp.status >= 500 {
-        let safe_body = scrub_secrets(&resp.body, &secrets);
         return Err(SdkToolError::retryable(
             "AGY_UPSTREAM_TRANSIENT",
             format!(
-                "Antigravity server returned HTTP {}: {safe_body}",
-                resp.status
+                "Antigravity server returned HTTP {}: {}",
+                resp.status, resp.body
             ),
         ));
     }
     if resp.status >= 400 {
-        let safe_body = scrub_secrets(&resp.body, &secrets);
         return Err(SdkToolError::permanent(
             "AGY_UPSTREAM_ERROR",
             format!(
-                "Antigravity server returned HTTP {}: {safe_body}",
-                resp.status
+                "Antigravity server returned HTTP {}: {}",
+                resp.status, resp.body
             ),
         ));
     }

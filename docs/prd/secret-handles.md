@@ -7,6 +7,7 @@ touches:
   - constitution.md
   - crates/wasmcp-runtime/**
   - crates/wasmcp-cli/**
+  - crates/wasmcp-telemetry/**
   - crates/wasmcp-mcp/tests/**
   - crates/wasmcp-dispatcher/tests/**
   - components/**

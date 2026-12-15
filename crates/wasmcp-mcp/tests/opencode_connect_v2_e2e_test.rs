@@ -901,11 +901,4 @@ fn test_openapi_fixture_digest_matches_design() {
         design.contains(&format!("the fixture has SHA-256 `{digest}`")),
         "fixture digest {digest} is not recorded in docs/design/opencode-connect-v2.md"
     );
-    let lib =
-        std::fs::read_to_string(workspace_root().join("components/opencode-connect/src/lib.rs"))
-            .expect("component source");
-    assert!(
-        lib.contains("Only this guest scrubs the Base64 form"),
-        "Basic header note missing"
-    );
 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,7 @@ use crate::bindings::wasmcp::tool::{
     config as wit_config, http as wit_http, logging as wit_logging, postgres as wit_postgres,
     sqlite as wit_sqlite, types as wit_types,
 };
-use crate::http::{HostHttpClient, HostHttpRequest};
+use crate::http::{HostHttpClient, HostHttpRequest, HostSecretHeader, SecretFormat};
 use crate::postgres::{
     ScopedPostgresDb, execute_mutation as execute_pg_mutation, execute_query as execute_pg_query,
 };
@@ -78,6 +78,9 @@ pub struct HostState {
     table: ResourceTable,
     pub(crate) limits: TrackingLimiter,
     scoped_config: HashMap<String, SecretString>,
+    secret_keys: HashSet<String>,
+    secrets_readable: bool,
+    warned_keys: HashSet<String>,
     sqlite_dbs: HashMap<String, ScopedSqliteDb>,
     postgres_dbs: HashMap<String, ScopedPostgresDb>,
     http_client: Arc<HostHttpClient>,
@@ -110,6 +113,10 @@ impl fmt::Debug for HostState {
 pub struct HostStateConfig {
     pub max_memory_bytes: usize,
     pub scoped_config: HashMap<String, SecretString>,
+    /// Keys of `[config] secret_keys`.
+    pub secret_keys: HashSet<String>,
+    /// True for components of an older ABI, which may still read secret keys (ADR 0013).
+    pub secrets_readable: bool,
     pub sqlite_dbs: HashMap<String, ScopedSqliteDb>,
     pub postgres_dbs: HashMap<String, ScopedPostgresDb>,
     pub http_client: Arc<HostHttpClient>,
@@ -144,6 +151,9 @@ impl HostState {
             table: ResourceTable::new(),
             limits,
             scoped_config: cfg.scoped_config,
+            secret_keys: cfg.secret_keys,
+            secrets_readable: cfg.secrets_readable,
+            warned_keys: HashSet::new(),
             sqlite_dbs: cfg.sqlite_dbs,
             postgres_dbs: cfg.postgres_dbs,
             http_client: cfg.http_client,
@@ -164,6 +174,71 @@ impl HostState {
     pub(crate) fn is_cancelled(&self) -> bool {
         self.cancel_flag.load(Ordering::SeqCst)
     }
+
+    /// Reads a config value for a guest, whichever ABI it uses.
+    pub(crate) fn read_config(&mut self, key: &str) -> Option<String> {
+        let value = self.scoped_config.get(key)?;
+        if self.secret_keys.contains(key) {
+            if !self.secrets_readable {
+                return None;
+            }
+            if self.warned_keys.insert(key.to_owned()) {
+                self.emit(
+                    LogLevel::Warn,
+                    EventType::SecuritySecretReadDeprecated,
+                    "secret_read_deprecated",
+                    format!(
+                        "the component read the secret `{key}` in plaintext; this ends with v1.0, migrate it to the secret headers of wasmcp:tool@0.4.0"
+                    ),
+                );
+            }
+        }
+        Some(value.to_string())
+    }
+
+    pub(crate) fn emit_guest_log(&self, level: LogLevel, message: String) {
+        self.emit(level, EventType::GuestLog, "guest_log", message);
+    }
+
+    fn emit(&self, level: LogLevel, event_type: EventType, name: &str, message: String) {
+        let mut event = TelemetryEvent::new(
+            level,
+            event_type,
+            self.trace_id.clone(),
+            self.span_id.clone(),
+            name,
+        );
+        event.component = Some(self.component_id.clone());
+        event.tool = Some(self.tool_name.clone());
+        event.message = Some(message);
+        self.telemetry.emit_with_redactor(&event, &self.redactor);
+    }
+
+    /// Looks up the secret behind a `secret-header`.
+    fn resolve_secret_header(
+        &self,
+        header: wit_http::SecretHeader,
+    ) -> Result<HostSecretHeader, String> {
+        let key = header.secret_key;
+        if !self.secret_keys.contains(&key) {
+            return Err(format!(
+                "secret header refused: `{key}` is not listed in `[config] secret_keys`"
+            ));
+        }
+        let secret = self
+            .scoped_config
+            .get(&key)
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| format!("secret header refused: host config key `{key}` is not set"))?;
+        Ok(HostSecretHeader {
+            name: header.name,
+            secret: secret.clone(),
+            format: match header.format {
+                wit_http::SecretFormat::Prefixed(prefix) => SecretFormat::Prefixed(prefix),
+                wit_http::SecretFormat::Basic(username) => SecretFormat::Basic(username),
+            },
+        })
+    }
 }
 
 impl WasiView for HostState {
@@ -181,7 +256,7 @@ impl agent_wit_types::Host for HostState {}
 
 impl agent_wit_config::Host for HostState {
     async fn get(&mut self, key: String) -> Option<String> {
-        self.scoped_config.get(&key).map(|v| v.to_string())
+        self.read_config(&key)
     }
 }
 
@@ -193,23 +268,19 @@ impl agent_wit_logging::Host for HostState {
             agent_wit_logging::Level::Warn => LogLevel::Warn,
             agent_wit_logging::Level::Error => LogLevel::Error,
         };
-        let mut event = TelemetryEvent::new(
-            log_level,
-            EventType::GuestLog,
-            self.trace_id.clone(),
-            self.span_id.clone(),
-            "guest_log",
-        );
-        event.component = Some(self.component_id.clone());
-        event.tool = Some(self.tool_name.clone());
-        event.message = Some(message);
-        self.telemetry.emit_with_redactor(&event, &self.redactor);
+        self.emit_guest_log(log_level, message);
     }
 }
 
 impl wit_config::Host for HostState {
     async fn get(&mut self, key: String) -> Option<String> {
-        self.scoped_config.get(&key).map(|v| v.to_string())
+        self.read_config(&key)
+    }
+
+    async fn is_set(&mut self, key: String) -> bool {
+        self.scoped_config
+            .get(&key)
+            .is_some_and(|value| !value.trim().is_empty())
     }
 }
 
@@ -221,17 +292,7 @@ impl wit_logging::Host for HostState {
             wit_logging::Level::Warn => LogLevel::Warn,
             wit_logging::Level::Error => LogLevel::Error,
         };
-        let mut event = TelemetryEvent::new(
-            log_level,
-            EventType::GuestLog,
-            self.trace_id.clone(),
-            self.span_id.clone(),
-            "guest_log",
-        );
-        event.component = Some(self.component_id.clone());
-        event.tool = Some(self.tool_name.clone());
-        event.message = Some(message);
-        self.telemetry.emit_with_redactor(&event, &self.redactor);
+        self.emit_guest_log(log_level, message);
     }
 }
 
@@ -334,10 +395,16 @@ impl wit_http::Host for HostState {
         if self.dry_run {
             return Err(dry_run_denied("outbound HTTP"));
         }
+        let secret_headers = req
+            .secret_headers
+            .into_iter()
+            .map(|header| self.resolve_secret_header(header))
+            .collect::<Result<_, _>>()?;
         let host_req = HostHttpRequest {
             method: req.method,
             url: req.url,
             headers: req.headers.into_iter().map(|h| (h.name, h.value)).collect(),
+            secret_headers,
             body: req.body,
             timeout_ms: req.timeout_ms,
         };

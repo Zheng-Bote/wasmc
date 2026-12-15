@@ -120,6 +120,12 @@ struct UnifiedMockCounters {
     total_calls: AtomicUsize,
 }
 
+/// The host removes an inserted secret from the response, so the mock reports the received header
+/// in reverse. The test can still compare it exactly.
+fn reversed(text: &str) -> String {
+    text.chars().rev().collect()
+}
+
 async fn spawn_unified_mock(echo_secret_on_error: bool) -> (SocketAddr, Arc<UnifiedMockCounters>) {
     let counters = Arc::new(UnifiedMockCounters::default());
 
@@ -152,7 +158,7 @@ async fn spawn_unified_mock(echo_secret_on_error: bool) -> (SocketAddr, Arc<Unif
                         StatusCode::OK,
                         Json(json!({
                             "models": [{ "name": "qwen3-coder:30b" }],
-                            "seen_auth": auth
+                            "seen_auth": reversed(&auth)
                         })),
                     )
                 }
@@ -180,7 +186,7 @@ async fn spawn_unified_mock(echo_secret_on_error: bool) -> (SocketAddr, Arc<Unif
                         StatusCode::OK,
                         Json(json!({
                             "data": [{ "id": "local-claude-compat" }],
-                            "seen_x_api_key": x_key
+                            "seen_x_api_key": reversed(&x_key)
                         })),
                     )
                 }
@@ -208,7 +214,7 @@ async fn spawn_unified_mock(echo_secret_on_error: bool) -> (SocketAddr, Arc<Unif
                         StatusCode::OK,
                         Json(json!({
                             "data": [{ "id": "local-vllm/qwen3", "name": "Local Qwen3" }],
-                            "seen_auth": auth
+                            "seen_auth": reversed(&auth)
                         })),
                     )
                 }
@@ -236,7 +242,7 @@ async fn spawn_unified_mock(echo_secret_on_error: bool) -> (SocketAddr, Arc<Unif
                         StatusCode::OK,
                         Json(json!({
                             "sessions": [{ "id": "ses-1" }],
-                            "seen_auth": auth
+                            "seen_auth": reversed(&auth)
                         })),
                     )
                 }
@@ -271,8 +277,8 @@ async fn spawn_unified_mock(echo_secret_on_error: bool) -> (SocketAddr, Arc<Unif
                         StatusCode::OK,
                         Json(json!({
                             "conversations": [{ "id": "conv-1" }],
-                            "seen_csrf": csrf,
-                            "seen_auth": auth
+                            "seen_csrf": reversed(&csrf),
+                            "seen_auth": reversed(&auth)
                         })),
                     )
                 }
@@ -792,7 +798,7 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
             .expect("agy bearer cloud call");
         assert_eq!(
             agy_res.structured_content.expect("sc")["result"]["seen_auth"],
-            "Bearer agy-bearer-cloud-tok"
+            reversed("Bearer agy-bearer-cloud-tok")
         );
 
         let oc_res = ok_disp
@@ -810,7 +816,7 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
             .expect("opencode bearer cloud call");
         assert_eq!(
             oc_res.structured_content.expect("sc")["result"]["seen_auth"],
-            "Bearer oc-bearer-cloud-tok"
+            reversed("Bearer oc-bearer-cloud-tok")
         );
 
         let claude_res = ok_disp
@@ -828,7 +834,7 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
             .expect("claude cloud call");
         assert_eq!(
             claude_res.structured_content.expect("sc")["models"]["seen_x_api_key"],
-            "sk-ant-cloud-tok"
+            reversed("sk-ant-cloud-tok")
         );
 
         for tool in ["ollama_list_models", "openrouter_list_models"] {
