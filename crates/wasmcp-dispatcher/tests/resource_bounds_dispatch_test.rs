@@ -363,6 +363,16 @@ fn test_oversized_legacy_frame_terminates_bridge() {
             .expect("other bridge still works");
         assert_eq!(out.text, "pong");
 
+        // The background stderr task emits the truncated guest log line after the limit event.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !f.sink.lines().iter().any(|l| l.contains("[truncated]")) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for truncated stderr log line"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
         // One event for the truncated stderr line, one for the stdout frame that ended the bridge.
         assert_eq!(limit_events(&f.sink, "legacy:big"), 2);
         assert!(
