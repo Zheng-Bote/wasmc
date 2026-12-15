@@ -12,6 +12,7 @@ touches:
   - .github/workflows/ci.yml
   - docs/requirements.md
   - docs/arc42.md
+  - docs/docs.json
   - README.md
   - CHANGELOG.md
 ---
