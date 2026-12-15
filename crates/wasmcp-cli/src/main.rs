@@ -12,7 +12,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
 use wasmcp_dispatcher::{
-    DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
+    DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile, ToolSource,
 };
 use wasmcp_mcp::{
     A2aGateway, A2aGatewayConfig, AdminConfig, AdminServer, Exposure, ListenerKind, McpServer,
@@ -23,8 +23,9 @@ use wasmcp_policy::{
     WorkspaceConfig,
 };
 use wasmcp_runtime::{
-    ComponentManifest, EngineConfig, PoolingConfig, Registry, RuntimeEngine, SigningKeyPair,
-    canonical_manifest_sha256, canonical_manifest_sha256_of_value, compute_sha256_hex,
+    ComponentManifest, EngineConfig, PoolingConfig, Registry, RiskAssessment, RiskClass,
+    RuntimeEngine, SigningKeyPair, canonical_manifest_sha256, canonical_manifest_sha256_of_value,
+    compute_sha256_hex,
 };
 use wasmcp_telemetry::{
     EventType, LogLevel, Redactor, SecretString, StderrSink, TelemetryEvent, TelemetrySink,
@@ -830,6 +831,11 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     extras.join("; ")
                 );
             }
+            // From the stored manifest, which contains the install overrides.
+            let (_, manifest) = registry
+                .verify_component(&locked.id)
+                .map_err(|e| e.to_string())?;
+            println!("risk: {}", RiskAssessment::of(&manifest.permissions));
             Ok(())
         }
         Commands::Remove { component_id } => {
@@ -858,15 +864,30 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             )
             .await?;
             let tools = dispatcher.list_tools();
+            let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
+            let manifests = wasmcp_dispatcher::load_installed_manifests(&registry)
+                .map_err(|e| e.to_string())?;
+            let risk_of = |tool: &wasmcp_dispatcher::RegisteredTool| match tool.source {
+                ToolSource::LocalWasm | ToolSource::LocalAgent => manifests
+                    .get(&tool.component_id)
+                    .map(|m| RiskAssessment::of(&m.permissions).class),
+                // Host-level process outside the sandbox (ADR 0004).
+                ToolSource::LegacyStdio { .. } => Some(RiskClass::L4),
+                // The host does not know the permissions of remote servers.
+                ToolSource::RemoteMcp { .. }
+                | ToolSource::RemoteA2a { .. }
+                | ToolSource::A2aLifecycle => None,
+            };
             if tools.is_empty() {
                 println!("no tools available");
             } else {
                 for entry in tools {
                     println!(
-                        "{}\t{}\t[{}]\t{}",
+                        "{}\t{}\t[{}]\t{}\t{}",
                         entry.metadata.name,
                         entry.component_id,
                         entry.metadata.access_level.as_str(),
+                        risk_of(&entry).map_or("-", RiskClass::as_str),
                         entry.metadata.description
                     );
                 }
@@ -882,6 +903,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             println!("version:   {}", locked.version);
             println!("sha256:    {}", locked.sha256);
             println!("cwasm:     {}", locked.cwasm_file);
+            println!("risk:      {}", RiskAssessment::of(&manifest.permissions));
             println!(
                 "limits:    timeout_ms={} max_memory_mb={} max_fuel={} max_output_bytes={}",
                 manifest.limits.timeout_ms,
