@@ -79,7 +79,7 @@ Writers take an exclusive lock on `<registry>/secrets.lock` around read, change 
 
 | Field | `secret:<name>` |
 | :--- | :--- |
-| `components.<id>.<key>` | resolved |
+| `components.<id>.<key>`, except keys ending in `_mode`, `_address`, `_host`, `_port`, `_model` | resolved |
 | `remote_mcp.<n>.bearer_token`, `remote_a2a.<n>.bearer_token` | resolved |
 | `legacy_stdio.<n>.secrets.<VAR>` | resolved |
 | every other string | refused when the config is parsed |
@@ -94,7 +94,7 @@ References from `.wasmcp.toml` remain refused (requirements §7.5 rule 3).
 
 - `wasmcp-telemetry` gets the type `SecretString`, a `Zeroizing<String>` whose `Debug` prints `[REDACTED]` and which has neither `Display` nor `Serialize`. The host config (component config, `bearer_token`, legacy `secrets`), the config of one invocation and the redactor hold values only in this type, so a derived `Debug` cannot show them.
 - A parse error of `config.toml` names the line but quotes neither the line nor the value, because both may be a plaintext secret.
-- An error that a component returns is redacted before it reaches the caller, not only in telemetry. All config values of the component are replaced, so a URL or model name from the config is hidden there too. Successful output is not changed.
+- An error that a component returns is redacted before it reaches the caller, not only in telemetry. The config values of the component are replaced, except for keys that end in `_mode`, `_address`, `_host`, `_port` or `_model`: they hold no secret, and replacing `local` or a `host:port` would damage the text, including the `--allow-outbound` hint. URLs are replaced, because they can contain tokens. Successful output is not changed.
 - `Authorization` headers to remote servers are marked as sensitive.
 - The telemetry sink of the process is seeded with every resolved value before the dispatcher starts, in addition to the redactors per invocation.
 - Limit: copies made by the WASM guest, HTTP headers and the child environment cannot be wiped by the host. Secret handles reduce this for guests.

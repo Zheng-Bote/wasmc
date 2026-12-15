@@ -278,7 +278,7 @@ wasmcp secrets list
 wasmcp secrets rm example_remote_token
 ```
 
-Reference stored secrets in `~/.wasmcp/config.toml` (allowed in `components.<id>.<key>`, `remote_mcp.<n>.bearer_token`, `remote_a2a.<n>.bearer_token`, and `[legacy_stdio.<n>.secrets]`; a reference anywhere else or an unresolved reference stops startup, and configurations without references need no store or key):
+Reference stored secrets in `~/.wasmcp/config.toml` (allowed in `components.<id>.<key>` except keys ending in `_mode`, `_address`, `_host`, `_port` or `_model`, `remote_mcp.<n>.bearer_token`, `remote_a2a.<n>.bearer_token`, and `[legacy_stdio.<n>.secrets]`; a reference anywhere else or an unresolved reference stops startup, and configurations without references need no store or key):
 
 ```toml
 [secrets]

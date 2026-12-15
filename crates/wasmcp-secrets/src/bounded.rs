@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 /// # Errors
 /// Returns the I/O error of `reader`.
 pub fn read_bounded(mut reader: impl Read, max: usize) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
-    let mut buffer = Zeroizing::new(vec![0u8; max + 1]);
+    let mut buffer = Zeroizing::new(vec![0u8; max.saturating_add(1)]);
     let mut len = 0;
     while len < buffer.len() {
         match reader.read(&mut buffer[len..]) {

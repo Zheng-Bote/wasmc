@@ -983,21 +983,28 @@ component = "wasmcp_test_tool.wasm"
 
 [config]
 required_keys = ["api_token"]
+optional_keys = ["tool_mode"]
 "#;
     install_with_manifest(&registry, &engine, valid_fixture_wasm(), manifest)
         .expect("install config-tool");
-    let err = block_on(engine.call_tool(ExecutionRequest {
-        registry: &registry,
-        component_id: "config-tool".to_owned(),
-        tool_name: "fail_domain".to_owned(),
-        input_json: r#"{"retryable":true,"leak_key":"api_token"}"#.to_owned(),
-        context: default_ctx(),
-        workspace_dir: None,
-        host_config: HashMap::from([("api_token".to_owned(), "leaky-value-77".into())]),
-        cancel: CancellationHandle::new(),
-        sqlite_overrides: Vec::new(),
-    }))
-    .expect_err("domain error");
+    let fail_with = |leak_key: &str| {
+        block_on(engine.call_tool(ExecutionRequest {
+            registry: &registry,
+            component_id: "config-tool".to_owned(),
+            tool_name: "fail_domain".to_owned(),
+            input_json: format!(r#"{{"retryable":true,"leak_key":"{leak_key}"}}"#),
+            context: default_ctx(),
+            workspace_dir: None,
+            host_config: HashMap::from([
+                ("api_token".to_owned(), "leaky-value-77".into()),
+                ("tool_mode".to_owned(), "fail".into()),
+            ]),
+            cancel: CancellationHandle::new(),
+            sqlite_overrides: Vec::new(),
+        }))
+        .expect_err("domain error")
+    };
+    let err = fail_with("api_token");
     assert!(matches!(
         err,
         RuntimeError::Invocation {
@@ -1008,4 +1015,8 @@ required_keys = ["api_token"]
     let shown = format!("{err} {err:?}");
     assert!(shown.contains("failure for [REDACTED]"), "{shown}");
     assert!(!shown.contains("leaky-value-77"), "{shown}");
+
+    // A mode is no secret: neither its value nor other text that contains it is cut.
+    let shown = fail_with("tool_mode").to_string();
+    assert!(shown.contains("domain failure for fail"), "{shown}");
 }

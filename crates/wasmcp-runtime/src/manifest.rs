@@ -307,6 +307,17 @@ pub const HOST_ONLY_CONFIG_KEY_SUFFIXES: &[&str] = &[
     "_user",
 ];
 
+/// Name suffixes of config keys that never hold a secret. Their values stay readable in logs and
+/// errors: `local` or a `host:port` would otherwise be cut out of unrelated text. In return, a
+/// secret reference is refused there. URLs are not listed, because they can contain tokens.
+const PLAIN_CONFIG_KEY_SUFFIXES: &[&str] = &["_mode", "_address", "_host", "_port", "_model"];
+
+/// Returns true if the config key never holds a secret, judged by its name.
+#[must_use]
+pub fn is_plain_config_key(key: &str) -> bool {
+    PLAIN_CONFIG_KEY_SUFFIXES.iter().any(|s| key.ends_with(s))
+}
+
 /// SHA-256 of the canonical form of a manifest (ADR 0005 decision 1/4): the TOML document is
 /// parsed, the top-level `signature` field is removed, and the result is serialized as compact
 /// JSON with sorted keys. Formatting, comments and key order therefore do not change the digest;

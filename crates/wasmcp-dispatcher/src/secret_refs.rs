@@ -4,6 +4,7 @@
 //! like a reference is refused, so it can never be used as literal text.
 
 use wasmcp_policy::PolicyError;
+use wasmcp_runtime::is_plain_config_key;
 use wasmcp_telemetry::SecretString;
 
 use crate::{DispatcherError, HostConfigFile};
@@ -33,11 +34,12 @@ fn reference_name(value: &str) -> Option<&str> {
 }
 
 fn may_hold_secret(path: &[&str]) -> bool {
+    if let ["components", _, key] = path {
+        return !is_plain_config_key(key);
+    }
     matches!(
         path,
-        ["components", _, _]
-            | ["remote_mcp" | "remote_a2a", _, "bearer_token"]
-            | ["legacy_stdio", _, "secrets", _]
+        ["remote_mcp" | "remote_a2a", _, "bearer_token"] | ["legacy_stdio", _, "secrets", _]
     )
 }
 
@@ -67,7 +69,7 @@ pub(crate) fn check_positions(doc: &toml::Value) -> Result<(), DispatcherError> 
                 let field = path.join(".");
                 if !may_hold_secret(path) {
                     return Err(config_error(format!(
-                        "invalid host config.toml: `{field}` must not be a secret reference; only component config, `bearer_token` and `[legacy_stdio.<name>.secrets]` may use `secret:<name>`"
+                        "invalid host config.toml: `{field}` must not be a secret reference; only component config (except `*_mode`, `*_address`, `*_host`, `*_port` and `*_model`), `bearer_token` and `[legacy_stdio.<name>.secrets]` may use `secret:<name>`"
                     )));
                 }
                 if reference_name(text).is_none() {
@@ -89,6 +91,9 @@ impl HostConfigFile {
         let mut fields = Vec::new();
         for (id, config) in &mut self.components {
             for (key, value) in config {
+                if is_plain_config_key(key) {
+                    continue;
+                }
                 fields.push((format!("components.{id}.{key}"), value));
             }
         }
@@ -116,6 +121,13 @@ impl HostConfigFile {
         let mut fields = Vec::new();
         if let Some(profile) = &self.default_profile {
             fields.push(("default_profile".to_owned(), profile.as_str()));
+        }
+        for (id, config) in &self.components {
+            for (key, value) in config {
+                if is_plain_config_key(key) {
+                    fields.push((format!("components.{id}.{key}"), value));
+                }
+            }
         }
         for (name, remote) in &self.remote_mcp {
             fields.push((format!("remote_mcp.{name}.url"), remote.url.as_str()));

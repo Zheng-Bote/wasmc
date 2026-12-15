@@ -93,6 +93,10 @@ fn test_misplaced_and_malformed_references_are_refused() {
             "[legacy_stdio.l]\ncommand = \"c\"\n[legacy_stdio.l.env]\nA = \"secret:x\"",
             "legacy_stdio.l.env.A",
         ),
+        (
+            "[components.c]\nx_mode = \"secret:a\"",
+            "components.c.x_mode",
+        ),
         ("[components.c]\nk = \"secret:\"", "components.c.k"),
         ("[components.c]\nk = \"secret:a b\"", "components.c.k"),
         ("[components.c]\nk = \" secret:a\"", "components.c.k"),
@@ -175,7 +179,11 @@ fn test_code_built_config_with_misplaced_reference_is_refused() {
     let dir = tempfile::tempdir().expect("dir");
     let base = "[legacy_stdio.l]\ncommand = \"c\"\n[remote_mcp.r]\nurl = \"http://x\"\n[remote_a2a.a]\nurl = \"http://x\"\n";
     type Change = fn(&mut HostConfigFile);
-    let changes: [(&str, Change); 5] = [
+    let changes: [(&str, Change); 6] = [
+        ("components.c.x_address", |c| {
+            let config = c.components.entry("c".to_owned()).or_default();
+            config.insert("x_address".to_owned(), "secret:x".into());
+        }),
         ("legacy_stdio.l.env.A", |c| {
             let bridge = c.legacy_stdio.get_mut("l").expect("bridge");
             bridge.env.insert("A".to_owned(), "secret:x".to_owned());

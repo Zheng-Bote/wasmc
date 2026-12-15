@@ -29,7 +29,7 @@ use crate::host::{AbortReason, HostState, HostStateConfig};
 use crate::http::HostHttpClient;
 use crate::manifest::{
     AccessLevel, ComponentKind, ComponentManifest, PostgresMode, SqliteDatabasePermission,
-    SqliteMode, SqlitePermissions, ToolMetadata,
+    SqliteMode, SqlitePermissions, ToolMetadata, is_plain_config_key,
 };
 use crate::postgres::{ScopedPostgresDb, resolve_postgres_databases};
 use crate::registry::{LockedComponent, Registry, compute_sha256_hex};
@@ -1002,7 +1002,9 @@ fn build_scoped_config_and_redactor(
     for (k, v) in host_config {
         if manifest.config.is_declared(k) {
             scoped.insert(k.clone(), v.clone());
-            redactor.register_secret(v.clone());
+            if !is_plain_config_key(k) {
+                redactor.register_secret(v.clone());
+            }
         }
     }
     Ok((scoped, redactor))
