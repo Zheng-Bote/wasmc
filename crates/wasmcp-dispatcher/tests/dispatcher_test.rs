@@ -22,14 +22,18 @@ fn block_on<F: Future>(fut: F) -> F::Output {
         .block_on(fut)
 }
 
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("workspace root")
+        .to_path_buf()
+}
+
 fn fixture_wasm() -> &'static Path {
     static WASM: OnceLock<PathBuf> = OnceLock::new();
     WASM.get_or_init(|| {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .expect("workspace root")
-            .to_path_buf();
+        let root = workspace_root();
         let manifest_path = root.join("crates/wasmcp-runtime/tests/fixtures/test-tool/Cargo.toml");
         let target_dir = root.join("target/wasm-fixtures");
         let output = Command::new("cargo")
@@ -50,6 +54,35 @@ fn fixture_wasm() -> &'static Path {
             String::from_utf8_lossy(&output.stderr)
         );
         target_dir.join("wasm32-wasip2/debug/wasmcp_test_tool.wasm")
+    })
+    .as_path()
+}
+
+fn memory_wasm() -> &'static Path {
+    static WASM: OnceLock<PathBuf> = OnceLock::new();
+    WASM.get_or_init(|| {
+        let root = workspace_root();
+        let target_dir = root.join("target/wasm-components");
+        let output = Command::new("cargo")
+            .args([
+                "build",
+                "--manifest-path",
+                root.join("components/memory/Cargo.toml")
+                    .to_str()
+                    .expect("utf8 path"),
+                "--target",
+                "wasm32-wasip2",
+                "--target-dir",
+                target_dir.to_str().expect("utf8 path"),
+            ])
+            .output()
+            .expect("build memory component");
+        assert!(
+            output.status.success(),
+            "memory build failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        target_dir.join("wasm32-wasip2/debug/wasmcp_memory.wasm")
     })
     .as_path()
 }
@@ -211,4 +244,81 @@ enabled_tools = ["bump_counter", "read_config"]
         collision_err,
         DispatcherError::Policy(PolicyError::Manifest(_))
     ));
+}
+
+// connector-loopback-ports AC-3: an installed component with an invalid outbound allowlist does not stop other components from loading
+#[test]
+fn test_installed_invalid_allowlist_does_not_stop_other_components_loading() {
+    let reg_dir = TempDir::new().expect("tempdir");
+    let registry = Registry::open(reg_dir.path()).expect("open registry");
+    let sink = Arc::new(BufferSink::new());
+    let engine = Arc::new(
+        RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
+            .expect("create engine"),
+    );
+
+    let memory_manifest = workspace_root().join("components/memory/manifest.toml");
+    block_on(registry.install(&engine, memory_wasm(), &memory_manifest)).expect("install memory");
+    install_component(
+        &registry,
+        &engine,
+        "bad-outbound",
+        "[permissions.network]\noutbound = []\n",
+    );
+
+    // Simulate a component installed before allowlist validation: keep the binary digest and
+    // re-pin the installed manifest digest to the manifest carrying the invalid entry.
+    let entry = registry
+        .get("bad-outbound")
+        .expect("read lock")
+        .expect("installed");
+    let manifest_path = registry.resolve_path(&entry.manifest_file);
+    let raw = fs::read_to_string(&manifest_path).expect("read installed manifest");
+    let modified = raw.replace("outbound = []", "outbound = [\"*:443\"]");
+    assert!(modified.contains("*:443"), "{modified}");
+    fs::write(&manifest_path, &modified).expect("write installed manifest");
+    let mut lock = registry.load_lock().expect("load lock");
+    lock.components
+        .get_mut("bad-outbound")
+        .expect("lock entry")
+        .manifest_sha256 =
+        Some(wasmcp_runtime::canonical_manifest_sha256(&modified).expect("manifest digest"));
+    fs::write(
+        registry.lock_path(),
+        toml::to_string_pretty(&lock).expect("serialize lock"),
+    )
+    .expect("write lock");
+
+    let dispatcher = Dispatcher::new(DispatcherConfig {
+        registry,
+        engine,
+        profile: None,
+        workspace_dir: None,
+        workspace_config: None,
+        host_config: HostConfigFile::default(),
+        approval_store: Arc::new(ApprovalStore::new()),
+        guardrails: GuardrailConfig::default(),
+        telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
+    })
+    .expect("invalid installed allowlist must not stop other components from loading");
+    let names: Vec<String> = dispatcher
+        .list_tools()
+        .into_iter()
+        .map(|t| t.metadata.name)
+        .collect();
+    assert!(names.iter().any(|n| n == "get_session_id"), "{names:?}");
+    assert!(names.iter().any(|n| n == "bump_counter"), "{names:?}");
+
+    let err = block_on(dispatcher.invoke(DispatchRequest {
+        request_id: Some("bad-allowlist".to_owned()),
+        tool_name: "bump_counter".to_owned(),
+        arguments: json!({}),
+        dry_run: false,
+        approval_id: None,
+        trace_id: None,
+        parent_span_id: None,
+        session_id: None,
+    }))
+    .expect_err("invocation must still refuse the invalid allowlist");
+    assert!(err.to_string().contains("*:443"), "{err}");
 }

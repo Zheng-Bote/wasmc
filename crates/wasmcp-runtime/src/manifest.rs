@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bindings::wasmcp::tool::types as wit_types;
 use crate::error::RuntimeError;
+use crate::wasi::parse_outbound_allowlist;
 
 /// Intrinsic tool access level ordered from least to most privileged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -389,6 +390,15 @@ impl ComponentManifest {
             toml::from_str(raw).map_err(|e| RuntimeError::Manifest(e.to_string()))?;
         manifest.validate()?;
         Ok(manifest)
+    }
+
+    /// Validates `permissions.network.outbound` entries strictly.
+    ///
+    /// Deliberately separate from [`Self::validate`]: `parse_toml` also loads installed
+    /// components, and an installed component with an invalid allowlist must not stop other
+    /// components from loading. Invocation still refuses the invalid allowlist.
+    pub fn validate_outbound(&self) -> Result<(), RuntimeError> {
+        parse_outbound_allowlist(&self.permissions.network.outbound).map(|_| ())
     }
 
     /// Validates structural invariants of the manifest.

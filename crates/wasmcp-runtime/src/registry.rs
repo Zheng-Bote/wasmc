@@ -301,6 +301,7 @@ impl Registry {
             ))
         })?;
         let mut manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+        manifest.validate_outbound()?;
         // Digest of the manifest exactly as the publisher shipped (and possibly signed) it,
         // before any host-side install override (ADR 0005 decision 4).
         let publisher_manifest_sha256 = canonical_manifest_sha256(&manifest_raw)?;

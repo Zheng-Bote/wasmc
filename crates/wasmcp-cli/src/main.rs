@@ -956,6 +956,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 println!("valid agent profile bundle: {}", path.display());
             } else {
                 let manifest = ComponentManifest::parse_toml(&raw).map_err(|e| e.to_string())?;
+                manifest.validate_outbound().map_err(|e| e.to_string())?;
                 println!(
                     "valid component manifest: {} (id={})",
                     path.display(),
@@ -1128,6 +1129,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             })?;
             let mut parsed =
                 ComponentManifest::parse_toml(&manifest_raw).map_err(|e| e.to_string())?;
+            parsed.validate_outbound().map_err(|e| e.to_string())?;
 
             let wasm_bytes = fs::read(&component)
                 .map_err(|e| format!("failed to read component `{}`: {e}", component.display()))?;

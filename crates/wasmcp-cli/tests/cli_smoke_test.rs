@@ -1183,6 +1183,83 @@ outbound = ["127.0.0.1:*"]
     assert!(saved.contains("custom-llm.internal:443"));
 }
 
+// connector-loopback-ports AC-3: wasmcp validate, sign and install (with and without --allow-outbound) refuse an invalid outbound allowlist entry and name it
+#[test]
+fn test_cli_refuses_invalid_outbound_allowlist() {
+    let reg = private_registry_dir();
+    let manifest_dir = TempDir::new().expect("manifest dir");
+    let manifest_path = manifest_dir.path().join("invalid-outbound.toml");
+    fs::write(
+        &manifest_path,
+        r#"
+id = "invalid-outbound"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+
+[permissions.network]
+outbound = ["*:443"]
+"#,
+    )
+    .expect("write manifest");
+
+    let validate = wasmcp_cmd(reg.path())
+        .args(["validate", manifest_path.to_str().expect("utf8")])
+        .output()
+        .expect("run validate");
+    assert!(
+        !validate.status.success(),
+        "validate must reject invalid outbound"
+    );
+    let stderr = String::from_utf8_lossy(&validate.stderr);
+    assert!(stderr.contains("*:443"), "{stderr}");
+
+    let key_dir = TempDir::new().expect("key dir");
+    let keygen = wasmcp_cmd(reg.path())
+        .args(["keygen", "--out", key_dir.path().to_str().expect("utf8")])
+        .output()
+        .expect("run keygen");
+    assert!(
+        keygen.status.success(),
+        "keygen failed: {}",
+        String::from_utf8_lossy(&keygen.stderr)
+    );
+    let key_path = key_dir.path().join("signing.key");
+    let sign = wasmcp_cmd(reg.path())
+        .args([
+            "sign",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+            "--key",
+            key_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run sign");
+    assert!(!sign.status.success(), "sign must reject invalid outbound");
+    let stderr = String::from_utf8_lossy(&sign.stderr);
+    assert!(stderr.contains("*:443"), "{stderr}");
+
+    for extra in [None, Some("127.0.0.1:11434")] {
+        let mut cmd = wasmcp_cmd(reg.path());
+        cmd.args([
+            "install",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+        ]);
+        if let Some(extra) = extra {
+            cmd.args(["--allow-outbound", extra]);
+        }
+        let out = cmd.output().expect("run install");
+        assert!(
+            !out.status.success(),
+            "install ({extra:?}) must reject invalid outbound"
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("*:443"), "{stderr}");
+    }
+}
+
 // postgres-and-db-write-modes AC-1: CLI `wasmcp install --db-mode` overrides declared SQLite/PostgreSQL alias modes and rejects invalid modes or unknown aliases
 #[test]
 fn test_cli_install_db_mode_flag() {
