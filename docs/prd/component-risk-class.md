@@ -5,6 +5,8 @@ archive-after:
 touches:
   - crates/wasmcp-runtime/**
   - crates/wasmcp-cli/**
+  - crates/wasmcp-dispatcher/**
+  - crates/wasmcp-mcp/tests/**
   - docs/notes/**
   - docs/requirements.md
   - docs/arc42.md
@@ -27,9 +29,9 @@ The permissions of a component are only visible in its `manifest.toml`. `wasmcp 
 | Class | Meaning | Rule |
 |---|---|---|
 | `L0` | isolated | none of the permissions below |
-| `L1` | reads local data | filesystem read, a `read_only` database, or private persistent state |
-| `L2` | changes data or uses the network | filesystem write, a `read_write` database, or outbound network |
-| `L3` | can pass local data on | outbound network together with any filesystem or database permission |
+| `L1` | reads local data | filesystem read, a `read_only` SQLite database, or private persistent state |
+| `L2` | changes data or uses the network | filesystem write, a `read_write` SQLite database, any PostgreSQL database, or outbound network |
+| `L3` | can pass data on | a network target (outbound network or a PostgreSQL database) together with any other data access: filesystem, SQLite, private state, or another PostgreSQL database |
 | `L4` | runs outside the sandbox | process execution, or a Legacy STDIO bridge (ADR 0004) |
 
 The highest matching class applies.
@@ -38,6 +40,7 @@ The highest matching class applies.
 
 - Enforcement: the class changes no permission, policy or approval.
 - An assessment of the code or of the publisher. The class states what a component may do, not whether it is trustworthy.
+- Configuration values: the operator hands them to a component deliberately. A component can therefore read a credential that is not protected by `secret_keys`, whatever its class; `wasmcp validate` warns about such keys.
 - A class for remote MCP and A2A servers: the host knows nothing about their permissions.
 - Autonomy levels of agents (concept checklist §1).
 

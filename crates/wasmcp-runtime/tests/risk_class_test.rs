@@ -37,12 +37,17 @@ fn test_risk_class_follows_permissions() {
         (READ.to_owned(), L1),
         (STATE.to_owned(), L1),
         (sqlite("read_only"), L1),
-        (postgres("read_only"), L1),
+        (postgres("read_only"), L2),
         (WRITE.to_owned(), L2),
         (sqlite("read_write"), L2),
         (postgres("read_write"), L2),
         (NET.to_owned(), L2),
-        (format!("{STATE}{NET}"), L2),
+        (format!("{STATE}{NET}"), L3),
+        (format!("{READ}{}", postgres("read_only")), L3),
+        (
+            format!("{}{}", sqlite("read_only"), postgres("read_write")),
+            L3,
+        ),
         (format!("{READ}{NET}"), L3),
         (format!("{WRITE}{NET}"), L3),
         (format!("{}{NET}", sqlite("read_only")), L3),
@@ -61,9 +66,25 @@ fn test_risk_assessment_names_all_reasons() {
     assert_eq!(assess("").to_string(), "L0 (isolated)");
     assert_eq!(
         assess(&format!("{READ}{STATE}{NET}")).to_string(),
-        "L3 (can pass local data on): filesystem read: $WORKSPACE; private persistent state; \
-         outbound network: example.com:443; local data together with outbound network"
+        "L3 (can pass data on): filesystem read: $WORKSPACE; private persistent state; \
+         outbound network: example.com:443; data access together with another network target"
     );
+    for (permissions, reason) in [
+        (WRITE.to_owned(), "filesystem write: $WORKSPACE/out"),
+        (sqlite("read_only"), "sqlite read: main"),
+        (sqlite("read_write"), "sqlite write: main"),
+        (postgres("read_only"), "postgres read over the network: pg"),
+        (
+            postgres("read_write"),
+            "postgres write over the network: pg",
+        ),
+        (
+            "[permissions.process]\nexecute = true\n".to_owned(),
+            "process execution",
+        ),
+    ] {
+        assert_eq!(assess(&permissions).reasons, [reason]);
+    }
 }
 
 // component-risk-class AC-1: the classes of the built-in components
@@ -76,7 +97,7 @@ fn test_risk_class_of_builtin_components() {
         ("git", RiskClass::L1),
         ("memory", RiskClass::L1),
         ("sqlite", RiskClass::L1),
-        ("postgres", RiskClass::L1),
+        ("postgres", RiskClass::L2),
         ("filesystem", RiskClass::L2),
         ("claude-connect", RiskClass::L2),
     ] {

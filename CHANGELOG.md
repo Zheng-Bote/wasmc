@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Computed Component Risk Class (`crates/wasmcp-runtime/src/risk.rs`, `crates/wasmcp-cli`):**
   - Added `RiskClass` (`L0`–`L4`) and `RiskAssessment::of(&Permissions)`, computed on demand from the installed manifest's permissions (including `--allow-outbound` and `--db-mode` install overrides) with every matching reason.
-  - `wasmcp install` and `wasmcp info` print the class, its meaning, and its reasons; `wasmcp list` prints the class per tool (`L4` for Legacy STDIO bridges, `-` for remote servers and A2A lifecycle tools). The class is informational only and enforces nothing.
+  - `wasmcp install` and `wasmcp info` print the class, its meaning, and its reasons; `wasmcp list` prints the class per tool (`L4` for Legacy STDIO bridges, `-` for remote servers and A2A lifecycle tools). The class is informational only and enforces nothing. Control characters in versions, tool names, descriptions and reasons are escaped in these outputs.
 
 - **Secret Handles & Dual Tool ABI `wasmcp:tool@0.4.0` / `0.3.0` (`wit/`, `crates/wasmcp-runtime`, `crates/wasmcp-cli`, `crates/wasmcp-telemetry`, `components/*`, ADR 0007, ADR 0013):**
   - Bumped `wit/wasmcp-tool.wit` to `wasmcp:tool@0.4.0` (`config.is-set`, `http.secret-format` [`prefixed`, `basic`], `http.secret-header`, and `http-request.secret-headers`) and froze `wit/wasmcp-tool-0.3.wit` (`wasmcp:tool@0.3.0`, kept until `v1.0` at the earliest).

@@ -29,7 +29,7 @@ pub use manifest::{
 pub use registry::{
     InstallOptions, LockedComponent, Registry, RegistryLock, VerifiedComponent, compute_sha256_hex,
 };
-pub use risk::{RiskAssessment, RiskClass};
+pub use risk::{RiskAssessment, RiskClass, printable};
 pub use signing::{
     SIGNATURE_V1_DEPRECATION, SignatureStatus, SigningKeyPair, TRUSTED_KEYS_FILENAME,
     TrustedKeyEntry, TrustedKeyStore, canonical_signing_payload, canonical_signing_payload_v2,

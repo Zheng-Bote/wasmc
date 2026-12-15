@@ -12,7 +12,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::Value;
 use wasmcp_dispatcher::{
-    DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile, ToolSource,
+    DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
 };
 use wasmcp_mcp::{
     A2aGateway, A2aGatewayConfig, AdminConfig, AdminServer, Exposure, ListenerKind, McpServer,
@@ -25,7 +25,7 @@ use wasmcp_policy::{
 use wasmcp_runtime::{
     ComponentManifest, EngineConfig, PoolingConfig, Registry, RiskAssessment, RiskClass,
     RuntimeEngine, SigningKeyPair, canonical_manifest_sha256, canonical_manifest_sha256_of_value,
-    compute_sha256_hex,
+    compute_sha256_hex, printable,
 };
 use wasmcp_telemetry::{
     EventType, LogLevel, Redactor, SecretString, StderrSink, TelemetryEvent, TelemetrySink,
@@ -799,6 +799,10 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 )
                 .await
                 .map_err(|e| e.to_string())?;
+            // The stored manifest of exactly this install, including its overrides.
+            let manifest = registry
+                .load_verified_manifest(&locked)
+                .map_err(|e| e.to_string())?;
             let mut extras = Vec::new();
             if !allow_outbound.is_empty() {
                 extras.push(format!("extra outbound: {}", allow_outbound.join(", ")));
@@ -817,7 +821,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 println!(
                     "installed component `{}` v{} (sha256: {}, {} tools)",
                     locked.id,
-                    locked.version,
+                    printable(&locked.version),
                     locked.sha256,
                     locked.tools.len()
                 );
@@ -825,16 +829,12 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 println!(
                     "installed component `{}` v{} (sha256: {}, {} tools, {})",
                     locked.id,
-                    locked.version,
+                    printable(&locked.version),
                     locked.sha256,
                     locked.tools.len(),
                     extras.join("; ")
                 );
             }
-            // From the stored manifest, which contains the install overrides.
-            let (_, manifest) = registry
-                .verify_component(&locked.id)
-                .map_err(|e| e.to_string())?;
             println!("risk: {}", RiskAssessment::of(&manifest.permissions));
             Ok(())
         }
@@ -864,31 +864,17 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             )
             .await?;
             let tools = dispatcher.list_tools();
-            let registry = Registry::open(&registry_root).map_err(|e| e.to_string())?;
-            let manifests = wasmcp_dispatcher::load_installed_manifests(&registry)
-                .map_err(|e| e.to_string())?;
-            let risk_of = |tool: &wasmcp_dispatcher::RegisteredTool| match tool.source {
-                ToolSource::LocalWasm | ToolSource::LocalAgent => manifests
-                    .get(&tool.component_id)
-                    .map(|m| RiskAssessment::of(&m.permissions).class),
-                // Host-level process outside the sandbox (ADR 0004).
-                ToolSource::LegacyStdio { .. } => Some(RiskClass::L4),
-                // The host does not know the permissions of remote servers.
-                ToolSource::RemoteMcp { .. }
-                | ToolSource::RemoteA2a { .. }
-                | ToolSource::A2aLifecycle => None,
-            };
             if tools.is_empty() {
                 println!("no tools available");
             } else {
                 for entry in tools {
                     println!(
                         "{}\t{}\t[{}]\t{}\t{}",
-                        entry.metadata.name,
-                        entry.component_id,
+                        printable(&entry.metadata.name),
+                        printable(&entry.component_id),
                         entry.metadata.access_level.as_str(),
-                        risk_of(&entry).map_or("-", RiskClass::as_str),
-                        entry.metadata.description
+                        entry.risk_class.map_or("-", RiskClass::as_str),
+                        printable(&entry.metadata.description)
                     );
                 }
             }
@@ -900,7 +886,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 .verify_component(&component_id)
                 .map_err(|e| e.to_string())?;
             println!("component: {}", locked.id);
-            println!("version:   {}", locked.version);
+            println!("version:   {}", printable(&locked.version));
             println!("sha256:    {}", locked.sha256);
             println!("cwasm:     {}", locked.cwasm_file);
             println!("risk:      {}", RiskAssessment::of(&manifest.permissions));
@@ -915,7 +901,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             for tool in &locked.tools {
                 println!(
                     "  - {} [{}] (idempotent={}, open_world={}, dry_run={}, approval={})",
-                    tool.name,
+                    printable(&tool.name),
                     tool.access_level.as_str(),
                     tool.idempotent,
                     tool.open_world,

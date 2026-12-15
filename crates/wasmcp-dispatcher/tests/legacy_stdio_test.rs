@@ -298,6 +298,7 @@ fn test_legacy_stdio_discovery_and_timeout_resilience() {
             t.metadata.name == "py_echo"
                 && t.metadata.access_level == AccessLevel::ReadOnly
                 && matches!(t.source, ToolSource::LegacyStdio { ref server_name, .. } if server_name == "py")
+                && t.risk_class == Some(wasmcp_runtime::RiskClass::L4)
         }));
         assert!(tools.iter().any(|t| {
             t.metadata.name == "py_wipe" && t.metadata.access_level == AccessLevel::Destructive

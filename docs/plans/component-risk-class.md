@@ -11,4 +11,4 @@ archive-after:
 - [x] AC-1 `RiskClass` and `RiskAssessment` in the runtime.
 - [x] AC-2 Output of `install` and `info`.
 - [x] AC-3 Column in `list`.
-- [ ] AC-4 Documentation (Agy), all quality and SDD gates.
+- [x] AC-4 Documentation (Agy), all quality and SDD gates.

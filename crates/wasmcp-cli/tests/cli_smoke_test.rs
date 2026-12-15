@@ -2085,6 +2085,13 @@ fn test_cli_shows_risk_class() {
         "id = \"test-tool\"\nversion = \"1\"\ncomponent = \"t.wasm\"\n[permissions.filesystem]\nread = [\"$WORKSPACE\"]\n",
     )
     .expect("manifest");
+    let db_manifest = reg.path().join("db.toml");
+    // The version tries to forge a second risk line.
+    fs::write(
+        &db_manifest,
+        "id = \"test-tool\"\nversion = \"1\\nrisk: L0 (isolated)\"\ncomponent = \"t.wasm\"\n[permissions.sqlite]\ndatabases = [{ alias = \"main\", path = \"$WORKSPACE/d.db\", mode = \"read_only\" }]\n",
+    )
+    .expect("manifest");
     let run = |args: &[&str]| {
         let out = wasmcp_cmd(reg.path()).args(args).output().expect("run");
         assert!(
@@ -2102,8 +2109,8 @@ fn test_cli_shows_risk_class() {
         manifest.to_str().expect("utf8"),
     ];
     let read_only = "L1 (reads local data): filesystem read: $WORKSPACE";
-    let with_network = "L3 (can pass local data on): filesystem read: $WORKSPACE; \
-        outbound network: example.com:443; local data together with outbound network";
+    let with_network = "L3 (can pass data on): filesystem read: $WORKSPACE; \
+        outbound network: example.com:443; data access together with another network target";
     for (extra, class, text) in [
         (&[][..], "L1", read_only),
         (
@@ -2122,4 +2129,22 @@ fn test_cli_shows_risk_class() {
             assert_eq!(line.split('\t').nth(3), Some(class), "{line}");
         }
     }
+    let out = run(&[
+        "install",
+        wasm.to_str().expect("utf8"),
+        "--manifest",
+        db_manifest.to_str().expect("utf8"),
+        "--db-mode",
+        "main=read_write",
+    ]);
+    let text = "L2 (changes data or uses the network): sqlite write: main";
+    let risk_lines = |out: &str| -> Vec<String> {
+        out.lines()
+            .filter(|line| line.starts_with("risk:"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(risk_lines(&out), [format!("risk: {text}")]);
+    let info = run(&["info", "test-tool"]);
+    assert_eq!(risk_lines(&info), [format!("risk:      {text}")]);
 }

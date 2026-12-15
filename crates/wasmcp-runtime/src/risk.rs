@@ -33,7 +33,7 @@ impl RiskClass {
             Self::L0 => "isolated",
             Self::L1 => "reads local data",
             Self::L2 => "changes data or uses the network",
-            Self::L3 => "can pass local data on",
+            Self::L3 => "can pass data on",
             Self::L4 => "runs outside the sandbox",
         }
     }
@@ -43,6 +43,7 @@ impl RiskClass {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RiskAssessment {
     pub class: RiskClass,
+    /// Raw texts of the manifest; `Display` makes them safe to print.
     pub reasons: Vec<String>,
 }
 
@@ -66,25 +67,30 @@ impl RiskAssessment {
                 SqliteMode::ReadWrite => (RiskClass::L2, format!("sqlite write: {}", db.alias)),
             });
         }
-        for db in &permissions.postgres.databases {
-            found.push(match db.mode {
-                PostgresMode::ReadOnly => (RiskClass::L1, format!("postgres read: {}", db.alias)),
-                PostgresMode::ReadWrite => (RiskClass::L2, format!("postgres write: {}", db.alias)),
-            });
-        }
-        // Private state is left out here: it holds only what the component stored itself.
-        let local_data = !found.is_empty();
+        // State survives updates and may hold data from a time without network access.
         if permissions.state.enabled {
             found.push((RiskClass::L1, "private persistent state".to_owned()));
+        }
+        let local_data = !found.is_empty();
+        for db in &permissions.postgres.databases {
+            let access = match db.mode {
+                PostgresMode::ReadOnly => "read",
+                PostgresMode::ReadWrite => "write",
+            };
+            let reason = format!("postgres {access} over the network: {}", db.alias);
+            found.push((RiskClass::L2, reason));
         }
         let outbound = &permissions.network.outbound;
         if !outbound.is_empty() {
             let reason = format!("outbound network: {}", outbound.join(", "));
             found.push((RiskClass::L2, reason));
-            if local_data {
-                let reason = "local data together with outbound network".to_owned();
-                found.push((RiskClass::L3, reason));
-            }
+        }
+        // PostgreSQL is data source and network target at once: the host connects to its server
+        // without `network.outbound`. Alone it leads nowhere else.
+        let targets = permissions.postgres.databases.len() + usize::from(!outbound.is_empty());
+        if targets > 1 || (targets == 1 && local_data) {
+            let reason = "data access together with another network target".to_owned();
+            found.push((RiskClass::L3, reason));
         }
         if permissions.process.execute {
             found.push((RiskClass::L4, "process execution".to_owned()));
@@ -96,12 +102,28 @@ impl RiskAssessment {
     }
 }
 
+/// Escapes characters of third-party texts that could forge lines or columns, or control the
+/// terminal: control characters, line separators and bidirectional marks.
+#[must_use]
+pub fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let unsafe_to_print = c.is_control()
+            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+        if unsafe_to_print {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 impl fmt::Display for RiskAssessment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{} ({})", self.class.as_str(), self.class.meaning())?;
         if !self.reasons.is_empty() {
-            // The texts come from the manifest and must not control the terminal.
-            write!(f, ": {}", self.reasons.join("; ").escape_debug())?;
+            write!(f, ": {}", printable(&self.reasons.join("; ")))?;
         }
         Ok(())
     }

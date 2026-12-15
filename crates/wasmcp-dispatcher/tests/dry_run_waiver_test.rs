@@ -112,6 +112,7 @@ fn registered(source: ToolSource, supports_dry_run: bool) -> RegisteredTool {
             requires_approval: true,
         },
         effective_limits: Limits::default(),
+        risk_class: None,
         source,
     }
 }

@@ -728,14 +728,14 @@ When no Agent Profile is active (`--profile`, host config, or workspace `default
 | Class | Meaning | Rule |
 |---|---|---|
 | `L0` | isolated | None of the permissions below |
-| `L1` | reads local data | Filesystem read, a `read_only` SQLite or PostgreSQL database, or private persistent state |
-| `L2` | changes data or uses the network | Filesystem write, a `read_write` SQLite or PostgreSQL database, or outbound network (including loopback targets) |
-| `L3` | can pass local data on | Outbound network together with any filesystem or database permission (private persistent state does not count) |
+| `L1` | reads local data | Filesystem read, a `read_only` SQLite database, or private persistent state |
+| `L2` | changes data or uses the network | Filesystem write, a `read_write` SQLite database, any PostgreSQL database, or outbound network (including loopback targets) |
+| `L3` | can pass data on | A network target (outbound network or a PostgreSQL database) together with any other data access: filesystem, SQLite, private state, or another PostgreSQL database |
 | `L4` | runs outside the sandbox | `permissions.process.execute = true` (refused by the runtime, classified so such a manifest never appears harmless), or a Legacy STDIO bridge (ADR 0004) |
 
 - **Computed, never stored:** Derived from the installed manifest so it cannot contradict declared permissions. Because `.wasmcp.toml` can only narrow permissions, the class is an upper bound. A tool's self-reported `access_level` does not affect the class.
 - **Visibility:** Shown with its meaning and reasons (paths, database aliases, and `host:port` entries; never config values) at `wasmcp install` and in `wasmcp info`, and as column 4 of `wasmcp list` (`<tool>\t<component>\t[<access level>]\t<class>\t<description>`). Remote MCP/A2A servers and A2A lifecycle tools show `-` because the host does not know their permissions.
-- **Limits:** The risk class is informational only—it enforces no permission, policy, or approval rule, and says nothing about code or publisher trust.
+- **Limits:** The risk class is informational only—it enforces no permission, policy, or approval rule, and says nothing about code or publisher trust. Configuration values do not change the class, including credentials that are not protected by `secret_keys`.
 
 ---
 

@@ -324,6 +324,7 @@ fn test_remote_mcp_discovery_timeout_resilience() {
         assert!(tools.iter().any(|t| {
             t.metadata.name == "healthy_echo"
                 && matches!(t.source, ToolSource::RemoteMcp { ref server_name, .. } if server_name == "healthy")
+                && t.risk_class.is_none()
         }));
 
         // Slow and dead remote servers both emitted structured WARN telemetry events.
