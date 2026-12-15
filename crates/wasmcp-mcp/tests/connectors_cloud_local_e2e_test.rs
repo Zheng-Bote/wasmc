@@ -1027,3 +1027,160 @@ fn test_all_five_connector_readmes_document_cloud_and_local() {
         );
     }
 }
+
+/// Calls one read-only tool of every connector with the same address and returns the errors.
+async fn errors_for_address(
+    registry: &Registry,
+    engine: &Arc<RuntimeEngine>,
+    sink: &Arc<BufferSink>,
+    address: &str,
+) -> Vec<(&'static str, serde_json::Value)> {
+    let mut errors = Vec::new();
+    for (component, mode_key, key, tool) in [
+        (
+            "ollama-connect",
+            "ollama_mode",
+            "ollama_base_url",
+            "ollama_list_models",
+        ),
+        (
+            "claude-connect",
+            "claude_mode",
+            "anthropic_base_url",
+            "claude_list_models",
+        ),
+        (
+            "openrouter-connect",
+            "openrouter_mode",
+            "openrouter_base_url",
+            "openrouter_list_models",
+        ),
+        (
+            "opencode-connect",
+            "opencode_mode",
+            "opencode_url",
+            "opencode_list_sessions",
+        ),
+        (
+            "agy-connect",
+            "agy_mode",
+            "agy_address",
+            "agy_list_conversations",
+        ),
+    ] {
+        let mut config = HashMap::from([
+            (mode_key.to_owned(), "local".into()),
+            (key.to_owned(), address.to_owned().into()),
+        ]);
+        if component == "agy-connect" {
+            // Always needs a credential; the others run without one on loopback addresses.
+            config.insert("agy_csrf_token".to_owned(), "local-csrf-token".into());
+        }
+        let dispatcher = Dispatcher::new(DispatcherConfig {
+            registry: registry.clone(),
+            engine: Arc::clone(engine),
+            profile: None,
+            workspace_dir: None,
+            workspace_config: None,
+            host_config: HostConfigFile {
+                components: BTreeMap::from([(component.to_owned(), config)]),
+                ..HostConfigFile::default()
+            },
+            approval_store: Arc::new(ApprovalStore::new()),
+            guardrails: GuardrailConfig::default(),
+            telemetry: Arc::clone(sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
+        })
+        .expect("dispatcher");
+        let err = dispatcher
+            .invoke(DispatchRequest {
+                request_id: None,
+                tool_name: tool.to_owned(),
+                arguments: json!({}),
+                dry_run: false,
+                approval_id: None,
+                trace_id: None,
+                parent_span_id: None,
+                session_id: None,
+            })
+            .await
+            .expect_err(tool);
+        errors.push((tool, err.to_structured_json()));
+    }
+    errors
+}
+
+// strict-connector-urls AC-2: no connector sends a request to an address it cannot judge
+#[test]
+fn test_connectors_refuse_ambiguous_addresses() {
+    block_on(async {
+        let (addr, counters) = spawn_unified_mock(false).await;
+        let reg_dir = TempDir::new().expect("reg dir");
+        let registry = Registry::open(reg_dir.path()).expect("open registry");
+        let sink = Arc::new(BufferSink::new());
+        let engine = Arc::new(
+            RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
+                .expect("engine"),
+        );
+        install_all_five(&registry, &engine, addr).await;
+        for address in [
+            format!("http://{addr}\\@127.0.0.1"),
+            format!("http://user:hunter2@{addr}"),
+            format!("http://{addr}/admin#"),
+            format!("http://{addr}?x=1"),
+            format!("ftp://{addr}"),
+        ] {
+            for (tool, err) in errors_for_address(&registry, &engine, &sink, &address).await {
+                assert_eq!(err["code"], "INVALID_CONFIG", "{tool} {address}: {err}");
+                assert_eq!(err["retryable"], false);
+                assert!(!err.to_string().contains("hunter2"), "{err}");
+            }
+        }
+        assert_eq!(counters.total_calls.load(Ordering::SeqCst), 0);
+    });
+}
+
+// strict-connector-urls AC-3: a large error page does not flood the model context
+#[test]
+fn test_connectors_shorten_error_answers() {
+    block_on(async {
+        let app = axum::Router::new().fallback(|| async {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "ü".repeat(100_000),
+            )
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let reg_dir = TempDir::new().expect("reg dir");
+        let registry = Registry::open(reg_dir.path()).expect("open registry");
+        let sink = Arc::new(BufferSink::new());
+        let engine = Arc::new(
+            RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
+                .expect("engine"),
+        );
+        install_all_five(&registry, &engine, addr).await;
+        let address = format!("http://{addr}");
+        for (tool, err) in errors_for_address(&registry, &engine, &sink, &address).await {
+            let text = err.to_string();
+            assert!(text.contains("truncated, 200000 bytes total"), "{tool}");
+            assert!(text.len() < 5000, "{tool}: {} bytes", text.len());
+            assert_eq!(err["retryable"], true, "{tool}");
+        }
+    });
+}
+
+// strict-connector-urls AC-4: every HTTP connector documents its address rule and error limit
+#[test]
+fn test_connector_readmes_describe_addresses() {
+    for name in ["agy", "claude", "ollama", "omlx", "opencode", "openrouter"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../components/{name}-connect/README.md"));
+        let readme = std::fs::read_to_string(&path).expect("README");
+        for text in ["`INVALID_CONFIG`", "without user name", "2048 bytes"] {
+            assert!(readme.contains(text), "{name}-connect: {text}");
+        }
+    }
+}

@@ -12,6 +12,8 @@ Sandboxed **OpenRouter API** connector targeting **WASI Preview 2** (`wasm32-was
   - **Required:** `openrouter_api_key` is enforced fail-closed in `cloud` mode (default) or for any non-loopback `openrouter_base_url`; optional for `local` loopback endpoints
   - **Optional:** `openrouter_mode` *(`"cloud"` default or `"local"`)*, `openrouter_api_key`, `openrouter_base_url` *(default `https://openrouter.ai/api/v1` in cloud, `http://127.0.0.1:11434/v1` in local)*, `openrouter_default_model`, `openrouter_embed_model`, `openrouter_site_url` *(sent as `HTTP-Referer`)*, `openrouter_app_name` *(sent as `X-Title`, default `"wasmcp"`)*
   - **Secret keys (`secret_keys`):** `openrouter_api_key` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host as `Authorization: Bearer ...` via `secret-headers`)
+  - **Address check (`openrouter_base_url`):** accepts only a plain `http://` or `https://` address without user name, query, fragment, backslash, control characters, or spaces; IPv6 hosts need brackets. Any other address fails with `INVALID_CONFIG` without a request and without repeating the value.
+  - **Error answers:** HTTP error answers from the server (`OPENROUTER_UPSTREAM_ERROR`, `OPENROUTER_UPSTREAM_TRANSIENT`) are cut to 2048 bytes.
 
 ## Exported Tools
 

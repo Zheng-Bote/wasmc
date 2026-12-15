@@ -51,6 +51,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Strict Connector Base Addresses & Bounded Error Answers (`crates/wasmcp-sdk`, `components/{agy,claude,ollama,omlx,opencode,openrouter}-connect`):**
+  - Added `BaseUrl` and `shorten_error_body` in `crates/wasmcp-sdk` (`src/upstream.rs`) and replaced the separate URL checks and error-body handling across all six built-in HTTP connectors.
+  - Connector base address keys now accept only plain `http://` or `https://` addresses (plus bare `host:port` for `agy_address`) without user name, query, fragment, backslash, control characters, or spaces (IPv6 hosts need brackets), and detect loopback from the parsed host (`localhost` or a loopback IP address). Any other address fails with `INVALID_CONFIG` without a request and without repeating the configured value.
+  - All six HTTP connectors cut server error answers to 2048 bytes (at a UTF-8 character boundary).
+  - **Compatibility:** Addresses with a user name (such as `http://user:password@host`) are now refused with `INVALID_CONFIG`. Put credentials in the connector's secret keys instead, where the host protects and inserts them.
+
 - **Secret Memory Hygiene, `Debug` Redaction, Safe Config Parse Errors & `subtle` Comparison (`crates/wasmcp-telemetry`, `crates/wasmcp-dispatcher`, `crates/wasmcp-policy`, `crates/wasmcp-runtime`, `crates/wasmcp-cli`, ADR 0007):**
   - Added `SecretString` (`Zeroizing<String>` whose `Debug` prints `[REDACTED]` and which has no `Display`) in `wasmcp-telemetry` and stored component config, remote `bearer_token`, legacy `secrets`, invocation config, and `Redactor` secrets in `SecretString`, so `Debug` output of host config, redactor, `KeyMaterial`, and `SecretStore` never exposes secret values.
   - Seeded the process-wide `StderrSink` telemetry redactor with every resolved secret before starting the dispatcher, and marked outbound `Authorization` headers to remote MCP and A2A servers as sensitive.

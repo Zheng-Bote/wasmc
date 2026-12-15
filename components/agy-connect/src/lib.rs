@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 use wasmcp_sdk::{
-    AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
-    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, wasmcp_tool,
+    AccessLevel as SdkAccessLevel, BaseUrl, Deserialize, InvocationContext as SdkInvocationContext,
+    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, shorten_error_body,
+    wasmcp_tool,
 };
 
 wit_bindgen::generate!({
@@ -54,21 +55,20 @@ fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, S
     }
 }
 
-fn agy_base_url(mode: ConnectorMode) -> Result<String, SdkToolError> {
+fn agy_base_url(mode: ConnectorMode) -> Result<BaseUrl, SdkToolError> {
     let raw = config::get("agy_address")
-        .map(|s| s.trim().trim_end_matches('/').to_owned())
+        .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| {
             SdkToolError::permanent("MISSING_CONFIG", "missing host config key `agy_address`")
         })?;
-    if raw.starts_with("http://") || raw.starts_with("https://") {
-        Ok(raw)
-    } else {
-        match mode {
-            ConnectorMode::Local => Ok(format!("http://{raw}")),
-            ConnectorMode::Cloud => Ok(format!("https://{raw}")),
-        }
-    }
+    // The address may also be given as `host:port`.
+    let url = match mode {
+        _ if raw.contains("://") => raw,
+        ConnectorMode::Local => format!("http://{raw}"),
+        ConnectorMode::Cloud => format!("https://{raw}"),
+    };
+    BaseUrl::parse("agy_address", &url)
 }
 
 fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, SdkToolError> {
@@ -84,7 +84,7 @@ fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, Sdk
         ));
     }
 
-    let url = format!("{base}/product.v1.ConversationService/{method}");
+    let url = format!("{}/product.v1.ConversationService/{method}", base.as_str());
 
     logging::log(
         LogLevel::Info,
@@ -136,7 +136,8 @@ fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, Sdk
             "AGY_UPSTREAM_TRANSIENT",
             format!(
                 "Antigravity server returned HTTP {}: {}",
-                resp.status, resp.body
+                resp.status,
+                shorten_error_body(&resp.body)
             ),
         ));
     }
@@ -145,7 +146,8 @@ fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, Sdk
             "AGY_UPSTREAM_ERROR",
             format!(
                 "Antigravity server returned HTTP {}: {}",
-                resp.status, resp.body
+                resp.status,
+                shorten_error_body(&resp.body)
             ),
         ));
     }

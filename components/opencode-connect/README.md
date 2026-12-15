@@ -13,6 +13,8 @@ Sandboxed **OpenCode v2.5 HTTP API** connector (manifest `0.3.0`) targeting **WA
   - **Required:** none for local default (`http://127.0.0.1:49374`); in `cloud` mode or for any non-loopback `opencode_url`, `opencode_url` and at least one of `opencode_api_key` or `opencode_password` are enforced fail-closed
   - **Optional:** `opencode_mode` *(`"local"` default or `"cloud"`)*, `opencode_url` *(default `http://127.0.0.1:49374` in local)*, `opencode_api_key` *(Bearer token, preferred if set)*, `opencode_password` *(HTTP Basic Auth)*, `opencode_username` *(defaults to `"opencode"` when password is set)*
   - **Secret keys (`secret_keys`):** `opencode_api_key`, `opencode_password` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host via `secret-headers` as `Bearer ` or HTTP Basic)
+  - **Address check (`opencode_url`):** accepts only a plain `http://` or `https://` address without user name, query, fragment, backslash, control characters, or spaces; IPv6 hosts need brackets. Any other address fails with `INVALID_CONFIG` without a request and without repeating the value.
+  - **Error answers:** HTTP error answers from the server (`OPENCODE_UPSTREAM_ERROR`, `OPENCODE_UPSTREAM_TRANSIENT`) are cut to 2048 bytes.
 
 ## Exported Tools
 

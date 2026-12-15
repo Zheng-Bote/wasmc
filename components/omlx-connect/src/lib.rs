@@ -2,8 +2,9 @@ use std::num::NonZeroU32;
 
 use serde_json::{Value, json};
 use wasmcp_sdk::{
-    AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
-    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, wasmcp_tool,
+    AccessLevel as SdkAccessLevel, BaseUrl, Deserialize, InvocationContext as SdkInvocationContext,
+    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, shorten_error_body,
+    wasmcp_tool,
 };
 
 wit_bindgen::generate!({
@@ -18,69 +19,6 @@ use wasmcp::tool::logging::{self, Level as LogLevel};
 use wasmcp::tool::types::AccessLevel;
 
 const DEFAULT_OMLX_BASE_URL: &str = "http://127.0.0.1:8000";
-
-/// Longest part of an error answer that is passed on. The host limits only successful outputs.
-const MAX_ERROR_BODY: usize = 2048;
-
-/// Returns the base address without `/v1` and whether it is a loopback address.
-///
-/// Strict on purpose: the host parses the final URL again, and both must see the same target.
-fn parse_base_url(raw: &str) -> Result<(String, bool), SdkToolError> {
-    let invalid = || {
-        SdkToolError::permanent(
-            "INVALID_CONFIG",
-            "host config key `omlx_base_url` must be an http:// or https:// address without user name, query, fragment, backslash or spaces",
-        )
-    };
-    let url = raw.trim();
-    let url = if url.is_empty() {
-        DEFAULT_OMLX_BASE_URL
-    } else {
-        url
-    };
-    if url
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '?' | '#' | '@'))
-    {
-        return Err(invalid());
-    }
-    let (scheme, rest) = url.split_once("://").ok_or_else(invalid)?;
-    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
-        return Err(invalid());
-    }
-    let authority = rest.split('/').next().unwrap_or_default();
-    let (host, port) = match authority.strip_prefix('[') {
-        Some(v6) => v6.split_once(']').ok_or_else(invalid)?,
-        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
-    };
-    let port_ok = port.is_empty()
-        || port
-            .strip_prefix(':')
-            .is_some_and(|p| p.parse::<u16>().is_ok());
-    if host.is_empty() || !port_ok {
-        return Err(invalid());
-    }
-    let loopback = host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    // Other clients expect the address with `/v1`; the paths below contain it already.
-    let base = url.trim_end_matches('/');
-    let base = base.strip_suffix("/v1").unwrap_or(base);
-    Ok((base.trim_end_matches('/').to_owned(), loopback))
-}
-
-/// Cuts an error answer at a character boundary.
-fn shorten(body: &str) -> String {
-    if body.len() <= MAX_ERROR_BODY {
-        return body.to_owned();
-    }
-    let mut end = MAX_ERROR_BODY;
-    while !body.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}... [truncated]", &body[..end])
-}
 
 /// Encodes a model name as exactly one path segment, so that it cannot address another endpoint.
 fn path_segment(model: &str) -> Result<String, SdkToolError> {
@@ -103,12 +41,17 @@ fn path_segment(model: &str) -> Result<String, SdkToolError> {
 }
 
 fn omlx_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value, SdkToolError> {
-    let (base, loopback) = parse_base_url(&config::get("omlx_base_url").unwrap_or_default())?;
-    let url = format!("{base}{path}");
+    let base = config::get("omlx_base_url")
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_OMLX_BASE_URL.to_owned());
+    let base = BaseUrl::parse("omlx_base_url", &base)?;
+    // Other clients expect the address with `/v1`; the paths below contain it already.
+    let root = base.without_path_suffix("/v1");
+    let url = format!("{root}{path}");
     logging::log(LogLevel::Info, &format!("omlx-connect {method} {path}"));
 
     let has_api_key = config::is_set("omlx_api_key");
-    if !has_api_key && !loopback {
+    if !has_api_key && !base.is_loopback() {
         return Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `omlx_api_key` required for an oMLX server that is not on a loopback address",
@@ -159,7 +102,7 @@ fn omlx_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value,
             format!(
                 "oMLX returned HTTP {}: {}",
                 resp.status,
-                shorten(&resp.body)
+                shorten_error_body(&resp.body)
             ),
         ));
     }
@@ -169,7 +112,7 @@ fn omlx_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value,
             format!(
                 "oMLX returned HTTP {}: {}",
                 resp.status,
-                shorten(&resp.body)
+                shorten_error_body(&resp.body)
             ),
         ));
     }

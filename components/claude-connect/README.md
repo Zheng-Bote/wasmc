@@ -12,6 +12,8 @@ Sandboxed **Anthropic Claude API** connector targeting **WASI Preview 2** (`wasm
   - **Required:** `anthropic_api_key` is enforced fail-closed in `cloud` mode (default) or for any non-loopback `anthropic_base_url`; optional for `local` loopback endpoints
   - **Optional:** `claude_mode` *(`"cloud"` default or `"local"`)*, `anthropic_api_key`, `anthropic_base_url` *(default `https://api.anthropic.com` in cloud, `http://127.0.0.1:11434` in local)*, `anthropic_version` *(default `2023-06-01`)*, `claude_default_model` *(default `claude-sonnet-4-20250514`)*
   - **Secret keys (`secret_keys`):** `anthropic_api_key` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host as `x-api-key` via `secret-headers`)
+  - **Address check (`anthropic_base_url`):** accepts only a plain `http://` or `https://` address without user name, query, fragment, backslash, control characters, or spaces; IPv6 hosts need brackets. Any other address fails with `INVALID_CONFIG` without a request and without repeating the value.
+  - **Error answers:** HTTP error answers from the server (`CLAUDE_UPSTREAM_ERROR`, `CLAUDE_UPSTREAM_TRANSIENT`) are cut to 2048 bytes.
 
 ## Exported Tools
 

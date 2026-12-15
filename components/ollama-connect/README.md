@@ -12,6 +12,8 @@ Sandboxed **Ollama REST API** connector targeting **WASI Preview 2** (`wasm32-wa
   - **Required:** none for local loopback (`ollama_api_key` is enforced fail-closed in `cloud` mode or for any non-loopback `ollama_base_url`)
   - **Optional:** `ollama_mode` *(`"local"` default or `"cloud"`)*, `ollama_base_url` *(default `http://127.0.0.1:11434` in local, `https://ollama.com` in cloud)*, `ollama_api_key` *(Bearer token)*, `ollama_default_model`, `ollama_embed_model`
   - **Secret keys (`secret_keys`):** `ollama_api_key` (unreadable via `config.get`; checked with `config.is-set` and inserted by the host as `Authorization: Bearer ...` via `secret-headers`)
+  - **Address check (`ollama_base_url`):** accepts only a plain `http://` or `https://` address without user name, query, fragment, backslash, control characters, or spaces; IPv6 hosts need brackets. Any other address fails with `INVALID_CONFIG` without a request and without repeating the value.
+  - **Error answers:** HTTP error answers from the server (`OLLAMA_UPSTREAM_ERROR`, `OLLAMA_UPSTREAM_TRANSIENT`) are cut to 2048 bytes.
 
 ## Exported Tools
 

@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+mod upstream;
+
 pub use schemars::{self, JsonSchema};
 pub use serde::{self, Deserialize, Serialize};
 pub use serde_json;
+pub use upstream::{BaseUrl, shorten_error_body};
 pub use wasmcp_sdk_macros::wasmcp_tool;
 
 /// Intrinsic safety access level mapped 1:1 to WIT `wasmcp:tool/types.access-level`.

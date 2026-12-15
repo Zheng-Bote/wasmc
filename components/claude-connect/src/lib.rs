@@ -1,7 +1,8 @@
 use serde_json::{Value, json};
 use wasmcp_sdk::{
-    AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
-    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, wasmcp_tool,
+    AccessLevel as SdkAccessLevel, BaseUrl, Deserialize, InvocationContext as SdkInvocationContext,
+    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, shorten_error_body,
+    wasmcp_tool,
 };
 
 wit_bindgen::generate!({
@@ -42,25 +43,6 @@ fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, S
     }
 }
 
-fn is_loopback_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    let without_scheme = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .unwrap_or(trimmed);
-    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
-    };
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "localhost" | "::1"
-    )
-}
-
 fn anthropic_request(
     method: &str,
     path: &str,
@@ -68,14 +50,14 @@ fn anthropic_request(
 ) -> Result<Value, SdkToolError> {
     let mode = parse_mode("claude_mode", ConnectorMode::Cloud)?;
     let base = config::get("anthropic_base_url")
-        .map(|s| s.trim().trim_end_matches('/').to_owned())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| match mode {
             ConnectorMode::Cloud => DEFAULT_CLOUD_ANTHROPIC_BASE_URL.to_owned(),
             ConnectorMode::Local => DEFAULT_LOCAL_ANTHROPIC_BASE_URL.to_owned(),
         });
+    let base = BaseUrl::parse("anthropic_base_url", &base)?;
     let has_api_key = config::is_set("anthropic_api_key");
-    if !has_api_key && (mode == ConnectorMode::Cloud || !is_loopback_url(&base)) {
+    if !has_api_key && (mode == ConnectorMode::Cloud || !base.is_loopback()) {
         return Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `anthropic_api_key` required for cloud/remote Anthropic endpoints",
@@ -85,7 +67,7 @@ fn anthropic_request(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_ANTHROPIC_VERSION.to_owned());
 
-    let url = format!("{base}{path}");
+    let url = format!("{}{path}", base.as_str());
     logging::log(LogLevel::Info, &format!("claude-connect {method} {path}"));
 
     let mut headers = vec![
@@ -134,13 +116,21 @@ fn anthropic_request(
     if resp.status == 429 || resp.status == 529 || resp.status >= 500 {
         return Err(SdkToolError::retryable(
             "CLAUDE_UPSTREAM_TRANSIENT",
-            format!("Anthropic API returned HTTP {}: {}", resp.status, resp.body),
+            format!(
+                "Anthropic API returned HTTP {}: {}",
+                resp.status,
+                shorten_error_body(&resp.body)
+            ),
         ));
     }
     if resp.status >= 400 {
         return Err(SdkToolError::permanent(
             "CLAUDE_UPSTREAM_ERROR",
-            format!("Anthropic API returned HTTP {}: {}", resp.status, resp.body),
+            format!(
+                "Anthropic API returned HTTP {}: {}",
+                resp.status,
+                shorten_error_body(&resp.body)
+            ),
         ));
     }
 

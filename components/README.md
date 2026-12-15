@@ -134,8 +134,9 @@ Use `#[wasmcp_tool(...)]` so `get-tools()` serves as the **Single Source of Trut
 ```rust
 use serde_json::Value;
 use wasmcp_sdk::{
-    AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
-    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, wasmcp_tool,
+    AccessLevel as SdkAccessLevel, BaseUrl, Deserialize, InvocationContext as SdkInvocationContext,
+    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, shorten_error_body,
+    wasmcp_tool,
 };
 
 wit_bindgen::generate!({
@@ -181,10 +182,12 @@ fn my_ping(ctx: &SdkInvocationContext, input: PingInput) -> Result<PingOutput, S
     let base = config::get("my_base_url")
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "https://api.example.com".to_owned());
+    // Strict check: connector and host must see the same target
+    let base = BaseUrl::parse("my_base_url", &base)?;
     let has_api_key = config::is_set("my_api_key");
 
     // Fail-closed auth on non-loopback/cloud targets
-    if !has_api_key && !base.starts_with("http://127.0.0.1") && !base.starts_with("http://localhost") {
+    if !has_api_key && !base.is_loopback() {
         return Err(SdkToolError::permanent("MISSING_CONFIG", "missing `my_api_key` for cloud endpoint"));
     }
 
@@ -202,7 +205,7 @@ fn my_ping(ctx: &SdkInvocationContext, input: PingInput) -> Result<PingOutput, S
 
     let resp = http::send(&HttpRequest {
         method: "GET".into(),
-        url: format!("{base}/ping"),
+        url: format!("{}/ping", base.as_str()),
         headers,
         secret_headers,
         body: None,
@@ -210,11 +213,13 @@ fn my_ping(ctx: &SdkInvocationContext, input: PingInput) -> Result<PingOutput, S
     })
     .map_err(|e| SdkToolError::retryable("MY_HTTP_ERROR", e))?;
 
+    // The host limits only successful outputs
+    let detail = format!("HTTP {}: {}", resp.status, shorten_error_body(&resp.body));
     if resp.status == 429 || resp.status >= 500 {
-        return Err(SdkToolError::retryable("MY_UPSTREAM_TRANSIENT", format!("HTTP {}", resp.status)));
+        return Err(SdkToolError::retryable("MY_UPSTREAM_TRANSIENT", detail));
     }
     if resp.status >= 400 {
-        return Err(SdkToolError::permanent("MY_UPSTREAM_ERROR", format!("HTTP {}", resp.status)));
+        return Err(SdkToolError::permanent("MY_UPSTREAM_ERROR", detail));
     }
 
     let reply = serde_json::from_str(&resp.body)
@@ -230,6 +235,7 @@ fn my_ping(ctx: &SdkInvocationContext, input: PingInput) -> Result<PingOutput, S
 - **Keep secrets out of guest memory:** Declare credential keys in `[config] secret_keys`, check presence with `config::is_set`, and pass credentials in `HttpRequest.secret_headers` (`SecretFormat::Prefixed` or `SecretFormat::Basic`). Never put secrets in tool schemas or arguments; `wasmcp validate` hints if a credential-shaped key is missing from `secret_keys`.
 - **Host-side redaction:** The host redacts inserted secrets from HTTP response headers, response bodies, errors, and `stderr` telemetry before they reach the component or caller. Guest-side scrubbing is unnecessary for `secret_keys`.
 - **Support both Local & Cloud modes:** Declare a `<prefix>_mode` (`"local"` | `"cloud"`) key, allow zero-auth on loopback (`127.0.0.1`, `localhost`, `[::1]`) when appropriate, and fail closed with permanent `MISSING_CONFIG` on non-loopback/cloud endpoints.
+- **Check addresses with `BaseUrl`:** Never compare URL prefixes yourself: `http://127.0.0.1.example.com` starts like a loopback address. `BaseUrl::parse` refuses ambiguous addresses with `INVALID_CONFIG`, and `is_loopback()` judges the parsed host. Cut error answers with `shorten_error_body`.
 - **Classify errors accurately:** Return `SdkToolError::retryable(...)` for network timeouts and HTTP `429`/`5xx`; return `SdkToolError::permanent(...)` for input validation, missing config, and HTTP `4xx`.
 - **Mark safety hints honestly:** Set `access = "destructive"` and `requires_approval = true` for irreversible operations (enabling host HITL confirmation) and `supports_dry_run = true` on mutating tools.
 
