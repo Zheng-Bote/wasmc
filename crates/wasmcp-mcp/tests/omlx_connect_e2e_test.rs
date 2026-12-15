@@ -45,12 +45,19 @@ fn manifest_path() -> PathBuf {
     repo("components/omlx-connect/manifest.toml")
 }
 
+/// The release build, because the fuel limit is meant for it.
 fn wasm() -> &'static Path {
     static WASM: OnceLock<PathBuf> = OnceLock::new();
     WASM.get_or_init(|| {
         let target = repo("target/wasm-components");
         let out = Command::new("cargo")
-            .args(["build", "--target", "wasm32-wasip2", "--manifest-path"])
+            .args([
+                "build",
+                "--release",
+                "--target",
+                "wasm32-wasip2",
+                "--manifest-path",
+            ])
             .arg(repo("components/omlx-connect/Cargo.toml"))
             .arg("--target-dir")
             .arg(&target)
@@ -61,7 +68,7 @@ fn wasm() -> &'static Path {
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
-        target.join("wasm32-wasip2/debug/wasmcp_omlx_connect.wasm")
+        target.join("wasm32-wasip2/release/wasmcp_omlx_connect.wasm")
     })
 }
 
@@ -92,6 +99,24 @@ async fn answer(
             );
         }
         Some("busy") => return (StatusCode::SERVICE_UNAVAILABLE, "busy".to_owned()),
+        Some("limited") => return (StatusCode::TOO_MANY_REQUESTS, "ü".repeat(100_000)),
+        Some("no-message") => return ok(json!({ "choices": [{}] })),
+        Some("no-vector") => return ok(json!({ "data": [{ "index": 0 }] })),
+        Some("text-vector") => {
+            return ok(json!({ "data": [{ "index": 0, "embedding": "AAAA" }] }));
+        }
+        Some("same-index") => {
+            let entry = json!({ "index": 0, "embedding": [0.5] });
+            return ok(json!({ "data": [entry, entry] }));
+        }
+        Some("large") => {
+            let vector: Vec<f64> = (1..=1024).map(|i| f64::from(i) / 92_821.0).collect();
+            let count = body["input"].as_array().expect("input").len();
+            let data: Vec<_> = (0..count)
+                .map(|i| json!({ "index": i, "embedding": vector }))
+                .collect();
+            return ok(json!({ "data": data }));
+        }
         Some("broken") => return (StatusCode::OK, "<html>".to_owned()),
         Some("empty") => return ok(json!({ "choices": [], "data": [] })),
         _ => {}
@@ -427,10 +452,80 @@ fn test_omlx_key_is_inserted_by_the_host() {
         }
         assert!(!host.sink.lines().join("\n").contains(KEY));
 
-        let host = Host::start(&[("omlx_base_url", "https://omlx.example.com")]).await;
-        let (err, retryable) = host.fails("omlx_list_models", json!({})).await;
-        assert!(err.contains("MISSING_CONFIG") && !retryable, "{err}");
-        assert!(err.contains("omlx_api_key"), "{err}");
+        for url in [
+            "https://omlx.example.com",
+            "http://localhost.:8000",
+            "http://127.0.0.1.example.com:8000",
+        ] {
+            let host = Host::start(&[("omlx_base_url", url)]).await;
+            let (err, retryable) = host.fails("omlx_list_models", json!({})).await;
+            assert!(err.contains("MISSING_CONFIG") && !retryable, "{url}: {err}");
+            assert!(err.contains("omlx_api_key"), "{err}");
+        }
+    });
+}
+
+// omlx-connect AC-4: connector and host see the same target for every accepted base URL
+#[test]
+fn test_omlx_base_url_is_strict() {
+    block_on(async {
+        for url in ["HTTP://{addr}", "http://{addr}//v1/", " http://{addr}/ "] {
+            let host = Host::start(&[("omlx_base_url", url)]).await;
+            host.ok("omlx_list_models", json!({})).await;
+            assert_eq!(host.take_requests()[0].0, "GET /v1/models", "{url}");
+        }
+        for url in [
+            "http://remote.example:8000\\@127.0.0.1",
+            "http://127.0.0.1@remote.example:8000",
+            "http://{addr}/admin#",
+            "http://{addr}?x=1",
+            "http://{addr}/a b",
+            "http://[::1",
+            "http://[::1]x:8000",
+            "http://127.0.0.1:port",
+            "http://:8000",
+            "ftp://{addr}",
+            "{addr}",
+            "/v1",
+        ] {
+            let host = Host::start(&[("omlx_base_url", url)]).await;
+            let (err, retryable) = host.fails("omlx_list_models", json!({})).await;
+            assert!(err.contains("INVALID_CONFIG") && !retryable, "{url}: {err}");
+            assert!(host.take_requests().is_empty(), "{url}");
+        }
+        // Loopback without a key: only the allowlist of the host stops these.
+        for url in ["http://[::1]:9", "http://[0:0:0:0:0:0:0:1]:9"] {
+            let host = Host::start(&[("omlx_base_url", url)]).await;
+            let (err, _) = host.fails("omlx_list_models", json!({})).await;
+            assert!(err.contains("--allow-outbound"), "{url}: {err}");
+        }
+    });
+}
+
+// omlx-connect AC-2: embeddings close to the output limit fit into the fuel limit
+#[test]
+fn test_omlx_large_embeddings_fit_into_limits() {
+    block_on(async {
+        let host = Host::start(&[BASE]).await;
+        let texts = vec!["text"; 11];
+        let out = host
+            .ok("omlx_embed", json!({ "texts": texts, "model": "large" }))
+            .await;
+        assert_eq!(
+            out["embeddings"][10].as_array().expect("vector").len(),
+            1024
+        );
+        let size = out.to_string().len();
+        assert!((200_000..262_144).contains(&size), "{size}");
+        // At least a third of the fuel stays in reserve.
+        let fuel = host
+            .sink
+            .lines()
+            .iter()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok()?["fuel_consumed"].as_u64())
+            .max()
+            .expect("fuel");
+        assert!(fuel < 40_000_000, "{fuel} for {size} bytes");
     });
 }
 
@@ -473,6 +568,42 @@ fn test_omlx_error_codes() {
             ),
             ("omlx_chat", chat("missing"), "OMLX_UPSTREAM_ERROR", false),
             ("omlx_chat", chat("busy"), "OMLX_UPSTREAM_TRANSIENT", true),
+            (
+                "omlx_chat",
+                chat("limited"),
+                "OMLX_UPSTREAM_TRANSIENT",
+                true,
+            ),
+            (
+                "omlx_chat",
+                chat("no-message"),
+                "OMLX_INVALID_RESPONSE",
+                false,
+            ),
+            (
+                "omlx_embed",
+                json!({ "texts": ["a"], "model": "no-vector" }),
+                "OMLX_INVALID_RESPONSE",
+                false,
+            ),
+            (
+                "omlx_embed",
+                json!({ "texts": ["a"], "model": "text-vector" }),
+                "OMLX_INVALID_RESPONSE",
+                false,
+            ),
+            (
+                "omlx_embed",
+                json!({ "texts": ["a", "b"], "model": "same-index" }),
+                "OMLX_INVALID_RESPONSE",
+                false,
+            ),
+            (
+                "omlx_rerank",
+                json!({ "query": " ", "documents": ["a"], "model": "m" }),
+                "INVALID_INPUT",
+                false,
+            ),
             ("omlx_chat", chat("broken"), "OMLX_INVALID_RESPONSE", false),
             ("omlx_chat", chat("empty"), "OMLX_INVALID_RESPONSE", false),
             (
@@ -485,11 +616,32 @@ fn test_omlx_error_codes() {
             let (err, got) = host.fails(tool, input).await;
             assert!(err.contains(code), "{code}: {err}");
             assert_eq!(got, retryable, "{code}");
+            assert!(err.len() < 5000, "{code}: {} bytes", err.len());
         }
         // Nothing listens on the discard port; the allowlist refuses it before that.
         let host = Host::start(&[("omlx_base_url", "http://127.0.0.1:9")]).await;
-        let (err, _) = host.fails("omlx_list_models", json!({})).await;
+        let (err, retryable) = host.fails("omlx_list_models", json!({})).await;
+        assert!(err.contains("OMLX_HTTP_ERROR") && retryable, "{err}");
         assert!(err.contains("--allow-outbound"), "{err}");
+        host.take_requests();
+        for (tool, input) in [
+            (
+                "omlx_chat",
+                json!({ "prompt": "x", "model": "m", "max_tokens": 0 }),
+            ),
+            (
+                "omlx_embed",
+                json!({ "texts": ["a"], "model": "m", "dimensions": 0 }),
+            ),
+            (
+                "omlx_rerank",
+                json!({ "query": "q", "documents": ["a"], "model": "m", "top_n": 0 }),
+            ),
+        ] {
+            let (_, retryable) = host.fails(tool, input).await;
+            assert!(!retryable, "{tool}");
+        }
+        assert!(host.take_requests().is_empty());
     });
 }
 

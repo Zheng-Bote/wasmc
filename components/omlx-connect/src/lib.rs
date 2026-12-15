@@ -1,3 +1,5 @@
+use std::num::NonZeroU32;
+
 use serde_json::{Value, json};
 use wasmcp_sdk::{
     AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
@@ -17,16 +19,67 @@ use wasmcp::tool::types::AccessLevel;
 
 const DEFAULT_OMLX_BASE_URL: &str = "http://127.0.0.1:8000";
 
-fn omlx_base_url() -> String {
-    let configured = config::get("omlx_base_url").unwrap_or_default();
-    let base = configured.trim().trim_end_matches('/');
-    // Other clients expect the address with `/v1`; the paths below contain it already.
-    let base = base.strip_suffix("/v1").unwrap_or(base);
-    if base.is_empty() {
-        DEFAULT_OMLX_BASE_URL.to_owned()
+/// Longest part of an error answer that is passed on. The host limits only successful outputs.
+const MAX_ERROR_BODY: usize = 2048;
+
+/// Returns the base address without `/v1` and whether it is a loopback address.
+///
+/// Strict on purpose: the host parses the final URL again, and both must see the same target.
+fn parse_base_url(raw: &str) -> Result<(String, bool), SdkToolError> {
+    let invalid = || {
+        SdkToolError::permanent(
+            "INVALID_CONFIG",
+            "host config key `omlx_base_url` must be an http:// or https:// address without user name, query, fragment, backslash or spaces",
+        )
+    };
+    let url = raw.trim();
+    let url = if url.is_empty() {
+        DEFAULT_OMLX_BASE_URL
     } else {
-        base.to_owned()
+        url
+    };
+    if url
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '?' | '#' | '@'))
+    {
+        return Err(invalid());
     }
+    let (scheme, rest) = url.split_once("://").ok_or_else(invalid)?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(invalid());
+    }
+    let authority = rest.split('/').next().unwrap_or_default();
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => v6.split_once(']').ok_or_else(invalid)?,
+        None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
+    };
+    let port_ok = port.is_empty()
+        || port
+            .strip_prefix(':')
+            .is_some_and(|p| p.parse::<u16>().is_ok());
+    if host.is_empty() || !port_ok {
+        return Err(invalid());
+    }
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    // Other clients expect the address with `/v1`; the paths below contain it already.
+    let base = url.trim_end_matches('/');
+    let base = base.strip_suffix("/v1").unwrap_or(base);
+    Ok((base.trim_end_matches('/').to_owned(), loopback))
+}
+
+/// Cuts an error answer at a character boundary.
+fn shorten(body: &str) -> String {
+    if body.len() <= MAX_ERROR_BODY {
+        return body.to_owned();
+    }
+    let mut end = MAX_ERROR_BODY;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}... [truncated]", &body[..end])
 }
 
 /// Encodes a model name as exactly one path segment, so that it cannot address another endpoint.
@@ -49,32 +102,13 @@ fn path_segment(model: &str) -> Result<String, SdkToolError> {
     Ok(out)
 }
 
-fn is_loopback_url(url: &str) -> bool {
-    let trimmed = url.trim();
-    let without_scheme = trimmed
-        .strip_prefix("http://")
-        .or_else(|| trimmed.strip_prefix("https://"))
-        .unwrap_or(trimmed);
-    let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        rest.split(']').next().unwrap_or("")
-    } else {
-        host_port.split(':').next().unwrap_or("")
-    };
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "127.0.0.1" | "localhost" | "::1"
-    )
-}
-
 fn omlx_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value, SdkToolError> {
-    let base = omlx_base_url();
+    let (base, loopback) = parse_base_url(&config::get("omlx_base_url").unwrap_or_default())?;
     let url = format!("{base}{path}");
     logging::log(LogLevel::Info, &format!("omlx-connect {method} {path}"));
 
     let has_api_key = config::is_set("omlx_api_key");
-    if !has_api_key && !is_loopback_url(&base) {
+    if !has_api_key && !loopback {
         return Err(SdkToolError::permanent(
             "MISSING_CONFIG",
             "missing host config key `omlx_api_key` required for an oMLX server that is not on a loopback address",
@@ -122,13 +156,21 @@ fn omlx_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value,
     if resp.status == 429 || resp.status >= 500 {
         return Err(SdkToolError::retryable(
             "OMLX_UPSTREAM_TRANSIENT",
-            format!("oMLX returned HTTP {}: {}", resp.status, resp.body),
+            format!(
+                "oMLX returned HTTP {}: {}",
+                resp.status,
+                shorten(&resp.body)
+            ),
         ));
     }
     if resp.status >= 400 {
         return Err(SdkToolError::permanent(
             "OMLX_UPSTREAM_ERROR",
-            format!("oMLX returned HTTP {}: {}", resp.status, resp.body),
+            format!(
+                "oMLX returned HTTP {}: {}",
+                resp.status,
+                shorten(&resp.body)
+            ),
         ));
     }
 
@@ -182,17 +224,18 @@ fn resolve_model(
     ))
 }
 
-/// Takes the list of the OpenAI-compatible response format.
-fn data_list(raw: &Value, field: &str) -> Result<Vec<Value>, SdkToolError> {
-    raw.get(field)
-        .and_then(Value::as_array)
-        .cloned()
-        .ok_or_else(|| {
-            SdkToolError::permanent(
-                "OMLX_INVALID_RESPONSE",
-                format!("oMLX response has no list `{field}`"),
-            )
-        })
+/// Moves a list out of the answer and reads its entries. Moving saves a copy of long lists.
+fn take_list<T: serde::de::DeserializeOwned>(
+    raw: &mut Value,
+    field: &str,
+) -> Result<Vec<T>, SdkToolError> {
+    let list = raw.get_mut(field).map(Value::take).unwrap_or_default();
+    serde_json::from_value(list).map_err(|e| {
+        SdkToolError::permanent(
+            "OMLX_INVALID_RESPONSE",
+            format!("unexpected `{field}` in the oMLX response: {e}"),
+        )
+    })
 }
 
 fn usage(raw: &Value, field: &str) -> Option<u64> {
@@ -208,6 +251,11 @@ fn response_model(raw: &Value, requested: String) -> String {
 #[derive(Deserialize, JsonSchema)]
 struct EmptyInput {}
 
+#[derive(Deserialize)]
+struct ModelEntry {
+    id: String,
+}
+
 #[derive(Serialize, JsonSchema)]
 struct OmlxListModelsOutput {
     service: String,
@@ -221,12 +269,12 @@ struct OmlxListModelsOutput {
     open_world = true
 )]
 fn omlx_list_models(_input: EmptyInput) -> Result<OmlxListModelsOutput, SdkToolError> {
-    let raw = omlx_request("GET", "/v1/models", None)?;
+    let mut raw = omlx_request("GET", "/v1/models", None)?;
     Ok(OmlxListModelsOutput {
         service: "omlx".to_owned(),
-        models: data_list(&raw, "data")?
-            .iter()
-            .filter_map(|m| m.get("id")?.as_str().map(ToOwned::to_owned))
+        models: take_list::<ModelEntry>(&mut raw, "data")?
+            .into_iter()
+            .map(|m| m.id)
             .collect(),
     })
 }
@@ -272,17 +320,8 @@ struct OmlxModelStatusOutput {
     open_world = true
 )]
 fn omlx_model_status(_input: EmptyInput) -> Result<OmlxModelStatusOutput, SdkToolError> {
-    let raw = omlx_request("GET", "/v1/models/status", None)?;
-    let models = data_list(&raw, "models")?
-        .into_iter()
-        .map(serde_json::from_value)
-        .collect::<Result<_, _>>()
-        .map_err(|e| {
-            SdkToolError::permanent(
-                "OMLX_INVALID_RESPONSE",
-                format!("oMLX returned an unexpected model status: {e}"),
-            )
-        })?;
+    let mut raw = omlx_request("GET", "/v1/models/status", None)?;
+    let models = take_list(&mut raw, "models")?;
     Ok(OmlxModelStatusOutput {
         service: "omlx".to_owned(),
         memory_limit: raw.get("final_ceiling").and_then(Value::as_u64),
@@ -367,13 +406,28 @@ struct OmlxChatInput {
     temperature: Option<f64>,
     /// Optional maximum number of generated tokens, including reasoning.
     #[serde(default)]
-    max_tokens: Option<u32>,
+    max_tokens: Option<NonZeroU32>,
     /// Switch the reasoning of the model on or off (default: setting of the model).
     #[serde(default)]
     enable_thinking: Option<bool>,
     /// Force a JSON object as answer when true.
     #[serde(default)]
     json: Option<bool>,
+}
+
+#[derive(Deserialize)]
+struct ChatChoice {
+    message: ChatMessage,
+    #[serde(default)]
+    finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ChatMessage {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    reasoning_content: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -436,31 +490,24 @@ fn omlx_chat(
         });
     }
 
-    let raw = omlx_request("POST", "/v1/chat/completions", Some(&payload))?;
-    let choices = data_list(&raw, "choices")?;
-    let Some(choice) = choices.first() else {
+    let mut raw = omlx_request("POST", "/v1/chat/completions", Some(&payload))?;
+    let Some(choice) = take_list::<ChatChoice>(&mut raw, "choices")?
+        .into_iter()
+        .next()
+    else {
         return Err(SdkToolError::permanent(
             "OMLX_INVALID_RESPONSE",
             "oMLX response contains no answer",
         ));
     };
-    let message = |field: &str| {
-        choice
-            .get("message")?
-            .get(field)?
-            .as_str()
-            .map(ToOwned::to_owned)
-    };
     Ok(OmlxChatOutput {
         service: "omlx".to_owned(),
         model: response_model(&raw, model),
         dry_run: false,
-        text: message("content").unwrap_or_default(),
-        reasoning: message("reasoning_content").filter(|s| !s.is_empty()),
-        finish_reason: choice
-            .get("finish_reason")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned),
+        // Empty if `max_tokens` ended the answer during the reasoning.
+        text: choice.message.content.unwrap_or_default(),
+        reasoning: choice.message.reasoning_content.filter(|s| !s.is_empty()),
+        finish_reason: choice.finish_reason,
         prompt_tokens: usage(&raw, "prompt_tokens"),
         completion_tokens: usage(&raw, "completion_tokens"),
     })
@@ -485,7 +532,13 @@ struct OmlxEmbedInput {
     model: Option<String>,
     /// Optional number of vector dimensions, if the model supports it.
     #[serde(default)]
-    dimensions: Option<u32>,
+    dimensions: Option<NonZeroU32>,
+}
+
+#[derive(Deserialize)]
+struct EmbedEntry {
+    index: usize,
+    embedding: Vec<f64>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -493,7 +546,7 @@ struct OmlxEmbedOutput {
     service: String,
     model: String,
     /// One vector for each text, in the order of the input.
-    embeddings: Vec<Value>,
+    embeddings: Vec<Vec<f64>>,
     prompt_tokens: Option<u64>,
 }
 
@@ -510,22 +563,24 @@ fn omlx_embed(input: OmlxEmbedInput) -> Result<OmlxEmbedOutput, SdkToolError> {
     if let Some(dimensions) = input.dimensions {
         payload["dimensions"] = json!(dimensions);
     }
-    let raw = omlx_request("POST", "/v1/embeddings", Some(&payload))?;
-    let mut data = data_list(&raw, "data")?;
-    data.sort_by_key(|entry| entry.get("index").and_then(Value::as_u64));
-    if data.len() != input.texts.len() {
+    let mut raw = omlx_request("POST", "/v1/embeddings", Some(&payload))?;
+    let mut data: Vec<EmbedEntry> = take_list(&mut raw, "data")?;
+    data.sort_by_key(|entry| entry.index);
+    let complete = data.len() == input.texts.len()
+        && data
+            .iter()
+            .enumerate()
+            .all(|(i, entry)| entry.index == i && !entry.embedding.is_empty());
+    if !complete {
         return Err(SdkToolError::permanent(
             "OMLX_INVALID_RESPONSE",
-            "oMLX returned a different number of vectors than texts",
+            "oMLX did not return exactly one vector for each text",
         ));
     }
     Ok(OmlxEmbedOutput {
         service: "omlx".to_owned(),
         model: response_model(&raw, model),
-        embeddings: data
-            .iter_mut()
-            .map(|entry| entry["embedding"].take())
-            .collect(),
+        embeddings: data.into_iter().map(|entry| entry.embedding).collect(),
         prompt_tokens: usage(&raw, "prompt_tokens"),
     })
 }
@@ -541,7 +596,7 @@ struct OmlxRerankInput {
     model: Option<String>,
     /// Return only the best results.
     #[serde(default)]
-    top_n: Option<u32>,
+    top_n: Option<NonZeroU32>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -578,17 +633,8 @@ fn omlx_rerank(input: OmlxRerankInput) -> Result<OmlxRerankOutput, SdkToolError>
     if let Some(top_n) = input.top_n {
         payload["top_n"] = json!(top_n);
     }
-    let raw = omlx_request("POST", "/v1/rerank", Some(&payload))?;
-    let mut results: Vec<OmlxRerankResult> = data_list(&raw, "results")?
-        .into_iter()
-        .map(serde_json::from_value)
-        .collect::<Result<_, _>>()
-        .map_err(|e| {
-            SdkToolError::permanent(
-                "OMLX_INVALID_RESPONSE",
-                format!("oMLX returned an unexpected result: {e}"),
-            )
-        })?;
+    let mut raw = omlx_request("POST", "/v1/rerank", Some(&payload))?;
+    let mut results: Vec<OmlxRerankResult> = take_list(&mut raw, "results")?;
     results.sort_by(|a, b| b.relevance_score.total_cmp(&a.relevance_score));
     Ok(OmlxRerankOutput {
         service: "omlx".to_owned(),

@@ -7,13 +7,13 @@ Sandboxed **oMLX** connector targeting **WASI Preview 2** (`wasm32-wasip2`) and 
 - **WIT World:** `wasmcp:tool@0.4.0` (`wasmcp-http-tool`)
 - **Outbound Network Allowlist:** `["127.0.0.1:8000", "localhost:8000"]` (redirects blocked via `Policy::none()`; add other local ports or remote hosts with `wasmcp install --allow-outbound <host:port>`)
 - **Filesystem / State / Process:** all disabled (`process.execute = false`; risk class `L2`)
-- **Limits:** `timeout_ms = 300000`, `max_memory_mb = 64`, `max_fuel = 25_000_000`, `max_output_bytes = 262144`
+- **Limits:** `timeout_ms = 300000`, `max_memory_mb = 64`, `max_fuel = 60_000_000`, `max_output_bytes = 262144`
   - **Long timeout (`timeout_ms = 300000`, 5 minutes):** loading a large model takes about 1.4 seconds per GB and can exceed one minute, and the first `omlx_chat` call also loads the model if it is not loaded yet.
   - **Output limit (`max_output_bytes = 262144`, 256 KiB):** sized for long embedding vectors returned by `omlx_embed`.
 - **Host Config (`wasmcp:config`):**
   - **Required:** none on loopback addresses (`127.0.0.1`, `localhost`, `::1`); `omlx_api_key` is required fail-closed for any non-loopback `omlx_base_url`
   - **Optional:**
-    - `omlx_base_url` *(default `http://127.0.0.1:8000`; a trailing `/v1` is stripped because tool paths already include `/v1`)*
+    - `omlx_base_url` *(default `http://127.0.0.1:8000`; a trailing `/v1` is stripped because tool paths already include `/v1`; only `http`/`https` without user name, query, fragment, backslash, or spaces)*
     - `omlx_api_key` *(Bearer token; optional on loopback, required elsewhere)*
     - `omlx_default_model` *(fallback model for `omlx_chat`, and for `omlx_embed` / `omlx_rerank` when their own key is unset)*
     - `omlx_embed_model` *(fallback model for `omlx_embed`)*
@@ -38,7 +38,9 @@ Notes:
 - `omlx_model_status` returns selected fields only (`memory_limit`, `memory_used`, and per-model state/size/context fields) and omits host file paths.
 - `omlx_load_model` and `omlx_unload_model` percent-encode `model` as one path segment and reject `.` and `..`. `omlx_unload_model` removes the model from memory while keeping its files installed. oMLX confirms the request at once and frees the memory shortly afterwards, so check the result with `omlx_model_status`. If the model is not loaded, oMLX answers with HTTP 400 (`OMLX_UPSTREAM_ERROR`, "Model not loaded").
 - `omlx_chat` sends `stream: false`, maps `json: true` to `response_format: { "type": "json_object" }`, and returns `reasoning` separately if the model provides it.
-- `omlx_embed` sends `encoding_format: "float"` and returns vectors in input order.
+- `omlx_embed` sends `encoding_format: "float"` and returns vectors in input order. One call fits about 11 vectors with 1024 dimensions into the output limit; split larger lists.
+- `omlx_embed`, `omlx_rerank`, and `omlx_chat` can make oMLX load a model that is not in memory yet, also under a `read_only` profile in the case of the first two.
+- Over `http://` to a remote host, the key and all texts travel unencrypted.
 - `omlx_rerank` sends `return_documents: false` and returns `{ index, relevance_score }` sorted best score first.
 
 ## Build & Install
@@ -165,8 +167,9 @@ wasmcp call omlx_rerank \
 |---|---|---|
 | `INVALID_INPUT` | `false` | Empty `model`, `prompt`, `query`, `texts`, or `documents`, blank list item, or `.` / `..` as model name |
 | `MISSING_MODEL` | `false` | No `model` argument and no configured fallback model key |
+| `INVALID_CONFIG` | `false` | `omlx_base_url` is not a plain `http://` or `https://` address |
 | `MISSING_CONFIG` | `false` | `omlx_api_key` is not set for a non-loopback `omlx_base_url` |
-| `OMLX_UPSTREAM_ERROR` | `false` | oMLX returned HTTP `4xx` (other than `429`) |
+| `OMLX_UPSTREAM_ERROR` | `false` | oMLX returned HTTP `4xx` (other than `429`); the error text is cut to 2048 bytes |
 | `OMLX_INVALID_RESPONSE` | `false` | Non-JSON body, missing expected list or answer, unexpected schema, or mismatched embedding count |
 | `OMLX_HTTP_ERROR` | `true` | Transport error, timeout, or host egress refusal |
 | `OMLX_UPSTREAM_TRANSIENT` | `true` | oMLX returned HTTP `429` or `5xx` |

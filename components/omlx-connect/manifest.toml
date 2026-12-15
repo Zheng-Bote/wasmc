@@ -19,7 +19,8 @@ execute = false
 # Loading a large model can take more than a minute.
 timeout_ms = 300000
 max_memory_mb = 64
-max_fuel = 25_000_000
+# Enough to read and write embeddings up to max_output_bytes.
+max_fuel = 60_000_000
 max_output_bytes = 262144
 
 [config]
