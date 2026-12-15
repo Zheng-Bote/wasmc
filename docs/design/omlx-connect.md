@@ -40,6 +40,7 @@ Only the three model keys are in `workspace_overridable_keys`. There is no `omlx
 
 - The model name becomes one percent-encoded path segment. `.` and `..` are refused, because URL parsers resolve them even when encoded.
 - `omlx_model_status` returns selected fields only. The server also reports paths of the host, which agents do not need.
+- oMLX confirms an unload at once and frees the memory later. The tool does not wait; its description points to `omlx_model_status`.
 - `omlx_chat` sends `stream: false` and optionally `temperature`, `max_tokens`, `enable_thinking` and `response_format` (JSON mode). The reasoning text is returned in its own field.
 - `omlx_rerank` sends `return_documents: false`; the caller has the documents and gets index and score.
 - Load, unload and chat return the planned request in a dry run. The host also blocks HTTP in dry runs (ADR 0010).

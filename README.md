@@ -59,7 +59,7 @@ flowchart TD
     Runtime["crates/wasmcp-runtime<br/>Wasmtime 51 (On-Demand/Pooling) · SHA-256 + Ed25519 · Fresh Store · WASI P2 · SQLite, PostgreSQL & HTTP"]
     Remote["Remote MCP & A2A Peers<br/>(Streamable HTTP / JSON-RPC)"]
     Legacy["Legacy STDIO Bridge<br/>(Python / Node Subprocesses)"]
-    Comps["components/{filesystem,git,sqlite,postgres,memory,agy,opencode,claude,ollama,openrouter,ref-agent,ref-ts}"]
+    Comps["components/{filesystem,git,sqlite,postgres,memory,agy,opencode,claude,ollama,omlx,openrouter,ref-agent,ref-ts}"]
 
     Client --> MCP --> Policy --> Dispatch
     Dispatch --> Runtime --> Comps
@@ -139,6 +139,7 @@ Built-in component `workspace_overridable_keys`:
 | `claude-connect` | `claude_default_model`, `anthropic_version` |
 | `git` | `default_branch` |
 | `ollama-connect` | `ollama_default_model`, `ollama_embed_model` |
+| `omlx-connect` | `omlx_default_model`, `omlx_embed_model`, `omlx_rerank_model` |
 | `openrouter-connect` | `openrouter_default_model`, `openrouter_embed_model`, `openrouter_app_name` |
 | `ref-agent` | `agent_persona` |
 | `ref-ts` | `greeting_prefix` |
@@ -161,6 +162,7 @@ See [`components/README.md`](components/README.md) for the full component catalo
 | [`components/opencode-connect`](components/opencode-connect) | Rust | `opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_wait_session`, `opencode_list_permissions`, `opencode_create_session`, `opencode_send_prompt`, `opencode_set_model`, `opencode_interrupt_session`, `opencode_reply_permission`, `opencode_delete_session` | `wasmcp-http-tool` Local (`127.0.0.1:49374`) & Cloud (`--allow-outbound`) OpenCode V2 REST + Bearer/Basic Auth via `secret-headers`; `opencode_reply_permission` and `opencode_delete_session` require HITL |
 | [`components/claude-connect`](components/claude-connect) | Rust | `claude_list_models`, `claude_send_message`, `claude_count_tokens` | `wasmcp-http-tool` Cloud (`api.anthropic.com:443`) & Local (`127.0.0.1:11434`, other ports/proxies via `--allow-outbound`); `claude_send_message` supports `dry_run` |
 | [`components/ollama-connect`](components/ollama-connect) | Rust | `ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model` | `wasmcp-http-tool` Local (`127.0.0.1:11434`) & Cloud (`ollama.com:443`, other ports/proxies via `--allow-outbound`) Ollama REST API; `ollama_delete_model` is `destructive` + HITL |
+| [`components/omlx-connect`](components/omlx-connect) | Rust | `omlx_list_models`, `omlx_model_status`, `omlx_load_model`, `omlx_unload_model`, `omlx_chat`, `omlx_embed`, `omlx_rerank` | `wasmcp-http-tool` Local (`127.0.0.1:8000`, other ports/hosts via `--allow-outbound`) oMLX OpenAI-compatible API; `omlx_load_model`, `omlx_unload_model`, and `omlx_chat` support `dry_run` |
 | [`components/openrouter-connect`](components/openrouter-connect) | Rust | `openrouter_list_models`, `openrouter_get_key_info`, `openrouter_get_generation`, `openrouter_embeddings`, `openrouter_chat` | `wasmcp-http-tool` Cloud (`openrouter.ai:443`) & Local (`127.0.0.1:11434`, other ports/proxies via `--allow-outbound`) OpenAI-compatible gateway; `openrouter_chat` supports `dry_run` |
 | [`components/ref-agent`](components/ref-agent) | Rust | `triage_subagent` | Local `AgentTool` (`kind = "agent"`, `world wasmcp-agent`) proving `wasmcp:agent@0.2.0` isolation |
 | [`components/ref-ts`](components/ref-ts) | TypeScript | `ts_inspect_text`, `ts_format_note` | Non-Rust reference component via `@bytecodealliance/componentize-js` proving unmodified WIT portability |
@@ -172,7 +174,7 @@ See [`components/README.md`](components/README.md) for the full component catalo
 ```bash
 # 1. Build the host CLI and built-in wasm32-wasip2 components
 cargo build --release -p wasmcp-cli
-for comp in filesystem git sqlite postgres memory agy-connect opencode-connect claude-connect ollama-connect openrouter-connect ref-agent; do
+for comp in filesystem git sqlite postgres memory agy-connect opencode-connect claude-connect ollama-connect omlx-connect openrouter-connect ref-agent; do
   cargo build --release --manifest-path "components/$comp/Cargo.toml" \
     --target wasm32-wasip2 --target-dir target/wasm-components
 done
@@ -233,7 +235,7 @@ wasmcp secrets rm <name>
 
 `wasmcp sign` produces `wasmcp-v2` signatures over the binary **and** the canonical manifest (everything except `signature`), so a signed component's capabilities cannot be widened by editing its manifest. Older `wasmcp-v1` signatures (binary only) still install with a deprecation warning while `trusted_keys.toml` sets `require_signed = false`, and are rejected when it sets `require_signed = true`; re-sign them with `wasmcp sign`. The binding to the publisher is enforced only with `require_signed = true` and a trusted key; independently of that, a component installed with a `wasmcp-v2` signature is never replaced by an unsigned or v1-signed manifest of the same id unless it is removed first. A change to `trusted_keys.toml` takes effect on the next call, also in a running `wasmcp serve`.
 
-`wasmcp validate`, `wasmcp sign`, and every `wasmcp install` (with or without `--allow-outbound`) refuse invalid `permissions.network.outbound` entries; loading already-installed components intentionally skips that check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. `wasmcp validate` also prints a hint when a manifest declares a credential-shaped key (`_key`, `_token`, `_password`, `_secret`) outside `[config] secret_keys`. Built-in connectors ship concrete loopback ports (`11434` for `ollama-connect`, `claude-connect`, `openrouter-connect`; `49374` for `opencode-connect`; `[]` for `agy-connect`, whose `agy_address` port changes; cloud endpoints unchanged). Another local port requires `wasmcp install ... --allow-outbound 127.0.0.1:<port>` (named alongside `host:port` in egress refusals); loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) stay valid for development manifests and `--allow-outbound`. Already-installed components keep their manifest until reinstalled.
+`wasmcp validate`, `wasmcp sign`, and every `wasmcp install` (with or without `--allow-outbound`) refuse invalid `permissions.network.outbound` entries; loading already-installed components intentionally skips that check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. `wasmcp validate` also prints a hint when a manifest declares a credential-shaped key (`_key`, `_token`, `_password`, `_secret`) outside `[config] secret_keys`. Built-in connectors ship concrete loopback ports (`11434` for `ollama-connect`, `claude-connect`, `openrouter-connect`; `8000` for `omlx-connect`; `49374` for `opencode-connect`; `[]` for `agy-connect`, whose `agy_address` port changes; cloud endpoints unchanged). Another local port requires `wasmcp install ... --allow-outbound 127.0.0.1:<port>` (named alongside `host:port` in egress refusals); loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) stay valid for development manifests and `--allow-outbound`. Already-installed components keep their manifest until reinstalled.
 
 ### Component Risk Classes
 
@@ -428,6 +430,7 @@ The host runs components of `wasmcp:tool@0.4.0` (`wit/wasmcp-tool.wit`) and the 
 │   ├── opencode-connect/     # Built-in OpenCode V2 HTTP connector (Local & Cloud)
 │   ├── claude-connect/       # Built-in Anthropic Claude API connector (Cloud & Local)
 │   ├── ollama-connect/       # Built-in Ollama REST API connector (Local & Cloud)
+│   ├── omlx-connect/         # Built-in oMLX local model server connector (port 8000)
 │   ├── openrouter-connect/   # Built-in OpenRouter gateway connector (Cloud & Local)
 │   ├── ref-agent/            # Built-in local AgentTool reference component (wasmcp-agent)
 │   └── ref-ts/               # TypeScript reference component (@bytecodealliance/componentize-js)

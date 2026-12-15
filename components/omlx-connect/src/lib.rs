@@ -339,7 +339,7 @@ fn omlx_load_model(
 }
 
 #[wasmcp_tool(
-    description = "Remove an oMLX model from memory; its files stay installed (supports dry-run)",
+    description = "Ask oMLX to remove a model from memory; its files stay installed. The memory is freed shortly afterwards: check with omlx_model_status (supports dry-run)",
     access = "mutating",
     idempotent = true,
     open_world = true,

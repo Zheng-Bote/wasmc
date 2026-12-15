@@ -13,4 +13,4 @@ archive-after:
 - [x] AC-3 Load, unload and chat with dry run.
 - [x] AC-4 Key as secret header.
 - [x] AC-5 Error codes.
-- [ ] AC-6 Documentation (Agy), all quality and SDD gates.
+- [x] AC-6 Documentation (Agy), all quality and SDD gates.
