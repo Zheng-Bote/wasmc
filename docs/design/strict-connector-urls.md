@@ -13,7 +13,7 @@ archive-after:
 ## `BaseUrl::parse(key, raw)` (AC-1)
 
 - Trims surrounding whitespace, then refuses control characters, whitespace, `\`, `?`, `#` and `@` anywhere.
-- Requires `http://` or `https://` (any case), a host, and an optional port from 0 to 65535 made of digits only. IPv6 hosts need brackets.
+- Requires `http://` or `https://` (any case), a host, and an optional port from 0 to 65535 made of digits only. Brackets must contain a valid IPv6 address without a zone.
 - `is_loopback()`: the host is `localhost` (any case) or an IP address in the loopback range. Everything else counts as remote, also `localhost.` and short forms such as `127.1`.
 - `as_str()` has no trailing slashes; `origin()` is for logs and has no path.
 - The error is `INVALID_CONFIG` and names only the config key, because the value may contain a password.
@@ -22,7 +22,7 @@ archive-after:
 
 - An empty address still means the default of the mode. `agy_address` may still be `host:port`; the scheme is added before the check.
 - The rules for required credentials stay as they are: `cloud` mode always needs one, `local` mode needs one for remote addresses.
-- `omlx-connect` still removes a trailing `/v1`.
+- `omlx-connect` still removes a trailing `/v1` from the path, with `without_path_suffix`, which never changes the host.
 
 ## Compatibility
 

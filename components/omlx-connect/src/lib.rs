@@ -46,11 +46,7 @@ fn omlx_request(method: &str, path: &str, body: Option<&Value>) -> Result<Value,
         .unwrap_or_else(|| DEFAULT_OMLX_BASE_URL.to_owned());
     let base = BaseUrl::parse("omlx_base_url", &base)?;
     // Other clients expect the address with `/v1`; the paths below contain it already.
-    let root = base.as_str();
-    let root = root
-        .strip_suffix("/v1")
-        .unwrap_or(root)
-        .trim_end_matches('/');
+    let root = base.without_path_suffix("/v1");
     let url = format!("{root}{path}");
     logging::log(LogLevel::Info, &format!("omlx-connect {method} {path}"));
 

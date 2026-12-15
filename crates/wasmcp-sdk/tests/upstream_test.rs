@@ -17,6 +17,12 @@ fn test_base_url_refuses_ambiguous_addresses() {
         "http://127.0.0.1/a b",
         "http://127.0.0.1/a\tb",
         "http://[::1",
+        "http://[]",
+        "http://[127.0.0.1]:8000",
+        "http://[localhost]:8000",
+        "http://[remote.example]:8000",
+        "http://[::1%25lo0]:8000",
+        "http://::1",
         "http://[::1]x:8000",
         "http://127.0.0.1:port",
         "http://127.0.0.1:+80",
@@ -92,6 +98,17 @@ fn test_base_url_loopback_and_origin() {
         assert_eq!(base.as_str(), url);
         assert_eq!(base.origin(), origin);
     }
+    // Other spellings of loopback count as remote, so that a credential is required.
+    for raw in [
+        "http://127.1",
+        "http://2130706433",
+        "http://0x7f.0.0.1",
+        "http://[::ffff:127.0.0.1]",
+        "http://%6cocalhost",
+        "http://localhost\u{200b}",
+    ] {
+        assert!(!BaseUrl::parse("k", raw).expect(raw).is_loopback(), "{raw}");
+    }
 }
 
 // strict-connector-urls AC-3: long error answers are cut at a character boundary
@@ -101,4 +118,20 @@ fn test_error_bodies_are_shortened() {
     let cut = shorten_error_body(&format!("a{}", "ü".repeat(5000)));
     assert!(cut.len() < 2100, "{}", cut.len());
     assert!(cut.contains("truncated, 10001 bytes total"), "{cut}");
+}
+
+// strict-connector-urls AC-1: removing a path suffix never changes the host
+#[test]
+fn test_base_url_without_path_suffix() {
+    for (raw, expected) in [
+        ("http://127.0.0.1:8000/v1/", "http://127.0.0.1:8000"),
+        ("http://127.0.0.1:8000//v1", "http://127.0.0.1:8000"),
+        ("http://host/api/v1", "http://host/api"),
+        ("http://host/v2", "http://host/v2"),
+        ("http://v1", "http://v1"),
+        ("http://v1/v1", "http://v1"),
+    ] {
+        let base = BaseUrl::parse("k", raw).expect(raw);
+        assert_eq!(base.without_path_suffix("/v1"), expected, "{raw}");
+    }
 }

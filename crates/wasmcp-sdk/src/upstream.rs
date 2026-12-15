@@ -1,5 +1,7 @@
 //! Helpers for components that call a configurable HTTP server.
 
+use std::net::{Ipv4Addr, Ipv6Addr};
+
 use crate::ToolError;
 
 /// Longest part of an error answer that is passed on. The host limits only successful outputs.
@@ -41,9 +43,19 @@ impl BaseUrl {
             return Err(invalid());
         }
         let authority = rest.split('/').next().unwrap_or_default();
-        let (host, port) = match authority.strip_prefix('[') {
-            Some(v6) => v6.split_once(']').ok_or_else(invalid)?,
-            None => authority.split_at(authority.find(':').unwrap_or(authority.len())),
+        let (host, port, loopback) = match authority.strip_prefix('[') {
+            Some(v6) => {
+                let (host, port) = v6.split_once(']').ok_or_else(invalid)?;
+                let ip: Ipv6Addr = host.parse().map_err(|_| invalid())?;
+                (host, port, ip.is_loopback())
+            }
+            None => {
+                let (host, port) =
+                    authority.split_at(authority.find(':').unwrap_or(authority.len()));
+                let loopback = host.eq_ignore_ascii_case("localhost")
+                    || host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+                (host, port, loopback)
+            }
         };
         let port_ok = port.is_empty()
             || port
@@ -52,10 +64,6 @@ impl BaseUrl {
         if host.is_empty() || !port_ok {
             return Err(invalid());
         }
-        let loopback = host.eq_ignore_ascii_case("localhost")
-            || host
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
         Ok(Self {
             url: url.trim_end_matches('/').to_owned(),
             loopback,
@@ -66,6 +74,15 @@ impl BaseUrl {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.url
+    }
+
+    /// The address without `suffix` at the end of its path. The host is never changed.
+    #[must_use]
+    pub fn without_path_suffix(&self, suffix: &str) -> &str {
+        let (origin, path) = self.url.split_at(self.origin().len());
+        path.strip_suffix(suffix).map_or(&self.url, |rest| {
+            self.url[..origin.len() + rest.len()].trim_end_matches('/')
+        })
     }
 
     /// Whether the host is `localhost` or a loopback IP address.
