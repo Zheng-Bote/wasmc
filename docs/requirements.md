@@ -106,7 +106,7 @@ The following capabilities are explicitly excluded from the v0.1 MVP:
 
 ### Linux
 - `x86_64`
-- `ARM64`
+- `aarch64` (ARM64)
 
 ## Future
 - Windows
@@ -1062,7 +1062,7 @@ Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, te
 - `.cwasm` and manifest digest pinning with verify-on-load instead of per-call re-hashing, `0700` registry root, and signature payload covering the manifest digest (§7.4, §11.1, §11.3, ADR 0005)
 - Two-sided HITL decisions (confirm / reject), CSPRNG fail-closed nonces, and a local out-of-band CLI channel for STDIO mode over a Unix domain socket (`wasmcp approvals list | confirm | reject`, ADR 0008, ADR 0009) (done) (§10.2 layer 5)
 - Host resource bounds for stores, request bodies, and bridged frames (§10.3, ADR 0011) (done)
-- Concrete loopback ports in built-in connector manifests and outbound allowlist validation in `validate`/`sign`/`install` (§10.2 layer 6) (done); Linux `aarch64` added to the CI matrix (§5, §21)
+- Concrete loopback ports in built-in connector manifests and outbound allowlist validation in `validate`/`sign`/`install` (§10.2 layer 6) (done); Linux `aarch64` added to the CI matrix (§5, §21) (done)
 - Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006)
 - Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`), `secret:<name>` references, manifest `secret_keys`, constant-time token comparison via `subtle` (ADR 0007)
 - Computed risk class per component (L0–L4) in `wasmcp list/info`; `cargo deny` in CI; `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620)

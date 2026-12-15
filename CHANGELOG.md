@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Linux `aarch64` in CI (`.github/workflows/ci.yml`, issue #83):** The full Rust job (format, clippy, tests) also runs on `ubuntu-24.04-arm`.
 - **Concrete Loopback Ports in Built-in Connectors & Outbound Allowlist Validation (`components/*-connect`, `crates/wasmcp-runtime`, `crates/wasmcp-cli`, issue #83):**
   - Narrowed `permissions.network.outbound` in the five built-in connector manifests from loopback wildcards (`127.0.0.1:*`, `localhost:*`) to concrete ports: `ollama-connect`, `claude-connect`, and `openrouter-connect` allow loopback port `11434` (`127.0.0.1:11434`, `localhost:11434`), `opencode-connect` allows `49374` (`127.0.0.1:49374`, `localhost:49374`), and `agy-connect` ships an empty allowlist (`[]`) because `agy_address` is mandatory and its local port changes. Cloud endpoints (`ollama.com:443`, `api.anthropic.com:443`, `openrouter.ai:443`) are unchanged.
   - Loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) stay valid for development manifests and explicit `--allow-outbound` grants. Egress refusals from `HostHttpClient` now name both `host:port` and `wasmcp install --allow-outbound <host:port>`.
