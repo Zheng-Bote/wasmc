@@ -116,6 +116,14 @@ fn test_builtin_manifests_overridable_keys() {
             &["ollama_default_model", "ollama_embed_model"],
         ),
         (
+            "omlx-connect",
+            &[
+                "omlx_default_model",
+                "omlx_embed_model",
+                "omlx_rerank_model",
+            ],
+        ),
+        (
             "openrouter-connect",
             &[
                 "openrouter_default_model",

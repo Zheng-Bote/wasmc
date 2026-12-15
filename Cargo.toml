@@ -22,6 +22,7 @@ exclude = [
     "components/opencode-connect",
     "components/claude-connect",
     "components/ollama-connect",
+    "components/omlx-connect",
     "components/openrouter-connect",
     "components/ref-agent",
 ]
