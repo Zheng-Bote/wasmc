@@ -15,4 +15,4 @@ archive-after:
 - [x] AC-5 Refusal of unresolved references in the dispatcher and of the key in `inherit_env`.
 - [x] AC-6 `Zeroizing` values, redacted `Debug`, seeded telemetry sink.
 - [x] AC-7 `subtle` in `constant_time_token_eq`.
-- [ ] AC-8 `doctor`, documentation (Agy), all quality and SDD gates.
+- [x] AC-8 `doctor`, documentation (Agy), all quality and SDD gates.

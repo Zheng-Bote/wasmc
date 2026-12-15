@@ -293,6 +293,9 @@ Layout:
   cache/        # Pre-compiled Wasmtime AOT artifacts (*.cwasm)
   state/        # Isolated persistent state for memory/checkpoint components
   config.toml   # Host-side component config & secret references (0600 perms)
+  secrets.wcfg  # Encrypted host secret store (WCFG container, AES-256-GCM, 0600 perms)
+  secrets.key   # Default 256-bit master key file (64 hex chars, 0600 perms; optional when using WASMCP_SECRETS_KEY, [secrets] key_file, or passphrase)
+  secrets.lock  # Advisory writer lock file serializing updates to secrets.wcfg (0600 perms)
 ```
 
 ### Project-Local Configuration (`.wasmcp.toml`)
@@ -306,7 +309,7 @@ Projects may include a `.wasmcp.toml` at the workspace root (analogous to `.mcp.
 
 1. **Config keys are classified by the manifest.** Only keys listed in `[config].workspace_overridable_keys` may be set from `.wasmcp.toml`. A project value for any other key is a load-time `ManifestError` (never silently ignored, never silently applied).
 2. **Security-relevant keys are host-only.** Credentials (`*_api_key`, tokens, passwords, DSNs), endpoint selection (`*_base_url`, hosts, ports) and mode switches (`*_mode`) must never appear in `workspace_overridable_keys`; `wasmcp validate` and `wasmcp install` reject manifests that list them. A key is host-only if its name ends in `_api_key`, `_key`, `_token`, `_password`, `_secret`, `_dsn`, `_url`, `_address`, `_host`, `_port`, `_mode`, `_username`, or `_user`. This prevents a repository from redirecting a host-managed credential to an endpoint of its choosing.
-3. **No secret references from the project.** Secrets and secret references (env, keychain) are resolved exclusively from host-managed `~/.wasmcp/config.toml`. A project may not name, select, or reference a host secret; project values starting with `secret:`, `env:`, or `keychain:` are a load-time error.
+3. **No secret references from the project.** Secrets and secret references (`secret:<name>` from the encrypted host store, and any future `env`/`keychain` sources) are resolved exclusively from host-managed `~/.wasmcp/config.toml`. A project may not name, select, or reference a host secret; project values starting with `secret:`, `env:`, or `keychain:` are a load-time error.
 4. **Databases narrow, never widen.** Project-local database entries (`[components.<id>].databases`) are accepted only for aliases the manifest already declares; the project may bind such an alias to a path inside `$WORKSPACE` and may downgrade `read_write` to `read_only`, never the reverse. PostgreSQL entries are never accepted from a project (their DSNs are credentials).
 5. **Limits take the minimum** of manifest/host and project values (already enforced).
 6. **`default_profile` applies only when the host does not set one** (`--profile` or host config) and only selects among host-defined profiles in `~/.wasmcp/profiles/`.
@@ -905,7 +908,7 @@ Checks TOML/JSON Schema validity, scoped capability declarations, mutually exclu
 ```bash
 wasmcp doctor [--workspace <dir>]
 ```
-Verifies Wasmtime engine support, `registry.lock` SHA-256 component integrity, profile consistency, and presence of all required host config keys/secrets.
+Verifies Wasmtime engine support, registry permissions (`0700` root; at most `0600` for `config.toml`, `secrets.wcfg`, and `secrets.key`), `registry.lock` SHA-256 component and `.cwasm` integrity, profile consistency, `secret:<name>` resolution (reporting unresolvable references by field and name, never values), and presence of all required host config keys/secrets.
 
 ### Local Out-of-Band Approvals (Unix)
 ```bash
@@ -914,6 +917,15 @@ wasmcp approvals confirm <id>
 wasmcp approvals reject <id>
 ```
 Talks to the per-process approval socket `<registry>/run/approvals-<pid>.sock` of every running `wasmcp serve` process and merges the results. `list` prints pending approvals with the server PID; `confirm` and `reject` fan out to all running servers and exit non-zero when no server accepts the decision. Unix only; on other platforms the Admin API (`--admin-port`) must be used.
+
+### Encrypted Secret Store (ADR 0007, ADR 0012)
+```bash
+wasmcp secrets init [--passphrase]
+wasmcp secrets set <name>
+wasmcp secrets list
+wasmcp secrets rm <name>
+```
+Manages the encrypted host secret store (`<registry>/secrets.wcfg`, `WCFG` container, AES-256-GCM with 34-byte authenticated header, Argon2id profile 1 for passphrases, mode `0600`, atomic writes serialized via `secrets.lock`). `init` creates an empty store using `WASMCP_SECRETS_KEY` if set, otherwise generating a `0600` key file (`[secrets] key_file` if configured as an absolute path, or `<registry>/secrets.key`), or prompting twice on a terminal for a passphrase of at least 12 characters with `--passphrase`; it never overwrites an existing store or key file. `set <name>` reads the value via a hidden terminal prompt (`rpassword`, ADR 0012) or standard input (never as a CLI argument). `list` prints secret names in alphabetical order only, never values. `rm <name>` removes a secret and errors if the name is unknown.
 
 ## Planned Commands (Post-MVP)
 - `wasmcp serve --transport http --port 8080 --a2a-port 9999 --admin-port 9998`
@@ -1064,7 +1076,7 @@ Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, te
 - Host resource bounds for stores, request bodies, and bridged frames (§10.3, ADR 0011) (done)
 - Concrete loopback ports in built-in connector manifests and outbound allowlist validation in `validate`/`sign`/`install` (§10.2 layer 6) (done); Linux `aarch64` added to the CI matrix (§5, §21) (done)
 - Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006)
-- Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`), `secret:<name>` references, manifest `secret_keys`, constant-time token comparison via `subtle` (ADR 0007)
+- Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`; `wasmcp secrets init | set | rm | list` with hidden terminal input via `rpassword`, ADR 0012), `secret:<name>` references in `config.toml`, `SecretString` memory/`Debug` hygiene, and constant-time token comparison via `subtle` (ADR 0007 decisions 1–3, 5) (done); manifest `secret_keys` and WIT `0.4.0` secret handles remain open (ADR 0007 decision 4)
 - Computed risk class per component (L0–L4) in `wasmcp list/info`; `cargo deny` in CI; `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620)
 
 ## Version 1.0 — Enterprise Multi-Agent Platform (Local / Standalone / Self-Hosted)
