@@ -12,9 +12,9 @@
 `wasmcp` (`wasmc`) runs MCP tools and local sub-agents as portable `*.wasm` components (WASI Preview 2) in one shared Wasmtime host. It is for developers and operators who run MCP clients or multi-agent setups locally and want capability sandboxing, agent profiles, guardrails, and out-of-band HITL approvals instead of full-privilege OS subprocesses.
 
 > [!NOTE]
-> **Release status:** **Ready now: `v0.3.1`** (2026-12-11) — MCP STDIO/Streamable HTTP and A2A, local WASM tools, host-enforced PostgreSQL and SQLite (`--db-mode`), the OpenRouter connector, five HTTP connectors with Cloud and Local modes, and component guides ([`components/README.md`](components/README.md)).
+> **Release status:** **Ready now: `v0.4.0`** (2026-12-16) — security hardening: least-privilege `.wasmcp.toml`, fail-closed network listeners, manifest-bound signatures, a local approval channel, an encrypted host secret store with secret handles, host-enforced dry runs, host resource limits and component risk classes. New are the oMLX connector and Git tools that work in cloned and packed repositories; `agy-connect` is deprecated. Details: [`CHANGELOG.md`](CHANGELOG.md).
 >
-> Everything under **Unreleased** in [`CHANGELOG.md`](CHANGELOG.md) is on `main` and planned for **v0.4** (not yet released): the local out-of-band approval channel, encrypted host secret store, secret handles with tool ABI `wasmcp:tool@0.4.0`, host-enforced dry runs, host resource limits, component risk classes, concrete loopback ports, the oMLX connector, strict connector addresses, the `git` component fix for cloned, packed and larger repositories with ignore rules, and further hardening.
+> After the update, reinstall the built-in components with `wasmcp install` to get the new connector and Git behaviour.
 
 ---
 
@@ -163,7 +163,7 @@ Built-in component `workspace_overridable_keys`:
 See [`components/README.md`](components/README.md) for the full component catalog, Cloud/Local configuration details, and a step-by-step guide to building your own components.
 
 > [!WARNING]
-> **Deprecated in v0.4 — `agy-connect`:** the current component speaks only HTTP to the Antigravity `ConversationService` and does not work with the `agy` CLI. It is deprecated in v0.4 and not recommended. A replacement that works only through the `agy` CLI is planned after v0.4 and needs an ADR first.
+> **Deprecated in v0.4.0 — `agy-connect`:** the current component speaks only HTTP to the Antigravity `ConversationService` and does not work with the `agy` CLI. It is deprecated in v0.4.0 and not recommended. A replacement that works only through the `agy` CLI is planned and needs an ADR first.
 
 | Component | Language | Tools | Access Levels & Notes |
 |---|---|---|---|
@@ -172,7 +172,7 @@ See [`components/README.md`](components/README.md) for the full component catalo
 | [`components/sqlite`](components/sqlite) | Rust | `tables`, `describe_table`, `query`, `insert`, `update`, `delete`, `execute` | Default `mode = "read_only"` (opt-in `--db-mode main=read_write`); `insert`/`update` (`mutating`, `dry_run`), `delete`/`execute` (`destructive`, HITL); targets `wasmcp-sqlite-tool` |
 | [`components/postgres`](components/postgres) | Rust | `pg_tables`, `pg_describe_table`, `pg_query`, `pg_insert`, `pg_update`, `pg_delete`, `pg_execute` | Local TCP & Cloud TLS (`rustls`), default `mode = "read_only"` (opt-in `--db-mode main=read_write`); `pg_insert`/`pg_update` (`mutating`, `dry_run`), `pg_delete`/`pg_execute` (`destructive`, HITL); targets `wasmcp-postgres-tool` |
 | [`components/memory`](components/memory) | Rust | `get_session_id`, `list_sessions`, `load_session`, `save_memory`, `retrieve_memory`, `delete_session` | State-only `/state` capability; `delete_session` is `destructive` + HITL + guest `ACTIVE_SESSION_GUARD` |
-| [`components/agy-connect`](components/agy-connect) | Rust | `agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation` | `wasmcp-http-tool` HTTP-only Antigravity `ConversationService` connector; **deprecated in v0.4** (does not work with the `agy` CLI); ships `outbound = []` (`--allow-outbound 127.0.0.1:<port>` or `<host:port>` required); `agy_delete_conversation` is `destructive` + HITL |
+| [`components/agy-connect`](components/agy-connect) | Rust | `agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation` | `wasmcp-http-tool` HTTP-only Antigravity `ConversationService` connector; **deprecated in v0.4.0** (does not work with the `agy` CLI); ships `outbound = []` (`--allow-outbound 127.0.0.1:<port>` or `<host:port>` required); `agy_delete_conversation` is `destructive` + HITL |
 | [`components/opencode-connect`](components/opencode-connect) | Rust | `opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_wait_session`, `opencode_list_permissions`, `opencode_create_session`, `opencode_send_prompt`, `opencode_set_model`, `opencode_interrupt_session`, `opencode_reply_permission`, `opencode_delete_session` | `wasmcp-http-tool` Local (`127.0.0.1:49374`) & Cloud (`--allow-outbound`) OpenCode V2 REST + Bearer/Basic Auth via `secret-headers`; `opencode_reply_permission` and `opencode_delete_session` require HITL |
 | [`components/claude-connect`](components/claude-connect) | Rust | `claude_list_models`, `claude_send_message`, `claude_count_tokens` | `wasmcp-http-tool` Cloud (`api.anthropic.com:443`) & Local (`127.0.0.1:11434`, other ports/proxies via `--allow-outbound`); `claude_send_message` supports `dry_run` |
 | [`components/ollama-connect`](components/ollama-connect) | Rust | `ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model` | `wasmcp-http-tool` Local (`127.0.0.1:11434`) & Cloud (`ollama.com:443`, other ports/proxies via `--allow-outbound`) Ollama REST API; `ollama_delete_model` is `destructive` + HITL |
@@ -486,10 +486,10 @@ The host runs components of `wasmcp:tool@0.4.0` (`wit/wasmcp-tool.wit`) and the 
     ├── requirements.md       # Full product vision & requirements specification
     ├── arc42.md              # Architecture documentation (arc42)
     ├── adr/                  # Architectural Decision Records (0001–0013)
-    ├── design/               # Feature technical specifications
-    ├── prd/                  # Feature PRDs and acceptance criteria
-    ├── plans/                # Implementation plans
-    └── archive/              # Archived PRDs, Tech Specs, and Plans per release
+    ├── design/               # Active feature technical specifications
+    ├── prd/                  # Active feature PRDs and acceptance criteria
+    ├── plans/                # Active implementation plans
+    └── archive/              # Archived PRDs, Tech Specs, and Plans of released versions
 ```
 
 ---
@@ -526,6 +526,8 @@ This project enforces Spec-Driven Development with automated CI gates ([`.github
 4. **[`docs/prd/`](docs/prd/)** — Feature PRDs and Acceptance Criteria (`AC-<n>`)
 5. **[`docs/plans/`](docs/plans/)** — Implementation Plans
 
+Finished PRDs, Tech Specs, and Plans of released versions are in [`docs/archive/`](docs/archive/).
+
 See [`AGENTS.md`](AGENTS.md) for the issue → branch → PR workflow and test traceability conventions (`// <slug> AC-<n>: ...`).
 
 ### Architectural Decision Records
@@ -552,6 +554,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Done
 
+- **v0.4.0 (Released):** Least-privilege `.wasmcp.toml` with manifest `workspace_overridable_keys`, fail-closed non-loopback listeners with `--mcp-bearer-token`, `.cwasm` and manifest digest pinning with manifest-bound `wasmcp-v2` signatures, two-sided HITL decisions with the local out-of-band approval channel (`wasmcp approvals`), the encrypted host secret store (`wasmcp secrets`, `secret:<name>` references), secret handles with tool ABI `wasmcp:tool@0.4.0` next to frozen `0.3.0`, host-enforced dry runs with mode-bound approvals, host resource limits (`[limits]`), component risk classes (`L0`–`L4`), the oMLX connector (`components/omlx-connect`), concrete loopback ports and strict connector base addresses, and the `git` component for cloned, packed and larger repositories with ignore rules. `agy-connect` is deprecated.
 - **v0.1.0 (Released):** Local STDIO MCP server, `wasmcp:tool@0.3.0` WIT contract, Wasmtime fresh-store + AOT `.cwasm` runtime, SHA-256 pinning, Agent Profiles & `.wasmcp.toml`, JSON Schema & `max_output_bytes` guardrails, HITL tokens, redacted `stderr` telemetry, Rust SDK, and `filesystem.wasm` / `git.wasm` / `sqlite.wasm`.
 - **v0.2.0 (Released):** Circuit Breakers, Rate Limiters, Runtime Read-Only Kill Switch, Tool Shadowing (`--shadow`), persistent `memory.wasm`, Streamable HTTP MCP transport (`2025-11-25`) + lifecycle notifications, Remote MCP Server Proxy, Legacy STDIO MCP Wrapper Bridge, optional Wasmtime Instance Pooling (`--pooling`), and TypeScript reference component (`components/ref-ts`).
 - **v0.2.1 (Released):** Host-enforced `wasmcp:http` WIT capability (`world wasmcp-http-tool`, SSRF no-redirect egress allowlisting, deadline/cancellation/size caps) and four built-in `wasm32-wasip2` agent & model connectors (`agy-connect`, `opencode-connect`, `claude-connect`, `ollama-connect`).
@@ -560,12 +563,11 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Next
 
-- **v0.4 (planned, unreleased; on `main` as Unreleased in `CHANGELOG.md`):** local out-of-band approval channel, encrypted host secret store, secret handles with tool ABI `wasmcp:tool@0.4.0`, host-enforced dry runs with mode-bound approvals, host resource limits (`[limits]`), component risk classes (`L0`–`L4`), concrete loopback ports, the oMLX connector (`components/omlx-connect`), strict connector base addresses, the `git` component fix for cloned, packed and larger repositories with ignore rules, and further hardening listed in `CHANGELOG.md`.
+- **`agy-connect` through the `agy` CLI (needs an ADR first)** — the current `agy-connect` component is deprecated in v0.4.0 (HTTP-only to the Antigravity `ConversationService`; does not work with the `agy` CLI). A replacement that works only through the `agy` CLI is planned and needs an ADR first.
+- **MCP `2026-07-28` specification migration (issue #68)** — comes after the `agy-connect` CLI replacement.
 
 ### Later
 
-- **After v0.4: `agy-connect` through the `agy` CLI** — the current `agy-connect` component is deprecated in v0.4 (HTTP-only to the Antigravity `ConversationService`; does not work with the `agy` CLI). A replacement that works only through the `agy` CLI is planned and needs an ADR first.
-- **After v0.4: MCP `2026-07-28` specification migration (issue #68)** — comes after the `agy-connect` CLI replacement.
 - **v1.0:** Enterprise RBAC & policy governance, OTLP tracing & deterministic trace replay, runtime TTL resource leases, hot-reload, and OCI component distribution (Kubernetes deployment blueprints explicitly out of scope for v1.0).
 
 Full roadmap and architecture details live in [`docs/requirements.md`](docs/requirements.md).

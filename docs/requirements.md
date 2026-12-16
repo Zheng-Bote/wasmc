@@ -1175,15 +1175,15 @@ The MVP is considered complete when:
 
 ## Version 0.4 — Security Hardening (Prerequisite for v1.0)
 Closes the gaps between the v0.3 implementation and §7.5 / §10 before RBAC, tenancy, and the policy engine build on them:
-- Least-privilege `.wasmcp.toml` merge with manifest-declared `workspace_overridable_keys`, host-only secrets/endpoints/modes, and project-local database alias narrowing (§7.5)
-- Fail-closed non-loopback listeners, new `--mcp-bearer-token` for MCP HTTP, and constant-time token comparison (§10.2 layer 6, ADR 0003)
-- `.cwasm` and manifest digest pinning with verify-on-load instead of per-call re-hashing, `0700` registry root, and signature payload covering the manifest digest (§7.4, §11.1, §11.3, ADR 0005)
+- Least-privilege `.wasmcp.toml` merge with manifest-declared `workspace_overridable_keys`, host-only secrets/endpoints/modes, and project-local database alias narrowing (§7.5) (done)
+- Fail-closed non-loopback listeners, new `--mcp-bearer-token` for MCP HTTP, and constant-time token comparison (§10.2 layer 6, ADR 0003) (done)
+- `.cwasm` and manifest digest pinning with verify-on-load instead of per-call re-hashing, `0700` registry root, and signature payload covering the manifest digest (§7.4, §11.1, §11.3, ADR 0005) (done)
 - Two-sided HITL decisions (confirm / reject), CSPRNG fail-closed nonces, and a local out-of-band CLI channel for STDIO mode over a Unix domain socket (`wasmcp approvals list | confirm | reject`, ADR 0008, ADR 0009) (done) (§10.2 layer 5)
 - Host resource bounds for stores, request bodies, and bridged frames (§10.3, ADR 0011) (done)
 - Concrete loopback ports in built-in connector manifests and outbound allowlist validation in `validate`/`sign`/`install` (§10.2 layer 6) (done); Linux `aarch64` added to the CI matrix (§5, §21) (done)
-- Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006)
+- Recorded decisions for the Legacy STDIO bridge as host-level process execution (ADR 0004) and for policy behavior without an active profile (ADR 0006) (done)
 - Encrypted host secret store (`wasmcp-secrets`, adapted from `wasm_config-mgr`; `wasmcp secrets init | set | rm | list` with hidden terminal input via `rpassword`, ADR 0012), `secret:<name>` references in `config.toml`, `SecretString` memory/`Debug` hygiene, and constant-time token comparison via `subtle` (ADR 0007 decisions 1–3, 5) (done); manifest `[config] secret_keys`, `wasmcp:tool@0.4.0` secret handles (`config.is-set`, `secret-headers` with `prefixed`/`basic`, response redaction) next to frozen `wasmcp:tool@0.3.0`, `security.secret_read_deprecated` warnings, and migration of all built-in tool components and connectors (ADR 0007 decision 4, ADR 0013) (done)
-- Computed risk class per component (L0–L4) at `wasmcp install` and in `wasmcp list`/`info` (§10.5) (done); `cargo deny` in CI; `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620)
+- Computed risk class per component (L0–L4) at `wasmcp install` and in `wasmcp list`/`info` (§10.5) (done); `cargo deny` in CI (done); `ed25519-dalek` 3.x upgrade (RUSTSEC-2026-0620) (done)
 
 ## Version 1.0 — Enterprise Multi-Agent Platform (Local / Standalone / Self-Hosted)
 - Enterprise policy engine (declarative `allow`/`deny`/`escalate` rules with `matched_rule_name` + `reason`, optional progressive trust & asymmetric auto-demotion preserving permanent HITL sovereignty boundaries), RBAC, and multi-user tenancy

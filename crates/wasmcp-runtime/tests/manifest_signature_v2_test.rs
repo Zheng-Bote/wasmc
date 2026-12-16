@@ -1,5 +1,5 @@
 //! Signature payload v2 over the canonical manifest
-//! (`docs/prd/manifest-signature-v2.md`, ADR 0005 decision 4).
+//! (`docs/archive/prd/manifest-signature-v2.md`, ADR 0005 decision 4).
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;

@@ -6,13 +6,13 @@ Living concept checklist for `v1.0` design and feature planning (non-normative u
 
 RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated transports, tamper-evident artifacts, and a complete HITL decision model. These are tracked in `docs/requirements.md` § 22 "Version 0.4" and ADRs 0003–0007:
 
-- [ ] **Least-privilege `.wasmcp.toml` merge:** manifest-declared `workspace_overridable_keys`; credentials, `*_base_url`, and `*_mode` are host-only; project-local database entries may only narrow declared aliases (requirements §7.5).
-- [ ] **Fail-closed network listeners:** non-loopback MCP/A2A/Admin listeners refuse to start without client auth; constant-time token comparison (ADR 0003).
-- [ ] **Artifact integrity:** `.cwasm` digest pinned and verified before `unsafe` deserialization; `0700` registry root; signature payload `wasmcp-v2` binds binary digest **and** manifest digest (ADR 0005).
-- [ ] **Two-sided HITL:** `confirm` **and** `reject`, plus expiry as a distinct outcome; local out-of-band CLI channel for STDIO mode; CSPRNG failure fails closed (requirements §10.2 layer 5).
-- [ ] **Host resource bounds:** capped and swept approval/session/task stores; HTTP body limits; max frame length for bridged peers (requirements §10.3).
-- [ ] **Recorded decisions:** Legacy STDIO bridge as host-level process execution (ADR 0004); policy without an active profile (ADR 0006).
-- [ ] **Encrypted host secret store:** `wasmcp-secrets` crate adapted from `wasm_config-mgr` (WCFG, AES-256-GCM, Argon2id, `zeroize`, `subtle`); `secret:<name>` references in host config; manifest `secret_keys` (ADR 0007).
+- [x] **Least-privilege `.wasmcp.toml` merge:** manifest-declared `workspace_overridable_keys`; credentials, `*_base_url`, and `*_mode` are host-only; project-local database entries may only narrow declared aliases (requirements §7.5).
+- [x] **Fail-closed network listeners:** non-loopback MCP/A2A/Admin listeners refuse to start without client auth; constant-time token comparison (ADR 0003).
+- [x] **Artifact integrity:** `.cwasm` digest pinned and verified before `unsafe` deserialization; `0700` registry root; signature payload `wasmcp-v2` binds binary digest **and** manifest digest (ADR 0005).
+- [x] **Two-sided HITL:** `confirm` **and** `reject`, plus expiry as a distinct outcome; local out-of-band CLI channel for STDIO mode; CSPRNG failure fails closed (requirements §10.2 layer 5).
+- [x] **Host resource bounds:** capped and swept approval/session/task stores; HTTP body limits; max frame length for bridged peers (requirements §10.3).
+- [x] **Recorded decisions:** Legacy STDIO bridge as host-level process execution (ADR 0004); policy without an active profile (ADR 0006).
+- [x] **Encrypted host secret store:** `wasmcp-secrets` crate adapted from `wasm_config-mgr` (WCFG, AES-256-GCM, Argon2id, `zeroize`, `subtle`); `secret:<name>` references in host config; manifest `secret_keys` (ADR 0007).
 - [x] **Risk class per component:** computed from the manifest (L0 isolated … L4 runs outside the sandbox), shown in `wasmcp list/info` and at install (strategic roadmap #21).
 - [x] **Dependency hygiene:** `cargo deny check` in CI with a `deny.toml`; upgrade `ed25519-dalek` 2.2 → 3.x to clear RUSTSEC-2026-0620 (`curve25519-dalek` 4.1.3, AVX-512 backend only, not reachable on stable).
 

@@ -1,5 +1,5 @@
 //! Registry-free checks, strict schema and defense-in-depth filtering of `.wasmcp.toml`
-//! (`docs/prd/workspace-config-review-followups.md`).
+//! (`docs/archive/prd/workspace-config-review-followups.md`).
 
 use std::collections::{BTreeMap, HashMap};
 
