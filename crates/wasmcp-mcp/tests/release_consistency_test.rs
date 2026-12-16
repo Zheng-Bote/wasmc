@@ -62,3 +62,28 @@ fn test_component_lockfiles_match_version() {
         "no component lockfile contains the wasmcp SDK crates"
     );
 }
+
+// release-v0-4-0 AC-4: archived specs are marked archived and name their release
+#[test]
+fn test_archived_specs_name_their_release() {
+    let mut checked = 0;
+    for kind in ["prd", "design", "plans"] {
+        let dir = workspace_root().join("docs/archive").join(kind);
+        for entry in fs::read_dir(&dir).expect("archive directory") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_none_or(|ext| ext != "md") {
+                continue;
+            }
+            let text = fs::read_to_string(&path).expect("archived spec");
+            let frontmatter = text.split("---").nth(1).unwrap_or_default();
+            let has = |wanted: &str| frontmatter.lines().any(|line| line.starts_with(wanted));
+            assert!(
+                has("status: archived") && has("release: v"),
+                "{} is not marked archived with a release",
+                path.display()
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 0, "docs/archive contains no specs");
+}

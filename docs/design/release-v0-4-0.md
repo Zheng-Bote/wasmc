@@ -25,9 +25,9 @@ Implements `docs/prd/release-v0-4-0.md`. No new dependency, no architectural cha
 - `sdd archive -release v0.4.0` moves the 17 finished features to `docs/archive/`. Tests and comments that name these files use the new paths.
 - Documentation tests that read the Unreleased section or the `v0.4` wording read the `0.4.0` section and wording.
 
-## 2. Consistency test — AC-1, AC-2, AC-3
+## 2. Consistency test — AC-1, AC-2, AC-3, AC-4
 
-`crates/wasmcp-mcp/tests/release_consistency_test.rs` compares the files with `CARGO_PKG_VERSION`. It names no fixed version, so it also holds for later releases: a version change without changelog section, arc42 field or refreshed lockfiles fails.
+`crates/wasmcp-mcp/tests/release_consistency_test.rs` compares the files with `CARGO_PKG_VERSION`. It names no fixed version, so it also holds for later releases: a version change without changelog section, arc42 field or refreshed lockfiles fails. It also checks the frontmatter of all archived specs.
 
 ## 3. Archiving this feature
 

@@ -36,3 +36,4 @@ The repository describes one consistent release v0.4.0, and a test reports when 
 - **AC-1:** `CHANGELOG.md` has a dated section for the workspace version.
 - **AC-2:** The `release:` field of `docs/arc42.md` names the workspace version.
 - **AC-3:** Every component lockfile that contains `wasmcp-sdk` or `wasmcp-sdk-macros` pins it to the workspace version.
+- **AC-4:** Every archived PRD, tech spec and plan is marked `archived` and names its release.
