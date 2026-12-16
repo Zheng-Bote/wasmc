@@ -395,7 +395,7 @@ fn test_docs_and_safety_comment_are_current() {
     let arc42 = read("docs/arc42.md");
     assert!(!arc42.contains("Unverified `.cwasm` AOT Artifacts"));
     assert!(!arc42.contains("is not digest-checked before `unsafe`"));
-    assert!(arc42.contains("decisions 1–4 implemented in `v0.4`"));
+    assert!(arc42.contains("decisions 1–4 implemented in `v0.4.0`"));
     assert!(requirements.contains("pinned in `registry.lock` as `manifest_sha256`"));
     assert!(arc42.contains("security.artifact_repinned"));
     let engine = read("crates/wasmcp-runtime/src/engine.rs");

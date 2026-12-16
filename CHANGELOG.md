@@ -12,6 +12,8 @@ Security hardening and usability: least-privilege workspace configuration, fail-
 
 After the update, reinstall the built-in components with `wasmcp install` to get the new connector and Git behaviour.
 
+Known gap: the startup event `policy.no_profile` and the matching `wasmcp doctor` notice from ADR 0006 (decision 2) are not implemented yet. The behaviour without a profile itself is as decided there.
+
 ### Added
 
 - **oMLX Connector (`components/omlx-connect`):**

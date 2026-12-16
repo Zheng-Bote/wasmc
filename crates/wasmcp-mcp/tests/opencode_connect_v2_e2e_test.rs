@@ -893,9 +893,10 @@ fn test_openapi_fixture_digest_matches_design() {
         workspace_root().join("crates/wasmcp-mcp/tests/fixtures/opencode-openapi-v2.5.1.json"),
     )
     .expect("fixture");
-    let design =
-        std::fs::read_to_string(workspace_root().join("docs/archive/design/opencode-connect-v2.md"))
-            .expect("tech spec");
+    let design = std::fs::read_to_string(
+        workspace_root().join("docs/archive/design/opencode-connect-v2.md"),
+    )
+    .expect("tech spec");
     let digest = wasmcp_runtime::compute_sha256_hex(&fixture);
     assert!(
         design.contains(&format!("the fixture has SHA-256 `{digest}`")),

@@ -635,17 +635,17 @@ fn test_docs_describe_connector_loopback_ports() {
         "components/agy-connect/README.md must show `--allow-outbound 127.0.0.1:<port>`"
     );
     let changelog = read("CHANGELOG.md");
-    let unreleased = changelog
-        .split_once("## [Unreleased]")
+    let release = changelog
+        .split_once("## [0.4.0]")
         .and_then(|(_, rest)| rest.split("\n## [").next())
-        .expect("CHANGELOG.md has an Unreleased section");
+        .expect("CHANGELOG.md has a 0.4.0 section");
     assert!(
-        unreleased.to_ascii_lowercase().contains("loopback"),
-        "CHANGELOG.md Unreleased does not name the connector loopback ports"
+        release.to_ascii_lowercase().contains("loopback"),
+        "CHANGELOG.md 0.4.0 does not name the connector loopback ports"
     );
     assert!(
-        unreleased.contains("11434") && unreleased.contains("49374"),
-        "CHANGELOG.md Unreleased does not name the concrete loopback ports"
+        release.contains("11434") && release.contains("49374"),
+        "CHANGELOG.md 0.4.0 does not name the concrete loopback ports"
     );
 }
 
