@@ -158,6 +158,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Upstream error bodies are truncated to 2 KiB; agent names accept any non-empty string up to 128 characters (`INVALID_AGENT`); request logs name the target origin (`scheme://host:port`, without userinfo); `opencode_reply_permission` documents that `always` persists an allow rule in OpenCode.
   - Recorded SHA-256 provenance digests for the OpenCode v2.5.1 live `/openapi.json` document and contract test fixture in `docs/design/opencode-connect-v2.md`.
 
+### Deprecated
+
+- **`agy-connect` (HTTP-only):** the current component speaks only HTTP to the Antigravity `ConversationService` and does not work with the `agy` CLI. It is deprecated in v0.4 and not recommended. A replacement that works only through the `agy` CLI is planned after v0.4 and needs an ADR first.
+
 ### Fixed
 
 - **OpenCode v2.5.1 HTTP API Compatibility (`components/opencode-connect`):**
