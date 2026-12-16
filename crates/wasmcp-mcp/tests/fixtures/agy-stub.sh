@@ -26,6 +26,16 @@ case "$prompt" in
         echo 'error: something went wrong' >&2
         exit 1
         ;;
+    CASE-secret) printf '%s\n' "{\"conversation_id\":\"$id\",\"status\":\"SUCCESS\",\"response\":\"set password=hunter2\"}" ;;
+    CASE-noisy)
+        head -c 100000 /dev/zero | tr '\0' x >&2
+        printf '%s\n' "{\"conversation_id\":\"$id\",\"status\":\"SUCCESS\",\"response\":\"pong\"}"
+        ;;
+    CASE-large) head -c 2000000 /dev/zero | tr '\0' x ;;
+    CASE-slow)
+        sleep 3
+        printf '%s\n' "{\"conversation_id\":\"$id\",\"status\":\"SUCCESS\",\"response\":\"slow\"}"
+        ;;
     CASE-status) printf '%s\n' "{\"conversation_id\":\"$id\",\"status\":\"ERROR\",\"response\":\"\"}" ;;
     CASE-garbage) echo 'not json' ;;
     *) printf '%s\n' "{\"conversation_id\":\"$id\",\"status\":\"SUCCESS\",\"response\":\"pong\\n\",\"num_turns\":1,$usage}" ;;

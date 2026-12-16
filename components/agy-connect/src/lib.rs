@@ -137,13 +137,14 @@ fn prompt_agy(
     if out.exit_code != 0 {
         return Err(SdkToolError::permanent("AGY_FAILED", error_text(&out)));
     }
-    if out.truncated {
-        return Err(SdkToolError::permanent(
-            "AGY_OUTPUT_TOO_LARGE",
-            "the answer of agy is larger than the host limit; ask for a shorter one",
-        ));
-    }
     let result: AgyResult = serde_json::from_str(out.stdout.trim()).map_err(|e| {
+        // `truncated` may also mean a long error output next to a complete answer.
+        if out.truncated {
+            return SdkToolError::permanent(
+                "AGY_OUTPUT_TOO_LARGE",
+                "the answer of agy is larger than the host limit; ask for a shorter one",
+            );
+        }
         SdkToolError::permanent(
             "AGY_INVALID_RESPONSE",
             format!("agy returned unexpected JSON: {e}"),

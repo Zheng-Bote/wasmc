@@ -48,6 +48,9 @@ max_bytes = 100000
 [permissions.process.programs.operations.flood]
 args = ["-c", "head -c 3000000 /dev/zero | tr '\\0' x; echo err >&2; exit 3"]
 
+[permissions.process.programs.operations.flood_err]
+args = ["-c", "head -c 100000 /dev/zero | tr '\\0' x >&2; echo ok"]
+
 [permissions.process.programs.operations.touch]
 args = ["-c", "echo ran > ran.txt"]
 
@@ -292,6 +295,14 @@ fn test_unsafe_declarations_are_refused() {
         format!("args = [\"--{{t}}\"]\n{pattern}"),
         format!("args = [\"--p={{t}}{{t}}\"]\n{text}"),
         "args = [\"--p={t}\"]".to_owned(),
+        // Text inside a structured value could end its quotes.
+        format!("args = ['--settings={{\"a\":\"{{t}}\"}}']\n{text}"),
+        format!("args = [\"-p={{t}}\"]\n{text}"),
+        // Would close the group that anchors the expression.
+        format!(
+            "args = [\"{{t}}\"]\n{}",
+            pattern.replace("\"a\"", "\"a)|(?:b\"")
+        ),
         format!("args = [\"x\"]\n{text}"),
         format!("args = [\"--p={{t}}\"]\nstdin = \"t\"\n{text}"),
         format!("args = []\nstdin = \"t\"\n{pattern}"),
@@ -342,6 +353,10 @@ fn test_output_is_bounded() {
     assert_eq!(out.exit_code, 3);
     assert_eq!(out.stdout.len(), 1024 * 1024);
     assert_eq!(out.stderr, "err\n");
+    assert!(out.truncated);
+
+    let out = run(&scope, "flood_err", &[]).expect("run");
+    assert_eq!((out.stdout.as_str(), out.stderr.len()), ("ok\n", 64 * 1024));
     assert!(out.truncated);
 }
 
@@ -570,6 +585,13 @@ fn test_time_limit_ends_the_process_group() {
     let f = Fixture::new("[limits]\ntimeout_ms = 3000\n");
     let res = f.call(r"sh\nhang", false, CancellationHandle::new());
     assert!(matches!(res, Err(RuntimeError::Timeout { .. })), "{res:?}");
+    let lines = f.telemetry.lines();
+    assert!(
+        lines.iter().any(|l| l.contains("\"program.run\"")
+            && l.contains("\"aborted\"")
+            && l.contains("sh hang")),
+        "{lines:?}"
+    );
     assert_ends(&wait_for_child(f.workspace.path()));
 }
 

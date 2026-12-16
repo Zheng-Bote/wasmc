@@ -447,25 +447,72 @@ impl wit_http::Host for HostState {
     }
 }
 
+/// Emits the `program.run` event when it is dropped, so a run that is ended from outside is
+/// reported too.
+struct ProgramRunReport {
+    event: TelemetryEvent,
+    start: Instant,
+    telemetry: Arc<dyn TelemetrySink>,
+    redactor: Redactor,
+}
+
+impl Drop for ProgramRunReport {
+    fn drop(&mut self) {
+        let elapsed = self.start.elapsed().as_millis();
+        self.event.duration_ms = Some(u64::try_from(elapsed).unwrap_or(u64::MAX));
+        self.telemetry
+            .emit_with_redactor(&self.event, &self.redactor);
+    }
+}
+
+/// Redacts program output. In a JSON document every text is redacted on its own, because the
+/// patterns could otherwise remove the quote at the end of a text.
+fn redact_output(redactor: &Redactor, text: &str) -> String {
+    use serde_json::Value;
+    fn walk(redactor: &Redactor, value: Value) -> Value {
+        match value {
+            Value::String(s) => Value::String(redactor.redact_str(&s)),
+            Value::Array(items) => items.into_iter().map(|v| walk(redactor, v)).collect(),
+            Value::Object(map) => map
+                .into_iter()
+                .map(|(k, v)| (redactor.redact_str(&k), walk(redactor, v)))
+                .collect(),
+            other => other,
+        }
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(value @ (Value::Object(_) | Value::Array(_))) => walk(redactor, value).to_string(),
+        _ => redactor.redact_str(text),
+    }
+}
+
 impl wit_programs::Host for HostState {
     async fn run(
         &mut self,
         req: wit_programs::RunRequest,
     ) -> Result<wit_programs::RunOutput, wit_programs::RunError> {
         let params: Vec<_> = req.params.into_iter().map(|p| (p.name, p.value)).collect();
-        let start = Instant::now();
+        // Names come from the guest; only declared ones are repeated.
+        let target = if self.programs.declares(&req.program, &req.operation) {
+            format!("{} {}", req.program, req.operation)
+        } else {
+            "undeclared program".to_owned()
+        };
+        let mut report = ProgramRunReport {
+            event: self.event(
+                LogLevel::Warn,
+                EventType::ProgramRun,
+                "aborted",
+                format!("{target}: ended by a time limit, a cancellation or the end of the host"),
+            ),
+            start: Instant::now(),
+            telemetry: Arc::clone(&self.telemetry),
+            redactor: self.redactor.clone(),
+        };
         let result = self
             .programs
             .run(&req.program, &req.operation, &params)
             .await;
-
-        // Names come from the guest; only declared ones are repeated.
-        let known = !matches!(&result, Err(ProgramError::Denied(_)));
-        let target = if known {
-            format!("{} {}", req.program, req.operation)
-        } else {
-            "refused program run".to_owned()
-        };
         let (level, status, message) = match &result {
             Ok(out) if out.exit_code == 0 => (LogLevel::Info, "ok", format!("{target}: exit 0")),
             Ok(out) => (
@@ -475,15 +522,16 @@ impl wit_programs::Host for HostState {
             ),
             Err(e) => (LogLevel::Warn, e.status(), format!("{target}: {e}")),
         };
-        let mut event = self.event(level, EventType::ProgramRun, status, message);
-        event.duration_ms = Some(u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX));
-        self.telemetry.emit_with_redactor(&event, &self.redactor);
+        report.event.level = level;
+        status.clone_into(&mut report.event.status);
+        report.event.message = Some(message);
+        drop(report);
 
         match result {
             Ok(out) => Ok(wit_programs::RunOutput {
                 exit_code: out.exit_code,
-                stdout: self.redactor.redact_str(&out.stdout),
-                stderr: self.redactor.redact_str(&out.stderr),
+                stdout: redact_output(&self.redactor, &out.stdout),
+                stderr: redact_output(&self.redactor, &out.stderr),
                 truncated: out.truncated,
             }),
             Err(ProgramError::Denied(m)) => Err(wit_programs::RunError::Denied(m)),

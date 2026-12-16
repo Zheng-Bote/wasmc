@@ -156,7 +156,22 @@ fn placeholders(arg: &str) -> Vec<(&str, &str, &str)> {
 }
 
 fn anchored(regex: &str) -> Result<Regex, regex::Error> {
+    // On its own first, so that an unbalanced expression cannot close the group around it.
+    Regex::new(regex)?;
     Regex::new(&format!(r"\A(?:{regex})\z"))
+}
+
+/// `--name=`, the only text that may stand before a `text` placeholder.
+fn is_long_flag(before: &str) -> bool {
+    before
+        .strip_prefix("--")
+        .and_then(|rest| rest.strip_suffix('='))
+        .is_some_and(|name| {
+            name.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        })
 }
 
 /// Checks the program declarations of a manifest.
@@ -250,7 +265,7 @@ impl ProgramOperation {
             if found.len() > 1 {
                 return Err(format!("argument `{arg}` has more than one placeholder"));
             }
-            let Some((before, name, _)) = found.first() else {
+            let Some((before, name, after)) = found.first() else {
                 continue;
             };
             let Some(spec) = self.params.get(*name) else {
@@ -259,7 +274,8 @@ impl ProgramOperation {
                 ));
             };
             let after_flag = before.starts_with('-') && before.contains('=');
-            if matches!(spec, ParamSpec::Text { .. }) && !after_flag {
+            if matches!(spec, ParamSpec::Text { .. }) && !(is_long_flag(before) && after.is_empty())
+            {
                 return Err(format!(
                     "text parameter `{name}` is only allowed as `--flag={{{name}}}` or as stdin"
                 ));
@@ -467,6 +483,14 @@ pub struct ProgramScope {
 }
 
 impl ProgramScope {
+    /// Whether the manifest declares this operation.
+    #[must_use]
+    pub fn declares(&self, program: &str, operation: &str) -> bool {
+        self.declared
+            .iter()
+            .any(|p| p.name == program && p.operations.contains_key(operation))
+    }
+
     /// Runs one operation. Dropping the returned future ends the program and its process group.
     ///
     /// # Errors

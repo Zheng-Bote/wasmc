@@ -682,7 +682,7 @@ max_bytes = 100000
 - Parameter types:
   - `choice` with `values`: the value must be one of the fixed values. Values must not be empty, start with `-`, or contain NUL.
   - `pattern` with `regex`: the whole value must match the regex (always anchored).
-  - `text` with `max_bytes`: free text, from 1 to 120000 bytes. `text` is only allowed as `--flag={name}` or through `stdin = "<param>"` (at most one text parameter via standard input), so a value cannot be read as an option.
+  - `text` with `max_bytes`: free text, from 1 to 120000 bytes. `text` is only allowed as the complete value of `--flag={name}` or through `stdin = "<param>"` (at most one text parameter via standard input), so a value cannot be read as an option.
 - `choice` and `pattern` may fill a whole argument; a value that starts with `-` or is empty is refused there. A value fills exactly one argument and never adds one.
 - All declared parameters are required, unknown parameters are refused, values with a NUL byte are refused, and `text` is checked against `max_bytes`. There is no shell.
 - `validate()` refuses any argument or `choice` value that contains `dangerously-skip-permissions`, in any position and letter case, and refuses `kind = "agent"` together with programs. Both apply at install and at load.

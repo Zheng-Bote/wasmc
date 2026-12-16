@@ -439,13 +439,18 @@ fn default_profile_report(
 fn program_lines(
     component_id: &str,
     manifest: &wasmcp_runtime::ComponentManifest,
-    config: &HostConfigFile,
+    registry_root: &Path,
 ) -> Vec<String> {
+    if manifest.permissions.process.programs.is_empty() {
+        return Vec::new();
+    }
+    let config = HostConfigFile::load_optional(registry_root);
     let mut lines = Vec::new();
     for program in &manifest.permissions.process.programs {
         let name = &program.name;
-        let state = match config.programs.get(name) {
-            Some(p) if p.components.iter().any(|c| c == component_id) => {
+        let state = match config.as_ref().map(|c| c.programs.get(name)) {
+            Err(e) => format!("state unknown: {}", printable(&e.to_string())),
+            Ok(Some(p)) if p.components.iter().any(|c| c == component_id) => {
                 format!("runs {}", printable(&p.path.display().to_string()))
             }
             _ => format!(
@@ -454,10 +459,13 @@ fn program_lines(
         };
         lines.push(format!("program:   {name} ({state})"));
         for (operation, spec) in &program.operations {
-            lines.push(format!(
-                "  - {operation}: {}",
-                printable(&spec.args.join(" "))
-            ));
+            // As a JSON list, so one argument cannot look like several.
+            let args = serde_json::json!(spec.args).to_string();
+            let stdin = spec
+                .stdin
+                .as_ref()
+                .map_or_else(String::new, |p| format!(" stdin={{{p}}}"));
+            lines.push(format!("  - {operation}: {}{stdin}", printable(&args)));
         }
     }
     lines
@@ -956,8 +964,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 );
             }
             println!("risk: {}", RiskAssessment::of(&manifest.permissions));
-            let config = HostConfigFile::load_optional(&registry_root).unwrap_or_default();
-            for line in program_lines(&locked.id, &manifest, &config) {
+            for line in program_lines(&locked.id, &manifest, &registry_root) {
                 println!("{line}");
             }
             Ok(())
@@ -1021,8 +1028,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 manifest.limits.max_fuel,
                 manifest.limits.max_output_bytes
             );
-            let config = HostConfigFile::load_optional(&registry_root).unwrap_or_default();
-            for line in program_lines(&locked.id, &manifest, &config) {
+            for line in program_lines(&locked.id, &manifest, &registry_root) {
                 println!("{line}");
             }
             println!("tools ({}):", locked.tools.len());
@@ -1400,8 +1406,10 @@ fn main() -> ExitCode {
         }
     };
 
-    let starts_programs =
-        HostConfigFile::load_optional(&default_registry_path(cli.registry.clone()))
+    // Only for commands that can start a program: elsewhere, such as at a password prompt, the
+    // default action of the signals is the right one.
+    let starts_programs = matches!(cli.command, Commands::Serve { .. } | Commands::Call { .. })
+        && HostConfigFile::load_optional(&default_registry_path(cli.registry.clone()))
             .is_ok_and(|config| !config.programs.is_empty());
     let result = rt.block_on(async {
         tokio::select! {

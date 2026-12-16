@@ -2,9 +2,11 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
@@ -23,7 +25,13 @@ name = "sh"
 args = ["-c", "sleep 300 & echo $! > child.tmp; mv child.tmp child.pid; wait"]
 "#;
 
-fn probe_wasm() -> PathBuf {
+/// Built once, because parallel builds replace the file while another test reads it.
+fn probe_wasm() -> &'static Path {
+    static WASM: OnceLock<PathBuf> = OnceLock::new();
+    WASM.get_or_init(build_probe).as_path()
+}
+
+fn build_probe() -> PathBuf {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -123,7 +131,10 @@ fn test_cli_shows_programs() {
         installed.contains("program:   sh (not enabled; add `probe` to [programs.sh]"),
         "{installed}"
     );
-    assert!(installed.contains("- hang: -c sleep 300"), "{installed}");
+    assert!(
+        installed.contains(r#"- hang: ["-c","sleep 300 "#),
+        "{installed}"
+    );
     assert!(
         cli.stdout(&["doctor"])
             .contains("programs: ok (sh not enabled for probe)")
@@ -135,6 +146,13 @@ fn test_cli_shows_programs() {
     let doctor = cli.stdout(&["doctor"]);
     assert!(doctor.contains("programs: ok (sh = /"), "{doctor}");
     assert!(doctor.contains(" for probe)"), "{doctor}");
+
+    cli.configure("sh");
+    let info = cli.stdout(&["info", "probe"]);
+    assert!(
+        info.contains("sh (state unknown:") && info.contains("`path` must be absolute"),
+        "{info}"
+    );
 
     cli.configure("/nonexistent/sh");
     let out = cli.run(&["doctor"]);
@@ -192,4 +210,59 @@ fn test_host_exit_ends_the_process_group() {
         assert_eq!(host.wait().expect("wait").code(), Some(code), "{signal}");
         wait_until("child ended", || !kill("-0", child.trim()));
     }
+}
+
+// agy-cli-connect AC-4: the same for a server, where calls run in their own tasks
+#[test]
+fn test_server_exit_ends_the_process_group() {
+    let cli = Cli::new();
+    cli.install();
+    cli.configure("/bin/sh");
+    let workspace = TempDir::new().expect("workspace");
+    let mut host = cli
+        .command(&["serve", "--workspace"])
+        .arg(workspace.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start wasmcp");
+    let mut stdin = host.stdin.take().expect("stdin");
+    for message in [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"probe_run","arguments":{"call":"sh\nhang"}}}"#,
+    ] {
+        writeln!(stdin, "{message}").expect("send");
+    }
+    let pid_file = workspace.path().join("child.pid");
+    wait_until("child started", || pid_file.exists());
+    let child = fs::read_to_string(&pid_file).expect("pid");
+
+    // `stdin` stays open: the server must end although it still waits for input.
+    assert!(kill("-TERM", &host.id().to_string()));
+    assert_eq!(host.wait().expect("wait").code(), Some(143));
+    wait_until("child ended", || !kill("-0", child.trim()));
+}
+
+// agy-cli-connect AC-5: a wasmcp that was started by a program run starts no further program
+#[test]
+fn test_marker_in_the_environment_stops_recursion() {
+    let cli = Cli::new();
+    cli.install();
+    cli.configure("/bin/sh");
+    let workspace = TempDir::new().expect("workspace");
+    let out = cli
+        .command(&["call", "probe_run", "--workspace"])
+        .arg(workspace.path())
+        .args(["--input", r#"{"call":"sh\nhang"}"#])
+        .env("WASMCP_PROGRAM_DEPTH", "1")
+        .output()
+        .expect("run wasmcp");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("starts no further programs"),
+        "{out:?}"
+    );
+    assert!(!workspace.path().join("child.pid").exists());
 }

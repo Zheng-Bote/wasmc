@@ -221,6 +221,7 @@ fn test_agy_errors_are_mapped() {
         ("CASE-fail", "AGY_FAILED", false),
         ("CASE-status", "AGY_FAILED", false),
         ("CASE-garbage", "AGY_INVALID_RESPONSE", false),
+        ("CASE-large", "AGY_OUTPUT_TOO_LARGE", false),
         (" \n", "INVALID_INPUT", false),
     ] {
         let err = host.error("agy_ask", json!({ "prompt": prompt }));
@@ -237,6 +238,39 @@ fn test_agy_errors_are_mapped() {
         .to_structured_json();
     assert_eq!(err["code"], "AGY_TIMEOUT");
     assert_eq!(err["retryable"], false);
+}
+
+// agy-cli-connect AC-4: redaction keeps the JSON intact, and a long error output does not cost the answer
+#[test]
+fn test_answer_survives_redaction_and_noise() {
+    let host = Host::stub();
+    let out = host
+        .invoke("agy_ask", json!({ "prompt": "CASE-secret" }), None)
+        .expect("answer with a secret");
+    assert_eq!(out["answer"], "set password=[REDACTED]");
+    let out = host
+        .invoke("agy_ask", json!({ "prompt": "CASE-noisy" }), None)
+        .expect("answer next to a long error output");
+    assert_eq!(out["answer"], "pong");
+}
+
+// agy-cli-connect AC-8: a second call while agy is running is refused and may be retried
+#[test]
+fn test_busy_is_retryable() {
+    let host = Host::stub();
+    std::thread::scope(|s| {
+        let first = s.spawn(|| host.invoke("agy_ask", json!({ "prompt": "CASE-slow" }), None));
+        while !host.workspace.path().join("args.txt").exists() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let err = host.error("agy_ask", json!({ "prompt": "p" }));
+        assert_eq!(err["code"], "AGY_BUSY", "{err}");
+        assert_eq!(err["retryable"], true);
+        assert_eq!(
+            first.join().expect("thread").expect("first")["answer"],
+            "slow"
+        );
+    });
 }
 
 // agy-cli-connect AC-2: conversation and model cannot carry anything but an ID

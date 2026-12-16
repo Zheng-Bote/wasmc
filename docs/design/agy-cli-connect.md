@@ -62,7 +62,7 @@ max_bytes = 100000
 ```
 
 - Parameter types: `choice` (`values`), `pattern` (`regex`, always anchored to the whole value) and `text` (`max_bytes`, at most 120000 bytes). An optional `stdin = "<param>"` of an operation passes one text parameter through standard input.
-- An argument holds at most one placeholder. `text` may only stand after `--flag=`. `choice` and `pattern` may also fill a whole argument; a value that starts with `-` is refused there.
+- An argument holds at most one placeholder. `text` may only stand directly after `--flag=`, with nothing behind it, so it cannot get into a structured value. `choice` and `pattern` may also fill a whole argument; a value that starts with `-` is refused there.
 - All declared parameters are required, unknown ones are refused, and values with a NUL byte are refused. An optional flag is a second operation.
 - Braces that are not a placeholder (JSON in `--settings`) are kept as they are. A placeholder is `{name}` with `name` matching `[a-z][a-z0-9_]*` and declared in `params`; an undeclared one is a manifest error.
 - `validate()` refuses an argument or `choice` value that contains `dangerously-skip-permissions`, in any position and letter case. It also refuses `kind = "agent"` together with programs. Both apply at install and at load.
@@ -89,17 +89,20 @@ New module `crates/wasmcp-runtime/src/program.rs`.
 - Order of checks: dry run, declared in the manifest, mapped for this component, parameters, recursion marker, free slot. The slot is never waited for: a busy program returns `busy`, which the connector reports as retryable.
 - Start without a shell, in an own process group, in the workspace directory. Without a workspace the run is refused. `stdin` is closed, or written and then closed.
 - Environment: cleared, then `PATH`, `HOME`, the listed names and `WASMCP_PROGRAM_DEPTH=1`. If the host itself runs with this marker, every run is refused, so `agy` cannot call `agy` through `wasmcp`.
-- `stdout` and `stderr` are read at the same time, up to 1 MiB and 64 KiB. The rest is read and dropped, and `truncated` is set. Invalid UTF-8 is replaced. The redactor runs over both before the component gets them.
+- `stdout` and `stderr` are read at the same time, up to 1 MiB and 64 KiB. The rest is read and dropped, and `truncated` is set. Invalid UTF-8 is replaced. The redactor runs over both before the component gets them. In a JSON document it runs over every text on its own, so the document stays valid.
 - A guard owns the process group. When it is dropped (time limit, cancellation, error), it kills the group; after a normal exit it also kills what is left in the group.
-- `wasmcp serve` and `wasmcp call` handle `SIGINT`, `SIGTERM` and `SIGHUP`: they stop the runtime, so the guards run, and exit with 128 plus the signal number. The handlers are installed only if `[programs]` is configured, so `nohup` keeps its effect for every other host.
+- Only `wasmcp serve` and `wasmcp call` handle `SIGINT`, `SIGTERM` and `SIGHUP`: they stop the runtime, so the guards run, and exit with 128 plus the signal number. The handlers are installed only if `[programs]` is configured, so `nohup` keeps its effect for every other host.
 - The time limit is `timeout_ms` of the tool. It includes the time the program runs.
+
+- Known limit: after a normal exit the group is killed right after the program was reaped. In theory the system could give its number to a new process group in between. That needs a complete round of all process numbers within microseconds. Closing the gap needs `waitid` of `rustix`, which ADR 0015 does not cover.
+- Tools with access level `read_only`, such as `agy_list_models`, also run in read-only and shadow mode, like the read-only tools of the HTTP connectors.
 
 ## 5. Visibility — AC-7
 
 - `RiskAssessment`: every declared program gives `L4` with the reason `starts program: <name>`.
-- `wasmcp install` and `info` print each operation with its arguments. `install` says when the program is not mapped yet.
+- `wasmcp install` and `info` print each operation with its arguments as a JSON list, and the parameter for standard input. If `config.toml` cannot be read, they say so. `install` says when the program is not mapped yet.
 - `wasmcp doctor` prints a `programs:` line and fails when a mapped path does not exist or is not executable.
-- Telemetry: `program.run` with program, operation, duration, exit code and status. No parameter values, no output.
+- Telemetry: `program.run` with program, operation, duration, exit code and status. A run that is ended from outside is reported with the status `aborted`. No parameter values, no output.
 
 ## 6. Connector — AC-8
 
