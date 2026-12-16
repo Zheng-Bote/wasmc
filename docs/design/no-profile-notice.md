@@ -22,3 +22,7 @@ Implements `docs/prd/no-profile-notice.md` and ADR 0006 decision 2. No new depen
 ## 2. Doctor — AC-3, AC-4
 
 `wasmcp doctor` prints a `profile:` line after `profiles:`. It resolves host `default_profile`, then workspace `default_profile`, with the same function as `serve`. It knows only installed components, because it does not connect to remote servers. A default profile that does not exist is an error. "No profile active" is not an error: ADR 0006 keeps it as the default.
+
+## 3. Documentation — AC-5
+
+Requirements §10.4 and §18.1, README, arc42 (§8, §9) and the changelog describe the event and the doctor line. The released 0.4.0 changelog section keeps its "Known gap".
