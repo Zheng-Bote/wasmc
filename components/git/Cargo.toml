@@ -2,7 +2,7 @@
 
 [package]
 name = "wasmcp-git"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 [dependencies]
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 gix-hash = { version = "0.29.0", features = ["sha1"] }
+gix-ignore = { version = "0.24.1", default-features = false }
 gix-object = "0.67.0"
 schemars = "1.2.3"
 serde = { version = "1.0.230", features = ["derive"] }

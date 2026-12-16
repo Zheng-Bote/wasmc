@@ -146,6 +146,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Git Component for Real Repositories (`components/git`, feature `git-real-repositories`):**
+  - `git_status` reports files that are in the index but not in `HEAD` as `added` instead of `untracked`; `git_diff` still reports untracked files as `added`.
+  - The component version is `0.2.0`.
+  - `max_fuel` grows from `30_000_000` (30 million) to `2_000_000_000` (2 billion).
+  - Installed components keep the old behaviour until they are reinstalled.
+
 - **`wasmcp list` Output Column (`crates/wasmcp-cli`):**
   - **Behavior change:** `wasmcp list` now prints the risk class as a new fourth tab-separated column before the description (`<tool>\t<component>\t[<access level>]\t<class>\t<description>`). Scripts that read the description from column 4 must be updated to read column 5.
 
@@ -163,6 +169,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **`agy-connect` (HTTP-only):** the current component speaks only HTTP to the Antigravity `ConversationService` and does not work with the `agy` CLI. It is deprecated in v0.4 and not recommended. A replacement that works only through the `agy` CLI is planned after v0.4 and needs an ADR first.
 
 ### Fixed
+
+- **Git Tools for Real Repositories (`components/git`, feature `git-real-repositories`):**
+  - Fixed `git_status`, `git_log`, and `git_diff` for cloned, packed, and larger repositories. The tools failed because the component read only loose Git objects (`GIT_OBJECT_NOT_FOUND` after `git clone` or `git gc`), loaded every file of the last commit and of the working tree into memory (out of memory with a large ignored file and fuel exhaustion at about 4 MB of text), and listed ignored files as `untracked` because `.gitignore` was not read.
+  - The component now reads loose and packed objects with offset and reference deltas, index versions 2 to 4, shallow clones, and ignore rules from `.gitignore` and `.git/info/exclude`; unchanged tracked files and ignored files are not read for status and diff.
 
 - **OpenCode v2.5.1 HTTP API Compatibility (`components/opencode-connect`):**
   - Fixed `opencode-connect` to match the OpenCode v2.5.1 HTTP API: `opencode_create_session` now sends `location.directory`, `model: { providerID, id }`, `agent`, `parentID`, and `id`; `opencode_send_prompt` switches models via `POST /api/session/{id}/model` before sending `text`, `delivery` (`steer`/`queue`), and `id`; `opencode_get_messages` supports `limit` and `order`; and `opencode_interrupt_session` sends no request body with optional `resume` query parameter.

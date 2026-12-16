@@ -14,7 +14,7 @@
 > [!NOTE]
 > **Release status:** **Ready now: `v0.3.1`** (2026-12-11) — MCP STDIO/Streamable HTTP and A2A, local WASM tools, host-enforced PostgreSQL and SQLite (`--db-mode`), the OpenRouter connector, five HTTP connectors with Cloud and Local modes, and component guides ([`components/README.md`](components/README.md)).
 >
-> Everything under **Unreleased** in [`CHANGELOG.md`](CHANGELOG.md) is on `main` and planned for **v0.4** (not yet released): the local out-of-band approval channel, encrypted host secret store, secret handles with tool ABI `wasmcp:tool@0.4.0`, host-enforced dry runs, host resource limits, component risk classes, concrete loopback ports, the oMLX connector, strict connector addresses, and further hardening.
+> Everything under **Unreleased** in [`CHANGELOG.md`](CHANGELOG.md) is on `main` and planned for **v0.4** (not yet released): the local out-of-band approval channel, encrypted host secret store, secret handles with tool ABI `wasmcp:tool@0.4.0`, host-enforced dry runs, host resource limits, component risk classes, concrete loopback ports, the oMLX connector, strict connector addresses, the `git` component fix for cloned, packed and larger repositories with ignore rules, and further hardening.
 
 ---
 
@@ -168,7 +168,7 @@ See [`components/README.md`](components/README.md) for the full component catalo
 | Component | Language | Tools | Access Levels & Notes |
 |---|---|---|---|
 | [`components/filesystem`](components/filesystem) | Rust | `read_file`, `list_directory`, `write_file` | `read_only` / `mutating` (`supports_dry_run`), scoped to `$WORKSPACE` |
-| [`components/git`](components/git) | Rust | `git_status`, `git_log`, `git_diff` | `read_only`, `idempotent`; pure-Rust `gitoxide` (`gix-object`/`gix-hash`/`flate2`, `no-mmap`). **Known limit:** reads only loose Git objects; in a repository with packed objects, such as a fresh clone, the tools fail with `GIT_OBJECT_NOT_FOUND` |
+| [`components/git`](components/git) | Rust | `git_status`, `git_log`, `git_diff` | `read_only`, `idempotent`; pure-Rust `gitoxide` (`gix-object`/`gix-hash`/`gix-ignore`/`flate2`, `no-mmap`); reads loose and packed objects with deltas and applies ignore rules from `.gitignore` and `.git/info/exclude` |
 | [`components/sqlite`](components/sqlite) | Rust | `tables`, `describe_table`, `query`, `insert`, `update`, `delete`, `execute` | Default `mode = "read_only"` (opt-in `--db-mode main=read_write`); `insert`/`update` (`mutating`, `dry_run`), `delete`/`execute` (`destructive`, HITL); targets `wasmcp-sqlite-tool` |
 | [`components/postgres`](components/postgres) | Rust | `pg_tables`, `pg_describe_table`, `pg_query`, `pg_insert`, `pg_update`, `pg_delete`, `pg_execute` | Local TCP & Cloud TLS (`rustls`), default `mode = "read_only"` (opt-in `--db-mode main=read_write`); `pg_insert`/`pg_update` (`mutating`, `dry_run`), `pg_delete`/`pg_execute` (`destructive`, HITL); targets `wasmcp-postgres-tool` |
 | [`components/memory`](components/memory) | Rust | `get_session_id`, `list_sessions`, `load_session`, `save_memory`, `retrieve_memory`, `delete_session` | State-only `/state` capability; `delete_session` is `destructive` + HITL + guest `ACTIVE_SESSION_GUARD` |
@@ -210,6 +210,7 @@ npm --prefix components/ref-ts ci && npm --prefix components/ref-ts run build
 ./target/release/wasmcp doctor --workspace . --pooling
 ./target/release/wasmcp list
 ./target/release/wasmcp call read_file --input '{"path":"LICENSE"}' --workspace .
+./target/release/wasmcp call git_status --input '{}' --workspace .
 ./target/release/wasmcp call save_memory --input '{"key":"k","value":"v"}' --session-id demo --shadow
 
 # 4. Launch MCP server over STDIO (default) or Streamable HTTP 2025-11-25
@@ -559,7 +560,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Next
 
-- **v0.4 (planned, unreleased; on `main` as Unreleased in `CHANGELOG.md`):** local out-of-band approval channel, encrypted host secret store, secret handles with tool ABI `wasmcp:tool@0.4.0`, host-enforced dry runs with mode-bound approvals, host resource limits (`[limits]`), component risk classes (`L0`–`L4`), concrete loopback ports, the oMLX connector (`components/omlx-connect`), strict connector base addresses, and further hardening listed in `CHANGELOG.md`.
+- **v0.4 (planned, unreleased; on `main` as Unreleased in `CHANGELOG.md`):** local out-of-band approval channel, encrypted host secret store, secret handles with tool ABI `wasmcp:tool@0.4.0`, host-enforced dry runs with mode-bound approvals, host resource limits (`[limits]`), component risk classes (`L0`–`L4`), concrete loopback ports, the oMLX connector (`components/omlx-connect`), strict connector base addresses, the `git` component fix for cloned, packed and larger repositories with ignore rules, and further hardening listed in `CHANGELOG.md`.
 
 ### Later
 

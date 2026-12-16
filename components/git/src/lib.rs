@@ -1,10 +1,18 @@
-use std::collections::BTreeMap;
+mod changes;
+mod error;
+mod index;
+mod odb;
+
 use std::fs;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
-use flate2::read::ZlibDecoder;
-use gix_object::{CommitRef, Kind, TreeRef};
+use changes::{Change, Status};
+use error::{corrupt, io, unsupported};
+use gix_hash::ObjectId;
+use gix_ignore::glob::pattern::Case;
+use gix_object::{CommitRef, Kind};
+use odb::{MAX_OBJECT_BYTES, Odb};
 use wasmcp_sdk::{
     AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
     JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, wasmcp_tool,
@@ -19,6 +27,83 @@ use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo}
 use wasmcp::tool::types::AccessLevel;
 
 const WORKSPACE_ROOT: &str = "/workspace";
+const MAX_PATH_BYTES: usize = 4096;
+const MAX_REFS_BYTES: u64 = 16 * 1024 * 1024;
+/// Limit for each compared file and for the text of all diffs together.
+const MAX_DIFF_BYTES: u64 = 1024 * 1024;
+
+/// Bounds the memory for all file lists of one call together.
+struct Budget {
+    names: usize,
+    bytes: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            names: 150_000,
+            bytes: 12 * 1024 * 1024,
+        }
+    }
+}
+
+impl Budget {
+    fn take(&mut self, path_len: usize) -> Result<(), SdkToolError> {
+        let left = (self.names.checked_sub(1)).zip(self.bytes.checked_sub(path_len));
+        match left {
+            Some((names, bytes)) if path_len <= MAX_PATH_BYTES => {
+                *self = Self { names, bytes };
+                Ok(())
+            }
+            _ => Err(unsupported("so many or such long file names")),
+        }
+    }
+}
+
+/// Reads a file that must not be larger than `max` bytes.
+fn read_limited(path: &Path, max: u64, what: &str) -> Result<Vec<u8>, SdkToolError> {
+    let file = fs::File::open(path).map_err(|e| io(what, &e))?;
+    let mut data = Vec::new();
+    file.take(max + 1)
+        .read_to_end(&mut data)
+        .map_err(|e| io(what, &e))?;
+    if data.len() as u64 > max {
+        return Err(unsupported(format!("{what} larger than {max} bytes")));
+    }
+    Ok(data)
+}
+
+/// Like `read_limited` for text, with `None` for a missing file.
+fn read_text(path: &Path, what: &str) -> Result<Option<String>, SdkToolError> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(None);
+        }
+        Err(e) => return Err(io(what, &e)),
+    }
+    let data = read_limited(path, MAX_REFS_BYTES, what)?;
+    String::from_utf8(data).map(Some).map_err(|_| corrupt(what))
+}
+
+/// Names from repository files must stay inside the repository.
+fn check_relative(path: &str) -> Result<(), SdkToolError> {
+    let plain = |part: &str| !matches!(part, "" | "." | "..") && !part.eq_ignore_ascii_case(".git");
+    if path.split('/').all(plain) && !path.contains('\0') {
+        Ok(())
+    } else {
+        Err(corrupt("invalid file name"))
+    }
+}
+
+fn parse_oid(text: &str, what: &str) -> Result<ObjectId, SdkToolError> {
+    let text = text.trim();
+    if text.len() == 64 {
+        return Err(unsupported("SHA-256 repositories"));
+    }
+    ObjectId::from_hex(text.as_bytes()).map_err(|_| corrupt(what))
+}
 
 fn resolve_repo_root(raw: Option<&str>) -> Result<PathBuf, SdkToolError> {
     let trimmed = raw.unwrap_or(".").trim();
@@ -49,193 +134,119 @@ fn resolve_repo_root(raw: Option<&str>) -> Result<PathBuf, SdkToolError> {
             }
         }
     }
-    if !root.join(".git").exists() {
-        return Err(SdkToolError::permanent(
+    match fs::metadata(root.join(".git")) {
+        Ok(meta) if meta.is_dir() => Ok(root),
+        Ok(_) => Err(unsupported(
+            "linked worktrees and submodules (`.git` is a file)",
+        )),
+        Err(_) => Err(SdkToolError::permanent(
             "NOT_A_GIT_REPO",
             format!("no `.git` directory found at `{}`", root.display()),
-        ));
-    }
-    Ok(root)
-}
-
-fn read_head(git_dir: &Path) -> Result<(String, Option<String>), SdkToolError> {
-    let head_raw = fs::read_to_string(git_dir.join("HEAD"))
-        .map_err(|e| SdkToolError::permanent("GIT_ERROR", format!("failed to read HEAD: {e}")))?;
-    let trimmed = head_raw.trim();
-    if let Some(ref_name) = trimmed.strip_prefix("ref:") {
-        let ref_name = ref_name.trim();
-        let branch = ref_name
-            .strip_prefix("refs/heads/")
-            .unwrap_or(ref_name)
-            .to_owned();
-        let oid = resolve_ref(git_dir, ref_name)?;
-        Ok((branch, oid))
-    } else {
-        Ok(("HEAD".to_owned(), Some(trimmed.to_owned())))
+        )),
     }
 }
 
-fn resolve_ref(git_dir: &Path, ref_name: &str) -> Result<Option<String>, SdkToolError> {
-    let loose = git_dir.join(ref_name);
-    if loose.exists() {
-        let raw = fs::read_to_string(&loose).map_err(|e| {
-            SdkToolError::permanent("GIT_ERROR", format!("failed to read ref: {e}"))
-        })?;
-        let oid = raw.trim();
-        if !oid.is_empty() {
-            return Ok(Some(oid.to_owned()));
+/// Refuses repository formats that would lead to wrong results. Returns how names are compared
+/// with ignore rules.
+fn read_config(git_dir: &Path) -> Result<Case, SdkToolError> {
+    let mut case = Case::Sensitive;
+    let config = read_text(&git_dir.join("config"), "config")?.unwrap_or_default();
+    for line in config.lines() {
+        let line = line.trim().to_ascii_lowercase();
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        match (key.trim(), value.trim().trim_matches('"')) {
+            ("objectformat", "sha256") => return Err(unsupported("SHA-256 repositories")),
+            ("refstorage", "reftable") => return Err(unsupported("reftable repositories")),
+            ("ignorecase", "true") => case = Case::Fold,
+            ("ignorecase", _) => case = Case::Sensitive,
+            _ => {}
         }
     }
-    let packed = git_dir.join("packed-refs");
-    if packed.exists() {
-        let raw = fs::read_to_string(&packed).map_err(|e| {
-            SdkToolError::permanent("GIT_ERROR", format!("failed to read packed-refs: {e}"))
-        })?;
-        for line in raw.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with('^') {
-                continue;
+    Ok(case)
+}
+
+struct Repository {
+    case: Case,
+    root: PathBuf,
+    git_dir: PathBuf,
+    branch: String,
+    head: Option<ObjectId>,
+    odb: Odb,
+}
+
+impl Repository {
+    fn open(path: Option<&str>) -> Result<Self, SdkToolError> {
+        let root = resolve_repo_root(path)?;
+        let git_dir = root.join(".git");
+        let case = read_config(&git_dir)?;
+        let (branch, head) = read_head(&git_dir)?;
+        let odb = Odb::open(&git_dir)?;
+        Ok(Self {
+            case,
+            root,
+            git_dir,
+            branch,
+            head,
+            odb,
+        })
+    }
+
+    fn changes(&self, only: Option<&str>) -> Result<Vec<Change>, SdkToolError> {
+        let tree = match &self.head {
+            Some(oid) => {
+                let body = self.commit(oid)?;
+                let commit = parse_commit(oid, &body)?;
+                Some(parse_oid(&commit.tree.to_string(), "commit")?)
             }
-            if let Some((oid, name)) = line.split_once(' ')
-                && name.trim() == ref_name
-            {
-                return Ok(Some(oid.trim().to_owned()));
-            }
+            None => None,
+        };
+        changes::find(&self.root, &self.odb, tree, only, self.case)
+    }
+
+    fn commit(&self, oid: &ObjectId) -> Result<Vec<u8>, SdkToolError> {
+        match self.odb.read(oid, MAX_OBJECT_BYTES)? {
+            (Kind::Commit, body) => Ok(body),
+            _ => Err(corrupt(format!("`{oid}` is not a commit"))),
+        }
+    }
+}
+
+fn parse_commit<'a>(oid: &ObjectId, body: &'a [u8]) -> Result<CommitRef<'a>, SdkToolError> {
+    CommitRef::from_bytes(body, gix_hash::Kind::Sha1)
+        .map_err(|_| corrupt(format!("commit `{oid}`")))
+}
+
+fn read_head(git_dir: &Path) -> Result<(String, Option<ObjectId>), SdkToolError> {
+    let head = read_text(&git_dir.join("HEAD"), "HEAD")?.ok_or_else(|| corrupt("no HEAD"))?;
+    let Some(name) = head.trim().strip_prefix("ref:") else {
+        return Ok(("HEAD".to_owned(), Some(parse_oid(&head, "HEAD")?)));
+    };
+    let name = name.trim();
+    if !name.starts_with("refs/") {
+        return Err(corrupt("HEAD"));
+    }
+    check_relative(name)?;
+    let branch = name.strip_prefix("refs/heads/").unwrap_or(name).to_owned();
+    Ok((branch, resolve_ref(git_dir, name)?))
+}
+
+fn resolve_ref(git_dir: &Path, name: &str) -> Result<Option<ObjectId>, SdkToolError> {
+    if let Some(oid) = read_text(&git_dir.join(name), "branch")?
+        && !oid.trim().is_empty()
+    {
+        return parse_oid(&oid, "branch").map(Some);
+    }
+    let packed = read_text(&git_dir.join("packed-refs"), "packed-refs")?.unwrap_or_default();
+    for line in packed.lines() {
+        if let Some((oid, found)) = line.split_once(' ')
+            && found.trim() == name
+        {
+            return parse_oid(oid, "packed-refs").map(Some);
         }
     }
     Ok(None)
-}
-
-fn read_loose_object(git_dir: &Path, oid_hex: &str) -> Result<(Kind, Vec<u8>), SdkToolError> {
-    if oid_hex.len() < 4 {
-        return Err(SdkToolError::permanent(
-            "GIT_ERROR",
-            format!("invalid object id `{oid_hex}`"),
-        ));
-    }
-    let path = git_dir
-        .join("objects")
-        .join(&oid_hex[..2])
-        .join(&oid_hex[2..]);
-    let compressed = fs::read(&path).map_err(|e| {
-        SdkToolError::permanent(
-            "GIT_OBJECT_NOT_FOUND",
-            format!("failed to read git object `{oid_hex}`: {e}"),
-        )
-    })?;
-
-    let mut decoder = ZlibDecoder::new(compressed.as_slice());
-    let mut decompressed = Vec::new();
-    decoder.read_to_end(&mut decompressed).map_err(|e| {
-        SdkToolError::permanent(
-            "GIT_DECOMPRESS_ERROR",
-            format!("failed to decompress git object `{oid_hex}`: {e}"),
-        )
-    })?;
-
-    let nul = decompressed
-        .iter()
-        .position(|&b| b == 0)
-        .ok_or_else(|| SdkToolError::permanent("GIT_ERROR", "corrupt git object header"))?;
-    let header = std::str::from_utf8(&decompressed[..nul])
-        .map_err(|e| SdkToolError::permanent("GIT_ERROR", format!("invalid object header: {e}")))?;
-    let kind_str = header.split_once(' ').map_or(header, |(k, _)| k);
-    let kind = Kind::from_bytes(kind_str.as_bytes()).map_err(|e| {
-        SdkToolError::permanent("GIT_ERROR", format!("unknown git object kind: {e}"))
-    })?;
-    Ok((kind, decompressed[nul + 1..].to_vec()))
-}
-
-fn collect_tree_blobs(
-    git_dir: &Path,
-    tree_oid: &str,
-    prefix: &str,
-    out: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<(), SdkToolError> {
-    let (kind, body) = read_loose_object(git_dir, tree_oid)?;
-    if kind != Kind::Tree {
-        return Err(SdkToolError::permanent(
-            "GIT_ERROR",
-            format!("expected tree object `{tree_oid}`"),
-        ));
-    }
-    let tree = TreeRef::from_bytes(&body, gix_hash::Kind::Sha1)
-        .map_err(|e| SdkToolError::permanent("GIT_ERROR", format!("invalid tree object: {e}")))?;
-    for entry in tree.entries {
-        let name = String::from_utf8_lossy(entry.filename).into_owned();
-        let rel_path = if prefix.is_empty() {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let oid_hex = entry.oid.to_hex().to_string();
-        if entry.mode.is_tree() {
-            collect_tree_blobs(git_dir, &oid_hex, &rel_path, out)?;
-        } else if entry.mode.is_blob() {
-            let (blob_kind, blob_bytes) = read_loose_object(git_dir, &oid_hex)?;
-            if blob_kind == Kind::Blob {
-                out.insert(rel_path, blob_bytes);
-            }
-        }
-    }
-    Ok(())
-}
-
-fn collect_worktree_files(
-    repo_root: &Path,
-    dir: &Path,
-    out: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<(), SdkToolError> {
-    let entries = fs::read_dir(dir)
-        .map_err(|e| SdkToolError::permanent("GIT_ERROR", format!("read_dir failed: {e}")))?;
-    for item in entries {
-        let entry = item
-            .map_err(|e| SdkToolError::permanent("GIT_ERROR", format!("dir entry error: {e}")))?;
-        let path = entry.path();
-        let name = entry.file_name();
-        if name == ".git" {
-            continue;
-        }
-        let meta = entry
-            .metadata()
-            .map_err(|e| SdkToolError::permanent("GIT_ERROR", format!("metadata error: {e}")))?;
-        if meta.is_dir() {
-            collect_worktree_files(repo_root, &path, out)?;
-        } else if meta.is_file() {
-            let rel = path
-                .strip_prefix(repo_root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let bytes = fs::read(&path).map_err(|e| {
-                SdkToolError::permanent("GIT_ERROR", format!("failed to read `{rel}`: {e}"))
-            })?;
-            out.insert(rel, bytes);
-        }
-    }
-    Ok(())
-}
-
-fn load_head_blobs(
-    git_dir: &Path,
-    head_oid: Option<&str>,
-) -> Result<BTreeMap<String, Vec<u8>>, SdkToolError> {
-    let mut head_blobs = BTreeMap::new();
-    let Some(oid) = head_oid else {
-        return Ok(head_blobs);
-    };
-    let (kind, body) = read_loose_object(git_dir, oid)?;
-    if kind != Kind::Commit {
-        return Err(SdkToolError::permanent(
-            "GIT_ERROR",
-            format!("HEAD `{oid}` is not a commit"),
-        ));
-    }
-    let commit = CommitRef::from_bytes(&body, gix_hash::Kind::Sha1)
-        .map_err(|e| SdkToolError::permanent("GIT_ERROR", format!("invalid commit object: {e}")))?;
-    let tree_oid = String::from_utf8_lossy(commit.tree).into_owned();
-    collect_tree_blobs(git_dir, &tree_oid, "", &mut head_blobs)?;
-    Ok(head_blobs)
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -266,41 +277,25 @@ struct GitStatusOutput {
     open_world = false
 )]
 fn git_status(input: GitStatusInput) -> Result<GitStatusOutput, SdkToolError> {
-    let repo_root = resolve_repo_root(input.path.as_deref())?;
-    let git_dir = repo_root.join(".git");
-    let (branch, head) = read_head(&git_dir)?;
-
-    let head_blobs = load_head_blobs(&git_dir, head.as_deref())?;
-    let mut worktree = BTreeMap::new();
-    collect_worktree_files(&repo_root, &repo_root, &mut worktree)?;
-
-    let mut changed_files = Vec::new();
-    for (path, wt_bytes) in &worktree {
-        match head_blobs.get(path) {
-            None => changed_files.push(ChangedFile {
-                path: path.clone(),
-                status: "untracked".to_owned(),
-            }),
-            Some(head_bytes) if head_bytes != wt_bytes => changed_files.push(ChangedFile {
-                path: path.clone(),
-                status: "modified".to_owned(),
-            }),
-            Some(_) => {}
-        }
-    }
-    for path in head_blobs.keys() {
-        if !worktree.contains_key(path) {
-            changed_files.push(ChangedFile {
-                path: path.clone(),
-                status: "deleted".to_owned(),
-            });
-        }
-    }
-    changed_files.sort_by(|a, b| a.path.cmp(&b.path));
+    let repo = Repository::open(input.path.as_deref())?;
+    let changed_files: Vec<ChangedFile> = repo
+        .changes(None)?
+        .into_iter()
+        .map(|change| ChangedFile {
+            path: change.path,
+            status: match change.status {
+                Status::Added => "added",
+                Status::Modified => "modified",
+                Status::Deleted => "deleted",
+                Status::Untracked => "untracked",
+            }
+            .to_owned(),
+        })
+        .collect();
 
     Ok(GitStatusOutput {
-        branch,
-        head,
+        branch: repo.branch,
+        head: repo.head.map(|oid| oid.to_string()),
         dirty: !changed_files.is_empty(),
         changed_files,
     })
@@ -340,24 +335,21 @@ struct GitLogOutput {
     open_world = false
 )]
 fn git_log(input: GitLogInput) -> Result<GitLogOutput, SdkToolError> {
-    let repo_root = resolve_repo_root(input.path.as_deref())?;
-    let git_dir = repo_root.join(".git");
-    let (_branch, mut cursor) = read_head(&git_dir)?;
+    let repo = Repository::open(input.path.as_deref())?;
+    // The history of a shallow clone ends at the commits listed here.
+    let shallow = read_text(&repo.git_dir.join("shallow"), "shallow")?.unwrap_or_default();
 
     let max = input.limit.clamp(1, 100) as usize;
     let mut commits = Vec::new();
+    let mut cursor = repo.head;
 
     while let Some(oid) = cursor {
         if commits.len() >= max {
             break;
         }
-        let (kind, body) = read_loose_object(&git_dir, &oid)?;
-        if kind != Kind::Commit {
-            break;
-        }
-        let commit = CommitRef::from_bytes(&body, gix_hash::Kind::Sha1).map_err(|e| {
-            SdkToolError::permanent("GIT_ERROR", format!("invalid commit `{oid}`: {e}"))
-        })?;
+        let body = repo.commit(&oid)?;
+        let commit = parse_commit(&oid, &body)?;
+        let oid = oid.to_string();
         let summary = String::from_utf8_lossy(commit.message)
             .lines()
             .next()
@@ -373,10 +365,12 @@ fn git_log(input: GitLogInput) -> Result<GitLogOutput, SdkToolError> {
         );
         let timestamp = author_sig.time.to_owned();
 
-        let next_parent = commit
-            .parents
-            .first()
-            .map(|p| String::from_utf8_lossy(p).into_owned());
+        let next_parent = match commit.parents.first() {
+            Some(parent) if !shallow.lines().any(|line| line.trim() == oid) => {
+                Some(parse_oid(&parent.to_string(), "commit")?)
+            }
+            _ => None,
+        };
 
         commits.push(CommitEntry {
             oid,
@@ -419,69 +413,73 @@ struct GitDiffOutput {
     open_world = false
 )]
 fn git_diff(input: GitDiffInput) -> Result<GitDiffOutput, SdkToolError> {
-    let repo_root = resolve_repo_root(input.path.as_deref())?;
-    let git_dir = repo_root.join(".git");
-    let (_branch, head) = read_head(&git_dir)?;
-
-    let head_blobs = load_head_blobs(&git_dir, head.as_deref())?;
-    let mut worktree = BTreeMap::new();
-    collect_worktree_files(&repo_root, &repo_root, &mut worktree)?;
-
+    let repo = Repository::open(input.path.as_deref())?;
     let mut files = Vec::new();
-    let mut all_paths: BTreeMap<&str, ()> = BTreeMap::new();
-    for k in head_blobs.keys() {
-        all_paths.insert(k.as_str(), ());
-    }
-    for k in worktree.keys() {
-        all_paths.insert(k.as_str(), ());
-    }
-
-    for path in all_paths.keys() {
-        if let Some(filter) = input.file.as_deref()
-            && *path != filter
-        {
-            continue;
-        }
-        let old = head_blobs.get(*path);
-        let new = worktree.get(*path);
-        match (old, new) {
-            (Some(a), Some(b)) if a == b => {}
-            (Some(a), Some(b)) => {
-                let diff = render_simple_unified_diff(
-                    path,
-                    &String::from_utf8_lossy(a),
-                    &String::from_utf8_lossy(b),
-                );
-                files.push(FileDiff {
-                    path: (*path).to_owned(),
-                    status: "modified".to_owned(),
-                    diff,
-                });
+    let mut budget = MAX_DIFF_BYTES as usize;
+    for change in repo.changes(input.file.as_deref())? {
+        let (status, old, new) = match change.status {
+            Status::Added | Status::Untracked => ("added", None, true),
+            Status::Modified => ("modified", change.head, true),
+            Status::Deleted => ("deleted", change.head, false),
+        };
+        let path = change.path;
+        let diff = if path.ends_with('/') {
+            "another repository".to_owned()
+        } else if budget == 0 {
+            "omitted: the diff is too large".to_owned()
+        } else {
+            let old = old.map_or(Ok(Some(String::new())), |oid| old_text(&repo.odb, &oid))?;
+            let new = if new {
+                new_text(&repo.root.join(&path), &path)?
+            } else {
+                Some(String::new())
+            };
+            match (old, new) {
+                (Some(old), Some(new)) => render_simple_unified_diff(&path, &old, &new, budget),
+                _ => "binary or too large".to_owned(),
             }
-            (None, Some(b)) => {
-                let diff = render_simple_unified_diff(path, "", &String::from_utf8_lossy(b));
-                files.push(FileDiff {
-                    path: (*path).to_owned(),
-                    status: "added".to_owned(),
-                    diff,
-                });
-            }
-            (Some(a), None) => {
-                let diff = render_simple_unified_diff(path, &String::from_utf8_lossy(a), "");
-                files.push(FileDiff {
-                    path: (*path).to_owned(),
-                    status: "deleted".to_owned(),
-                    diff,
-                });
-            }
-            (None, None) => {}
-        }
+        };
+        budget = budget.saturating_sub(diff.len());
+        files.push(FileDiff {
+            path,
+            status: status.to_owned(),
+            diff,
+        });
     }
-
     Ok(GitDiffOutput { files })
 }
 
-fn render_simple_unified_diff(path: &str, old: &str, new: &str) -> String {
+/// Returns `None` for binary data, judged like Git by a NUL byte near the start.
+fn as_text(data: &[u8]) -> Option<String> {
+    let start = &data[..data.len().min(8000)];
+    (!start.contains(&0)).then(|| String::from_utf8_lossy(data).into_owned())
+}
+
+fn old_text(odb: &Odb, oid: &ObjectId) -> Result<Option<String>, SdkToolError> {
+    match odb.read(oid, MAX_DIFF_BYTES) {
+        Ok((Kind::Blob, data)) => Ok(as_text(&data)),
+        Ok(_) => Err(corrupt(format!("`{oid}` is not a file"))),
+        Err(e) if e.code == "GIT_OBJECT_TOO_LARGE" => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn new_text(full: &Path, path: &str) -> Result<Option<String>, SdkToolError> {
+    let what = format!("`{path}`");
+    let meta = fs::symlink_metadata(full).map_err(|e| io(&what, &e))?;
+    if meta.file_type().is_symlink() {
+        // The target is shown, never the file behind it.
+        let target = fs::read_link(full).ok();
+        return Ok(target.and_then(|t| t.to_str().map(str::to_owned)));
+    }
+    if meta.len() > MAX_DIFF_BYTES {
+        return Ok(None);
+    }
+    Ok(as_text(&read_limited(full, MAX_DIFF_BYTES, &what)?))
+}
+
+/// Stops after about `max` bytes.
+fn render_simple_unified_diff(path: &str, old: &str, new: &str, max: usize) -> String {
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
 
@@ -489,6 +487,10 @@ fn render_simple_unified_diff(path: &str, old: &str, new: &str) -> String {
     let mut i = 0;
     let mut j = 0;
     while i < old_lines.len() || j < new_lines.len() {
+        if out.len() > max {
+            out.push_str("... truncated\n");
+            break;
+        }
         match (old_lines.get(i), new_lines.get(j)) {
             (Some(a), Some(b)) if a == b => {
                 out.push(' ');
