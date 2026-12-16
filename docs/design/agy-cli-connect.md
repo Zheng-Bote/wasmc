@@ -65,7 +65,7 @@ max_bytes = 100000
 - An argument holds at most one placeholder. `text` may only stand after `--flag=`. `choice` and `pattern` may also fill a whole argument; a value that starts with `-` is refused there.
 - All declared parameters are required, unknown ones are refused, and values with a NUL byte are refused. An optional flag is a second operation.
 - Braces that are not a placeholder (JSON in `--settings`) are kept as they are. A placeholder is `{name}` with `name` matching `[a-z][a-z0-9_]*` and declared in `params`; an undeclared one is a manifest error.
-- `validate()` refuses an argument that is `--dangerously-skip-permissions` or starts with it and `=`, also with one dash. It also refuses `kind = "agent"` together with programs. Both apply at install and at load.
+- `validate()` refuses an argument or `choice` value that contains `dangerously-skip-permissions`, in any position and letter case. It also refuses `kind = "agent"` together with programs. Both apply at install and at load.
 - `execute = true` stays refused when the component runs, as before. Unknown fields in these tables are errors.
 
 ## 3. Operator configuration — AC-1, AC-5

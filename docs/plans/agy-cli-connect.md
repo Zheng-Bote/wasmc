@@ -12,4 +12,4 @@ archive-after:
 - [x] Risk class, install, info, doctor and telemetry (AC-7)
 - [x] New connector, tested with a stand-in program (AC-8)
 - [x] Checks and tests with the real `agy`, removal of the HTTP version (AC-8)
-- [ ] Documentation, quality and SDD gates (AC-9)
+- [x] Documentation, quality and SDD gates (AC-9)
