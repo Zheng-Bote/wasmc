@@ -56,6 +56,9 @@ pub enum EventType {
     ErrorOccurred,
     #[serde(rename = "guest.log")]
     GuestLog,
+    /// A component ran an operator-configured program, or was refused (ADR 0014).
+    #[serde(rename = "program.run")]
+    ProgramRun,
     /// A network listener was exposed on a non-loopback address without client
     /// authentication via `--insecure-bind` (ADR 0003).
     #[serde(rename = "security.insecure_bind")]

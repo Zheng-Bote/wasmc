@@ -24,6 +24,7 @@ use crate::abi_v03::ToolAbi;
 use crate::bindings::WasmcpHostTool;
 use crate::bindings::agent_bindings::WasmcpAgent;
 use crate::bindings::agent_bindings::wasmcp::agent::types as agent_wit_types;
+use crate::bindings::program_bindings::WasmcpProgramHost;
 use crate::bindings::tool_v03_bindings::WasmcpHostTool as WasmcpHostToolV03;
 use crate::bindings::wasmcp::tool::types as wit_types;
 use crate::error::RuntimeError;
@@ -34,6 +35,7 @@ use crate::manifest::{
     SqliteMode, SqlitePermissions, ToolMetadata, is_plain_config_key,
 };
 use crate::postgres::{ScopedPostgresDb, resolve_postgres_databases};
+use crate::program::{ProgramHost, ProgramScope};
 use crate::registry::{LockedComponent, Registry, compute_sha256_hex};
 use crate::signing::{SIGNATURE_V1_DEPRECATION, SignatureStatus};
 use crate::sqlite::{ScopedSqliteDb, resolve_sqlite_databases};
@@ -252,6 +254,7 @@ pub struct RuntimeEngine {
     /// Links only WASI and `wasmcp:agent`: agents have no host HTTP or database access.
     agent_linker: Linker<HostState>,
     http_client: Arc<HostHttpClient>,
+    programs: Arc<ProgramHost>,
     pooling_enabled: bool,
     loaded: RwLock<HashMap<String, LoadedComponent>>,
     verified_loads: AtomicU64,
@@ -340,6 +343,13 @@ impl RuntimeEngine {
                 "failed to add wasmcp:tool@0.3.0 WIT to linker: {e}"
             ))
         })?;
+        WasmcpProgramHost::add_to_linker::<HostState, wasmtime::component::HasSelf<HostState>>(
+            &mut linker,
+            |state| state,
+        )
+        .map_err(|e| {
+            RuntimeError::Load(format!("failed to add wasmcp:program WIT to linker: {e}"))
+        })?;
         let mut agent_linker = Linker::<HostState>::new(&engine);
         wasmtime_wasi::p2::add_to_linker_async(&mut agent_linker)
             .map_err(|e| RuntimeError::Load(format!("failed to add WASI P2 to linker: {e}")))?;
@@ -371,6 +381,7 @@ impl RuntimeEngine {
             linker,
             agent_linker,
             http_client,
+            programs: Arc::default(),
             pooling_enabled,
             loaded: RwLock::new(HashMap::new()),
             verified_loads: AtomicU64::new(0),
@@ -378,6 +389,14 @@ impl RuntimeEngine {
             ticker_alive,
             ticker_thread: Some(ticker_thread),
         })
+    }
+
+    /// Enables the programs of the host configuration (ADR 0014). Without this call every
+    /// program run is refused.
+    #[must_use]
+    pub fn with_programs(mut self, programs: ProgramHost) -> Self {
+        self.programs = Arc::new(programs);
+        self
     }
 
     /// Returns `true` if this engine was configured with Wasmtime Instance Pooling.
@@ -425,6 +444,7 @@ impl RuntimeEngine {
                 postgres_dbs: HashMap::new(),
                 http_client: Arc::clone(&self.http_client),
                 outbound_allowlist: Vec::new(),
+                programs: ProgramScope::default(),
                 dry_run: false,
                 redactor: Redactor::new(),
                 telemetry: Arc::clone(&self.telemetry),
@@ -498,6 +518,7 @@ impl RuntimeEngine {
                 postgres_dbs: HashMap::new(),
                 http_client: Arc::clone(&self.http_client),
                 outbound_allowlist: Vec::new(),
+                programs: ProgramScope::default(),
                 dry_run: false,
                 redactor: Redactor::new(),
                 telemetry: Arc::clone(&self.telemetry),
@@ -672,6 +693,13 @@ impl RuntimeEngine {
                 postgres_dbs,
                 http_client: Arc::clone(&self.http_client),
                 outbound_allowlist,
+                programs: ProgramScope {
+                    host: Arc::clone(&self.programs),
+                    declared: manifest.permissions.process.programs.clone(),
+                    component_id: req.component_id.clone(),
+                    workspace_dir: req.workspace_dir.clone(),
+                    dry_run,
+                },
                 dry_run,
                 redactor: redactor.clone(),
                 telemetry: Arc::clone(&self.telemetry),

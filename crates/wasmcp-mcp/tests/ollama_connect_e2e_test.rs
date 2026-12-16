@@ -430,6 +430,7 @@ fn test_ollama_connect_other_local_port_needs_allow_outbound() {
                 workspace_dir: None,
                 workspace_config: None,
                 host_config: HostConfigFile {
+                    programs: Default::default(),
                     components: components.clone(),
                     remote_mcp: BTreeMap::new(),
                     legacy_stdio: BTreeMap::new(),
@@ -549,6 +550,7 @@ fn test_ollama_connect_read_only_tools_and_validation() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -719,6 +721,7 @@ fn test_ollama_connect_mutating_tools_dry_run_and_error_classification() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -910,6 +913,7 @@ max_access_level = "read_only"
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: components.clone(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -948,6 +952,7 @@ max_access_level = "read_only"
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: components.clone(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -1031,6 +1036,7 @@ max_access_level = "read_only"
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -1139,6 +1145,7 @@ fn test_ollama_connect_bearer_redaction_and_multi_connector_coexistence() {
                 workspace_dir: None,
                 workspace_config: None,
                 host_config: HostConfigFile {
+                    programs: Default::default(),
                     components,
                     remote_mcp: BTreeMap::new(),
                     legacy_stdio: BTreeMap::new(),
@@ -1218,6 +1225,7 @@ fn test_ollama_connect_bearer_redaction_and_multi_connector_coexistence() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: bad_components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),

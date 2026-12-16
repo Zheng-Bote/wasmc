@@ -304,6 +304,7 @@ fn test_remote_mcp_discovery_timeout_resilience() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp,
                 legacy_stdio: BTreeMap::new(),
@@ -387,6 +388,7 @@ fn test_remote_mcp_unified_guardrails_and_redaction() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp,
                 legacy_stdio: BTreeMap::new(),
@@ -517,6 +519,7 @@ fn test_remote_mcp_unified_guardrails_and_redaction() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: cb_remote,
                 legacy_stdio: BTreeMap::new(),

@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bindings::wasmcp::tool::types as wit_types;
 use crate::error::RuntimeError;
+use crate::program::{ProgramPermission, validate_permissions};
 use crate::wasi::parse_outbound_allowlist;
 
 /// Intrinsic tool access level ordered from least to most privileged.
@@ -217,8 +218,12 @@ pub struct StatePermissions {
 /// Process execution capability (denied by default).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessPermissions {
+    /// Free process execution. Always refused; see `programs`.
     #[serde(default)]
     pub execute: bool,
+    /// Programs with fixed operations, run by the host (ADR 0014).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<ProgramPermission>,
 }
 
 /// Deterministic execution resource caps.
@@ -466,6 +471,13 @@ impl ComponentManifest {
                 "all resource limits must be greater than zero".to_owned(),
             ));
         }
+        let programs = &self.permissions.process.programs;
+        if self.kind == ComponentKind::Agent && !programs.is_empty() {
+            return Err(RuntimeError::Manifest(
+                "agent components must not declare permissions.process.programs".to_owned(),
+            ));
+        }
+        validate_permissions(programs)?;
         for db in &self.permissions.postgres.databases {
             if db.alias.trim().is_empty() {
                 return Err(RuntimeError::Manifest(

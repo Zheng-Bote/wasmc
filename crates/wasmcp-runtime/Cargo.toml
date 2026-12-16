@@ -13,6 +13,7 @@ getrandom.workspace = true
 hex.workspace = true
 jsonschema.workspace = true
 reqwest.workspace = true
+regex.workspace = true
 rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true
@@ -27,6 +28,9 @@ wasmcp-telemetry.workspace = true
 wasmtime.workspace = true
 wasmtime-wasi.workspace = true
 webpki-roots.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 axum.workspace = true

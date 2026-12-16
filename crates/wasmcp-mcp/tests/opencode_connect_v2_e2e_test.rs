@@ -323,6 +323,7 @@ async fn build_dispatcher_with(
         workspace_dir: None,
         workspace_config: None,
         host_config: HostConfigFile {
+            programs: Default::default(),
             components,
             remote_mcp: BTreeMap::new(),
             legacy_stdio: BTreeMap::new(),

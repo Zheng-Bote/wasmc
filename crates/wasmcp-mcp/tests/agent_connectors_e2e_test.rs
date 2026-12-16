@@ -461,6 +461,7 @@ fn test_agy_connect_component_e2e() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -628,6 +629,7 @@ fn test_opencode_connect_component_e2e() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -791,6 +793,7 @@ optional_keys = ["anthropic_base_url", "anthropic_version", "claude_default_mode
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -1003,6 +1006,7 @@ max_access_level = "read_only"
                 workspace_dir: None,
                 workspace_config: None,
                 host_config: HostConfigFile {
+                    programs: Default::default(),
                     components: components.clone(),
                     remote_mcp: BTreeMap::new(),
                     legacy_stdio: BTreeMap::new(),
@@ -1054,6 +1058,7 @@ max_access_level = "read_only"
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),

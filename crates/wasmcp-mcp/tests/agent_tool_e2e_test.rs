@@ -140,6 +140,7 @@ fn test_agent_tool_dispatcher_and_mcp_guardrails_e2e() {
                 workspace_dir: None,
                 workspace_config: None,
                 host_config: HostConfigFile {
+                    programs: Default::default(),
                     components: components.clone(),
                     remote_mcp: BTreeMap::new(),
                     legacy_stdio: BTreeMap::new(),
@@ -218,6 +219,7 @@ max_access_level = "read_only"
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: components.clone(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -254,6 +256,7 @@ max_access_level = "read_only"
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),

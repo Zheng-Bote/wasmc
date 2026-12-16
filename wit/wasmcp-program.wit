@@ -1,0 +1,44 @@
+package wasmcp:program@0.1.0;
+
+/// Optional host capability: run an operation that the manifest declares, of a program that the
+/// operator has mapped in the host configuration (ADR 0014). The host builds the argument list;
+/// a component passes only parameter values.
+interface programs {
+    record param {
+        name: string,
+        value: string,
+    }
+
+    record run-request {
+        /// Name of `[[permissions.process.programs]]` in the manifest.
+        program: string,
+        operation: string,
+        /// Exactly the parameters that the operation declares.
+        params: list<param>,
+    }
+
+    record run-output {
+        exit-code: s32,
+        stdout: string,
+        stderr: string,
+        /// True if `stdout` or `stderr` was longer than the host limit.
+        truncated: bool,
+    }
+
+    variant run-error {
+        /// Not declared, not mapped by the operator, or a dry run.
+        denied(string),
+        invalid-param(string),
+        /// All parallel runs of the program are in use; trying again later is safe.
+        busy(string),
+        /// The program did not start, or ended by a signal.
+        failed(string),
+    }
+
+    run: func(req: run-request) -> result<run-output, run-error>;
+}
+
+/// Linked by the host next to the worlds of `wasmcp:tool`.
+world wasmcp-program-host {
+    import programs;
+}

@@ -212,6 +212,7 @@ impl Host {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::from([("omlx-connect".to_owned(), values)]),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),

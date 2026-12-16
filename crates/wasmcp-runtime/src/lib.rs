@@ -6,6 +6,7 @@ pub mod host;
 pub mod http;
 pub mod manifest;
 pub mod postgres;
+pub mod program;
 pub mod registry;
 pub mod risk;
 pub mod signing;
@@ -25,6 +26,10 @@ pub use manifest::{
     SqliteDatabasePermission, SqliteMode, SqlitePermissions, StatePermissions, ToolMetadata,
     ToolOverride, canonical_manifest_sha256, canonical_manifest_sha256_of_value,
     is_host_only_config_key, is_plain_config_key,
+};
+pub use program::{
+    ParamSpec, ProgramConfig, ProgramError, ProgramHost, ProgramOperation, ProgramOutput,
+    ProgramPermission, ProgramScope,
 };
 pub use registry::{
     InstallOptions, LockedComponent, Registry, RegistryLock, VerifiedComponent, compute_sha256_hex,

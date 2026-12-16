@@ -66,7 +66,7 @@ max_bytes = 100000
 - All declared parameters are required, unknown ones are refused, and values with a NUL byte are refused. An optional flag is a second operation.
 - Braces that are not a placeholder (JSON in `--settings`) are kept as they are. A placeholder is `{name}` with `name` matching `[a-z][a-z0-9_]*` and declared in `params`; an undeclared one is a manifest error.
 - `validate()` refuses an argument that is `--dangerously-skip-permissions` or starts with it and `=`, also with one dash. It also refuses `kind = "agent"` together with programs. Both apply at install and at load.
-- `execute = true` stays refused. Unknown fields in these tables are errors.
+- `execute = true` stays refused when the component runs, as before. Unknown fields in these tables are errors.
 
 ## 3. Operator configuration — AC-1, AC-5
 
@@ -91,8 +91,8 @@ New module `crates/wasmcp-runtime/src/program.rs`.
 - Environment: cleared, then `PATH`, `HOME`, the listed names and `WASMCP_PROGRAM_DEPTH=1`. If the host itself runs with this marker, every run is refused, so `agy` cannot call `agy` through `wasmcp`.
 - `stdout` and `stderr` are read at the same time, up to 1 MiB and 64 KiB. The rest is read and dropped, and `truncated` is set. Invalid UTF-8 is replaced. The redactor runs over both before the component gets them.
 - A guard owns the process group. When it is dropped (time limit, cancellation, error), it kills the group; after a normal exit it also kills what is left in the group.
-- `wasmcp serve` and `wasmcp call` handle `SIGINT`, `SIGTERM` and `SIGHUP`: they stop the runtime, so the guards run, and exit with 128 plus the signal number.
-- The time limit is `timeout_ms` of the tool. The epoch deadline does not count while the host waits, as for `wasmcp:http`.
+- `wasmcp serve` and `wasmcp call` handle `SIGINT`, `SIGTERM` and `SIGHUP`: they stop the runtime, so the guards run, and exit with 128 plus the signal number. The handlers are installed only if `[programs]` is configured, so `nohup` keeps its effect for every other host.
+- The time limit is `timeout_ms` of the tool. It includes the time the program runs.
 
 ## 5. Visibility — AC-7
 
