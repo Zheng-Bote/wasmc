@@ -56,6 +56,8 @@ None of them is retryable. Messages contain object ids and relative paths, never
 | generated, 5000 files | 262 million | 407 ms |
 | the same, every file must be hashed (7 MB) | 1044 million | 641 ms |
 
+The changes after the review cost about 10 percent more: 32 million for the clone and 293 million for 5000 files.
+
 Hashing costs about 110 fuel per byte, because the SHA-1 code also detects collision attacks. A repository in which far more than about 15 MB must be hashed at once still runs out of fuel. This happens when the times in the index do not match, for example after copying a repository; `git status` refreshes them.
 
 ## Tests (AC-1 to AC-7)
