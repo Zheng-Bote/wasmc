@@ -1,4 +1,4 @@
-//! Local out-of-band approval channel (ADR 0008, ADR 0009): `docs/prd/local-approval-ipc.md`.
+//! Local out-of-band approval channel (ADR 0008, ADR 0009): `docs/archive/prd/local-approval-ipc.md`.
 #![cfg(unix)]
 
 use std::fs;

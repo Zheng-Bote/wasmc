@@ -894,11 +894,11 @@ fn test_openapi_fixture_digest_matches_design() {
     )
     .expect("fixture");
     let design =
-        std::fs::read_to_string(workspace_root().join("docs/design/opencode-connect-v2.md"))
+        std::fs::read_to_string(workspace_root().join("docs/archive/design/opencode-connect-v2.md"))
             .expect("tech spec");
     let digest = wasmcp_runtime::compute_sha256_hex(&fixture);
     assert!(
         design.contains(&format!("the fixture has SHA-256 `{digest}`")),
-        "fixture digest {digest} is not recorded in docs/design/opencode-connect-v2.md"
+        "fixture digest {digest} is not recorded in docs/archive/design/opencode-connect-v2.md"
     );
 }

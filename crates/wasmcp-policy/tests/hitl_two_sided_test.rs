@@ -1,5 +1,5 @@
 //! Two-sided HITL decisions and fail-closed approval challenges
-//! (`docs/prd/hitl-two-sided-decisions.md`, requirements §10.2 layer 5).
+//! (`docs/archive/prd/hitl-two-sided-decisions.md`, requirements §10.2 layer 5).
 
 use std::sync::Arc;
 use std::thread;

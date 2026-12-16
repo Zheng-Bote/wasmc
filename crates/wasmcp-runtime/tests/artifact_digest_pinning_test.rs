@@ -1,5 +1,5 @@
 //! Pinning and verify-on-load of `.cwasm` and manifest digests
-//! (`docs/prd/artifact-digest-pinning.md`, ADR 0005 decisions 1–3).
+//! (`docs/archive/prd/artifact-digest-pinning.md`, ADR 0005 decisions 1–3).
 
 use std::collections::HashMap;
 use std::fs;

@@ -1,5 +1,5 @@
 //! Fail-closed listeners, MCP Bearer token, constant-time comparison and body limits
-//! (`docs/prd/fail-closed-listeners.md`, ADR 0003).
+//! (`docs/archive/prd/fail-closed-listeners.md`, ADR 0003).
 
 use std::future::Future;
 use std::net::SocketAddr;

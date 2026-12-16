@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+Security hardening and usability: least-privilege workspace configuration, fail-closed network listeners, pinned and signed manifests, a local approval channel with confirm and reject, an encrypted host secret store, secret handles with tool ABI `wasmcp:tool@0.4.0`, host-enforced dry runs, host resource limits, component risk classes, the oMLX connector, and Git tools that work in cloned and packed repositories. `agy-connect` is deprecated.
+
+After the update, reinstall the built-in components with `wasmcp install` to get the new connector and Git behaviour.
+
 ### Added
 
 - **oMLX Connector (`components/omlx-connect`):**
@@ -162,7 +168,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **OpenCode Connector Defaults & Manifest (`components/opencode-connect`):**
   - Updated default local URL from `http://127.0.0.1:4096` to `http://127.0.0.1:49374` (`opencode service`), bumped manifest version to `0.3.0`, and added `[tool_overrides.opencode_wait_session] timeout_ms = 120000`.
   - Upstream error bodies are truncated to 2 KiB; agent names accept any non-empty string up to 128 characters (`INVALID_AGENT`); request logs name the target origin (`scheme://host:port`, without userinfo); `opencode_reply_permission` documents that `always` persists an allow rule in OpenCode.
-  - Recorded SHA-256 provenance digests for the OpenCode v2.5.1 live `/openapi.json` document and contract test fixture in `docs/design/opencode-connect-v2.md`.
+  - Recorded SHA-256 provenance digests for the OpenCode v2.5.1 live `/openapi.json` document and contract test fixture in `docs/archive/design/opencode-connect-v2.md`.
 
 ### Deprecated
 
