@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **No-Profile Notice (`crates/wasmcp-cli`, `crates/wasmcp-telemetry`, ADR 0006 decision 2):**
+  - `wasmcp serve` without an active profile emits one `INFO` telemetry event `policy.no_profile` naming the highest reachable access level (`read_only` under `--read-only-mode`, `none` without tools); with an active profile no event is emitted.
+  - `wasmcp doctor` prints a `profile:` line after `profiles:` with the active default profile and its source, or "no profile active" and the highest access level of the installed tools.
+  - **Behaviour change:** `wasmcp doctor` now fails when the default profile does not exist, as `wasmcp serve` does.
+
 ## [0.4.0] - 2026-12-16
 
 Security hardening and usability: least-privilege workspace configuration, fail-closed network listeners, pinned and signed manifests, a local approval channel with confirm and reject, an encrypted host secret store, secret handles with tool ABI `wasmcp:tool@0.4.0`, host-enforced dry runs, host resource limits, component risk classes, the oMLX connector, and Git tools that work in cloned and packed repositories. `agy-connect` is deprecated.

@@ -2148,3 +2148,166 @@ fn test_cli_shows_risk_class() {
     let info = run(&["info", "test-tool"]);
     assert_eq!(risk_lines(&info), [format!("risk:      {text}")]);
 }
+
+/// A registry with the fixture component and the profile `analyzer`; `default_profile` goes to
+/// `config.toml` if given.
+fn no_profile_registry(default_profile: Option<&str>) -> TempDir {
+    let reg = private_registry_dir();
+    let manifest = reg.path().join("test-tool-src.toml");
+    fs::write(
+        &manifest,
+        "id = \"test-tool\"\nversion = \"0.1.0\"\ncomponent = \"wasmcp_test_tool.wasm\"\n",
+    )
+    .expect("write manifest");
+    let out = wasmcp_cmd(reg.path())
+        .arg("install")
+        .arg(fixture_wasm())
+        .arg("--manifest")
+        .arg(&manifest)
+        .output()
+        .expect("run install");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    fs::create_dir_all(reg.path().join("profiles")).expect("profiles dir");
+    fs::write(
+        reg.path().join("profiles/team.toml"),
+        "[profile.analyzer]\nmax_access_level = \"read_only\"\n",
+    )
+    .expect("write profile");
+    if let Some(name) = default_profile {
+        let cfg = reg.path().join("config.toml");
+        fs::write(&cfg, format!("default_profile = \"{name}\"\n")).expect("config.toml");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&cfg, fs::Permissions::from_mode(0o600)).expect("chmod");
+        }
+    }
+    reg
+}
+
+/// Runs `serve` over STDIO until end of input and returns its `policy.no_profile` events.
+fn no_profile_events(registry: &Path, args: &[&str]) -> Vec<Value> {
+    let out = wasmcp_cmd(registry)
+        .arg("serve")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .expect("run serve");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    stderr
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event_type"] == "policy.no_profile")
+        .collect()
+}
+
+// no-profile-notice AC-1: `serve` without a profile emits one INFO event with the highest reachable access level
+#[test]
+fn test_cli_serve_reports_missing_profile() {
+    let reg = no_profile_registry(None);
+    let events = no_profile_events(reg.path(), &[]);
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["level"], "INFO");
+    let message = events[0]["message"].as_str().expect("message");
+    assert!(
+        message.contains("highest reachable access level: destructive"),
+        "{message}"
+    );
+
+    let events = no_profile_events(reg.path(), &["--read-only-mode"]);
+    let message = events[0]["message"].as_str().expect("message");
+    assert!(
+        message.contains("highest reachable access level: read_only"),
+        "{message}"
+    );
+}
+
+// no-profile-notice AC-2: `serve` with a profile from `--profile` or config.toml emits no policy.no_profile event
+#[test]
+fn test_cli_serve_with_profile_stays_quiet() {
+    let reg = no_profile_registry(None);
+    assert!(no_profile_events(reg.path(), &["--profile", "analyzer"]).is_empty());
+    let reg = no_profile_registry(Some("analyzer"));
+    assert!(no_profile_events(reg.path(), &[]).is_empty());
+}
+
+// no-profile-notice AC-3: `doctor` reports the missing profile, or the default profile and where it is set
+#[test]
+fn test_cli_doctor_reports_default_profile() {
+    let doctor = |reg: &Path, ws: &Path| {
+        let out = wasmcp_cmd(reg)
+            .args(["doctor", "--workspace"])
+            .arg(ws)
+            .output()
+            .expect("run doctor");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let ws = TempDir::new().expect("ws");
+    let reg = no_profile_registry(None);
+    let out = doctor(reg.path(), ws.path());
+    assert!(
+        out.contains("no profile active") && out.contains("highest access level: destructive"),
+        "{out}"
+    );
+
+    fs::write(
+        ws.path().join(".wasmcp.toml"),
+        "default_profile = \"analyzer\"\n",
+    )
+    .expect(".wasmcp.toml");
+    let out = doctor(reg.path(), ws.path());
+    assert!(
+        out.contains("`analyzer` active by default (from .wasmcp.toml)"),
+        "{out}"
+    );
+
+    let reg = no_profile_registry(Some("analyzer"));
+    let out = doctor(reg.path(), ws.path());
+    assert!(
+        out.contains("`analyzer` active by default (from config.toml)"),
+        "{out}"
+    );
+}
+
+// no-profile-notice AC-4: `doctor` fails when the default profile does not exist
+#[test]
+fn test_cli_doctor_rejects_unknown_default_profile() {
+    let reg = no_profile_registry(Some("missing"));
+    let out = wasmcp_cmd(reg.path())
+        .arg("doctor")
+        .output()
+        .expect("run doctor");
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("agent profile `missing` not found"),
+        "{stderr}"
+    );
+}
+
+// no-profile-notice AC-5: requirements, README, arc42 and CHANGELOG describe the event
+#[test]
+fn test_docs_describe_no_profile_notice() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for doc in [
+        "docs/requirements.md",
+        "README.md",
+        "docs/arc42.md",
+        "CHANGELOG.md",
+    ] {
+        let text = fs::read_to_string(root.join(doc)).expect("read doc");
+        assert!(text.contains("policy.no_profile"), "{doc}");
+    }
+    let arc42 = fs::read_to_string(root.join("docs/arc42.md")).expect("arc42");
+    assert!(!arc42.contains("ADR 0006 decision 2 are not implemented"));
+}
