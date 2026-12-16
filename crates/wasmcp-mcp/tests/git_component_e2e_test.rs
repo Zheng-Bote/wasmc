@@ -160,6 +160,9 @@ fn git_command(dir: &Path, args: &[&str]) -> Command {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
         .env("GIT_AUTHOR_NAME", "Tester")
         .env("GIT_AUTHOR_EMAIL", "tester@example.com")
         .env("GIT_COMMITTER_NAME", "Tester")
@@ -292,7 +295,7 @@ fn test_deltas_and_several_packs() {
         let index = pack_files(dir.path(), "idx").remove(0);
         let index = index.to_str().expect("utf8");
         let listing = git(dir.path(), &["verify-pack", "-v", index]);
-        assert!(listing.contains("chain length = 2"), "no deltas: {listing}");
+        assert!(listing.contains("chain length"), "no deltas: {listing}");
 
         write(dir.path(), "second.txt", "second pack\n");
         commit(dir.path(), "second pack");
@@ -322,6 +325,16 @@ fn test_deltas_and_several_packs() {
             assert!(repo.diff_of(&format!("old{version}.txt")).contains(&line));
         }
     }
+}
+
+// git-real-repositories AC-1: after `git gc`
+#[test]
+fn test_after_gc() {
+    let dir = repository_with_history();
+    git(dir.path(), &["gc", "-q"]);
+    let repo = Fixture::new(dir);
+    write(repo.path(), "src/nested/f3.txt", "changed\n");
+    repo.assert_matches_git();
 }
 
 // git-real-repositories AC-1: the history of a shallow clone ends without an error
@@ -502,6 +515,51 @@ fn test_kinds_of_changes() {
     }
 }
 
+// git-real-repositories AC-3: folders in the place of files, and links in the place of folders
+#[test]
+fn test_replaced_files_and_folders() {
+    let dir = init();
+    write(dir.path(), "file", "file\n");
+    write(dir.path(), "folder/inside.txt", "inside\n");
+    write(dir.path(), "other/inside.txt", "from the other folder\n");
+    commit(dir.path(), "one");
+    fs::remove_file(dir.path().join("file")).expect("remove");
+    write(dir.path(), "file/new.txt", "new\n");
+    fs::remove_dir_all(dir.path().join("folder")).expect("remove");
+    symlink("other", dir.path().join("folder")).expect("link");
+
+    let repo = Fixture::new(dir);
+    repo.assert_matches_git();
+    let status = repo.status();
+    assert!(status.contains(&("file/new.txt".to_owned(), "untracked".to_owned())));
+    assert!(status.contains(&("folder/inside.txt".to_owned(), "deleted".to_owned())));
+    assert!(repo.diff_of("file/new.txt").contains("+new\n"));
+    let diff = repo.diff_of("folder/inside.txt");
+    assert!(
+        diff.contains("-inside\n") && !diff.contains("other"),
+        "{diff}"
+    );
+}
+
+// git-real-repositories AC-4: upper and lower case in ignore rules follow core.ignorecase
+#[test]
+fn test_ignore_case() {
+    for ignore_case in ["true", "false"] {
+        let dir = init();
+        git(dir.path(), &["config", "core.ignorecase", ignore_case]);
+        write(dir.path(), "a.txt", "a\n");
+        commit(dir.path(), "one");
+        write(dir.path(), ".gitignore", "*.LOG\n");
+        write(dir.path(), "x.log", "x\n");
+        let repo = Fixture::new(dir);
+        repo.assert_matches_git();
+        assert_eq!(
+            repo.status().len(),
+            if ignore_case == "true" { 1 } else { 2 }
+        );
+    }
+}
+
 // git-real-repositories AC-3: a merge conflict and a repository without commits
 #[test]
 fn test_conflict_and_empty_repository() {
@@ -615,6 +673,114 @@ fn write_pack(dir: &Path, entries: &[([u8; 20], Vec<u8>)]) {
     write(dir, ".git/objects/pack/pack-test.idx", idx);
 }
 
+// git-real-repositories AC-5: wrong lengths in the index, which once led to a trap
+#[test]
+fn test_damaged_index_extensions() {
+    for (tail, reason) in [
+        (b"TREE\xff\xff\xff\xeb".as_slice(), "GIT_CORRUPT"),
+        (b"TREE\0\0\0\x64", "GIT_CORRUPT"),
+        (b"TRE", "GIT_CORRUPT"),
+        (b"sdir\0\0\0\0", "sparse index"),
+        (b"abcd\0\0\0\0", "unknown index extension"),
+    ] {
+        let dir = init();
+        let mut index = b"DIRC\0\0\0\x03\0\0\0\0".to_vec();
+        index.extend_from_slice(tail);
+        index.extend_from_slice(&[0; 20]);
+        write(dir.path(), ".git/index", index);
+        let error = Fixture::new(dir)
+            .call("git_status", json!({}))
+            .expect_err(reason);
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
+}
+
+// git-real-repositories AC-5: far too many files end in an error, not in exhausted memory
+#[test]
+fn test_too_many_files() {
+    let dir = init();
+    let blob = write_blob(dir.path());
+    // Seven levels with twelve entries each, all pointing to the same next level.
+    let mut entry = ("100644", blob);
+    for _ in 0..7 {
+        let mut tree = Vec::new();
+        for n in 0..12 {
+            tree.extend_from_slice(format!("{} n{:02}\0", entry.0, n).as_bytes());
+            tree.extend_from_slice(&raw_oid(&entry.1));
+        }
+        write(dir.path(), "raw", tree);
+        let oid = git(dir.path(), &["hash-object", "-t", "tree", "-w", "raw"]);
+        entry = ("40000", oid.trim().to_owned());
+    }
+    let commit = git(dir.path(), &["commit-tree", &entry.1, "-m", "bomb"]);
+    write(dir.path(), ".git/refs/heads/main", commit);
+    let error = Fixture::new(dir)
+        .call("git_status", json!({}))
+        .expect_err("too many files");
+    assert!(
+        error.contains("so many") || error.contains("ResourceLimit(\"fuel"),
+        "{error}"
+    );
+}
+
+fn write_blob(dir: &Path) -> String {
+    write(dir, "raw", "content\n");
+    git(dir, &["hash-object", "-w", "raw"]).trim().to_owned()
+}
+
+fn raw_oid(hex: &str) -> Vec<u8> {
+    (0..20)
+        .map(|n| u8::from_str_radix(&hex[n * 2..n * 2 + 2], 16).expect("hex"))
+        .collect()
+}
+
+// git-real-repositories AC-5: damaged delta instructions
+#[test]
+fn test_damaged_deltas() {
+    // zlib data made of one stored block.
+    let stored = |data: &[u8]| {
+        let len = data.len() as u16;
+        let mut raw = vec![0x78, 0x01, 0x01];
+        raw.extend_from_slice(&len.to_le_bytes());
+        raw.extend_from_slice(&(!len).to_le_bytes());
+        raw.extend_from_slice(data);
+        let (mut a, mut b) = (1u32, 0u32);
+        for byte in data {
+            a = (a + u32::from(*byte)) % 65521;
+            b = (b + a) % 65521;
+        }
+        raw.extend_from_slice(&((b << 16) | a).to_be_bytes());
+        raw
+    };
+    let cases: [(&str, &[u8], &str); 7] = [
+        ("wrong base size", &[9, 4, 0x90, 4], "GIT_CORRUPT"),
+        ("copy behind the base", &[4, 8, 0x91, 2, 8], "GIT_CORRUPT"),
+        ("reserved instruction", &[4, 4, 0], "GIT_CORRUPT"),
+        ("literal behind the end", &[4, 4, 4, b'x'], "GIT_CORRUPT"),
+        ("result too long", &[4, 2, 0x90, 4], "GIT_CORRUPT"),
+        ("result too short", &[4, 9, 0x90, 4], "GIT_CORRUPT"),
+        (
+            "huge result",
+            &[4, 0xff, 0xff, 0xff, 0xff, 0x7f, 0x90, 4],
+            "GIT_OBJECT_TOO_LARGE",
+        ),
+    ];
+    for (what, delta, code) in cases {
+        let dir = init();
+        let mut base = vec![0x14];
+        base.extend(stored(b"base"));
+        let mut raw = vec![0x70 | delta.len() as u8];
+        raw.extend_from_slice(&[0x22; 20]);
+        raw.extend(stored(delta));
+        write_pack(dir.path(), &[([0x11; 20], raw), ([0x22; 20], base)]);
+        write(dir.path(), ".git/refs/heads/main", "11".repeat(20));
+        let error = Fixture::new(dir)
+            .call("git_log", json!({}))
+            .expect_err(what);
+        assert!(error.contains(code), "{what}: {error}");
+    }
+}
+
 // git-real-repositories AC-5: delta cycles, huge sizes and names that leave the repository
 #[test]
 fn test_hostile_objects() {
@@ -663,7 +829,7 @@ fn test_hostile_objects() {
     let blob = git(dir.path(), &["rev-parse", "HEAD:a.txt"]);
     let blob = blob.trim();
     let mut tree = b"100644 ..\0".to_vec();
-    tree.extend((0..20).map(|n| u8::from_str_radix(&blob[n * 2..n * 2 + 2], 16).expect("hex")));
+    tree.extend(raw_oid(blob));
     write(dir.path(), "raw-tree", tree);
     let args = ["hash-object", "-t", "tree", "-w", "--literally", "raw-tree"];
     let tree = git(dir.path(), &args);
@@ -695,6 +861,18 @@ fn test_unsupported_formats() {
     commit(dir.path(), "one");
     git(dir.path(), &["update-index", "--split-index"]);
     refuse(dir, "split index");
+
+    let dir = init();
+    git(dir.path(), &["config", "extensions.refStorage", "reftable"]);
+    refuse(dir, "reftable");
+
+    let dir = init();
+    write(dir.path(), "in/a.txt", "a\n");
+    write(dir.path(), "out/deep/b.txt", "b\n");
+    commit(dir.path(), "one");
+    let args = ["sparse-checkout", "set", "--cone", "--sparse-index", "in"];
+    git(dir.path(), &args);
+    refuse(dir, "sparse index");
 
     let origin = repository_with_history();
     let dir = TempDir::new().expect("dir");

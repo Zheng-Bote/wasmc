@@ -1,6 +1,6 @@
 //! Compares the working tree with `HEAD` without reading unchanged or ignored files.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs::{self, File, Metadata};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
@@ -13,7 +13,7 @@ use gix_object::{Kind, TreeRef};
 use crate::error::{Result, corrupt, io, unsupported};
 use crate::index::{Index, IndexEntry};
 use crate::odb::{MAX_OBJECT_BYTES, Odb};
-use crate::{MAX_PATH_BYTES, MAX_TOTAL_PATH_BYTES, check_relative, read_limited};
+use crate::{Budget, check_relative, read_limited};
 
 const MAX_IGNORE_FILE_BYTES: u64 = 1024 * 1024;
 
@@ -44,13 +44,15 @@ pub fn find(
     odb: &Odb,
     head_tree: Option<ObjectId>,
     only: Option<&str>,
+    case: Case,
 ) -> Result<Vec<Change>> {
     let git_dir = root.join(".git");
+    let mut budget = Budget::default();
     let head = match head_tree {
-        Some(tree) => list_tree(odb, tree)?,
+        Some(tree) => list_tree(odb, tree, &mut budget)?,
         None => BTreeMap::new(),
     };
-    let index = match Index::read(&git_dir)? {
+    let index = match Index::read(&git_dir, &mut budget)? {
         Some(index) => index,
         None => {
             let mut index = Index::empty();
@@ -71,12 +73,18 @@ pub fn find(
             head: head.map(|f| f.oid),
         });
     };
+    let mut folders = BTreeMap::new();
     for (path, entry) in index.entries.iter().filter(|(path, _)| wanted(path)) {
         if entry.is_submodule() {
             continue;
         }
         let before = head.get(path);
-        match (before, state(root, &index, path, entry, before)?) {
+        let state = if in_real_folder(root, path, &mut folders) {
+            state(root, &index, path, entry, before)?
+        } else {
+            State::Missing
+        };
+        match (before, state) {
             (Some(_), State::Missing) => push(path, Status::Deleted, before),
             (Some(_), State::Different) => push(path, Status::Modified, before),
             (None, State::Same | State::Different) => push(path, Status::Added, None),
@@ -89,8 +97,12 @@ pub fn find(
         }
     }
     if only.is_none_or(|path| !index.entries.contains_key(path)) {
-        for path in untracked(root, &index)?.iter().filter(|path| wanted(path)) {
-            push(path, Status::Untracked, None);
+        for path in untracked(root, &index, only, case, &mut budget)? {
+            changes.push(Change {
+                path,
+                status: Status::Untracked,
+                head: None,
+            });
         }
     }
     changes.sort_by(|a, b| a.path.cmp(&b.path));
@@ -98,9 +110,8 @@ pub fn find(
 }
 
 /// Lists the files of a tree without reading them. Submodules are left out.
-fn list_tree(odb: &Odb, tree: ObjectId) -> Result<BTreeMap<String, TreeFile>> {
+fn list_tree(odb: &Odb, tree: ObjectId, budget: &mut Budget) -> Result<BTreeMap<String, TreeFile>> {
     let mut files = BTreeMap::new();
-    let mut total = 0;
     let mut open = vec![(String::new(), tree)];
     while let Some((prefix, oid)) = open.pop() {
         let (kind, body) = odb.read(&oid, MAX_OBJECT_BYTES)?;
@@ -114,10 +125,7 @@ fn list_tree(odb: &Odb, tree: ObjectId) -> Result<BTreeMap<String, TreeFile>> {
                 .map_err(|_| unsupported("file names that are not UTF-8"))?;
             let path = format!("{prefix}{name}");
             check_relative(&path)?;
-            total += path.len();
-            if path.len() > MAX_PATH_BYTES || total > MAX_TOTAL_PATH_BYTES {
-                return Err(unsupported("so many or such long file names"));
-            }
+            budget.take(path.len())?;
             let oid = entry.oid.to_owned();
             if entry.mode.is_tree() {
                 open.push((format!("{path}/"), oid));
@@ -132,6 +140,17 @@ fn list_tree(odb: &Odb, tree: ObjectId) -> Result<BTreeMap<String, TreeFile>> {
         }
     }
     Ok(files)
+}
+
+/// Whether no folder above the file is a symbolic link. Links are never followed, so for Git the
+/// file does not exist behind one.
+fn in_real_folder<'a>(root: &Path, path: &'a str, known: &mut BTreeMap<&'a str, bool>) -> bool {
+    path.match_indices('/').all(|(end, _)| {
+        let folder = &path[..end];
+        *known.entry(folder).or_insert_with(|| {
+            fs::symlink_metadata(root.join(folder)).is_ok_and(|meta| meta.is_dir())
+        })
+    })
 }
 
 enum State {
@@ -225,10 +244,17 @@ enum Step {
 }
 
 /// Lists files that are neither tracked nor ignored. Ignored directories are not entered.
-fn untracked(root: &Path, index: &Index) -> Result<BTreeSet<String>> {
+/// With `only`, nothing but the folders above that file is searched.
+fn untracked(
+    root: &Path,
+    index: &Index,
+    only: Option<&str>,
+    case: Case,
+    budget: &mut Budget,
+) -> Result<Vec<String>> {
     let mut rules = gix_ignore::Search::default();
     add_rules(&mut rules, &root.join(".git/info/exclude"), "")?;
-    let mut found = BTreeSet::new();
+    let mut found = Vec::new();
     let mut steps = vec![Step::Enter(String::new())];
     while let Some(step) = steps.pop() {
         let dir = match step {
@@ -254,27 +280,36 @@ fn untracked(root: &Path, index: &Index) -> Result<BTreeSet<String>> {
                 continue;
             }
             let path = format!("{dir}{name}");
-            if index.entries.contains_key(&path) {
-                // Tracked files are checked elsewhere, submodules not at all.
+            let leads_to = |only: &str| {
+                only.strip_prefix(path.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            };
+            if !only.is_none_or(leads_to) {
+                continue;
+            }
+            // Tracked files are checked elsewhere, submodules not at all. A folder in the place of
+            // a tracked file is searched.
+            if index
+                .entries
+                .get(&path)
+                .is_some_and(|entry| !kind.is_dir() || entry.is_submodule())
+            {
                 continue;
             }
             let ignored = rules
-                .pattern_matching_relative_path(
-                    path.as_str().into(),
-                    Some(kind.is_dir()),
-                    Case::Sensitive,
-                )
+                .pattern_matching_relative_path(path.as_str().into(), Some(kind.is_dir()), case)
                 .is_some_and(|m| !m.pattern.is_negative());
             if ignored {
                 continue;
             }
+            budget.take(path.len())?;
             if !kind.is_dir() {
                 if kind.is_file() || kind.is_symlink() {
-                    found.insert(path);
+                    found.push(path);
                 }
             } else if fs::symlink_metadata(entry.path().join(".git")).is_ok() {
                 // Another repository: named, but not searched, as Git does.
-                found.insert(format!("{path}/"));
+                found.push(format!("{path}/"));
             } else {
                 steps.push(Step::Enter(format!("{path}/")));
             }

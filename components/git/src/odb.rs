@@ -150,6 +150,8 @@ impl Pack {
         if be32(&head[4..8]) != 2 {
             return Err(unsupported(format!("pack index version of `{name}.idx`")));
         }
+        let mut pack_head = [0u8; 12];
+        read_at(&data, 0, &mut pack_head).map_err(|_| corrupt(format!("pack `{name}`")))?;
         let fanout: Vec<u32> = head[8..]
             .as_chunks::<4>()
             .0
@@ -158,6 +160,13 @@ impl Pack {
             .collect();
         if fanout.windows(2).any(|w| w[0] > w[1]) {
             return Err(bad());
+        }
+        // Version 3 has the same layout as version 2.
+        if pack_head[..4] != *b"PACK"
+            || !matches!(be32(&pack_head[4..8]), 2 | 3)
+            || be32(&pack_head[8..]) != fanout[255]
+        {
+            return Err(corrupt(format!("header of pack `{name}`")));
         }
         // Names, checksums, offsets and the two trailing hashes.
         let fixed = IDX_NAMES + u64::from(fanout[255]) * 28 + 2 * HASH_LEN as u64;
@@ -253,6 +262,8 @@ impl Pack {
         };
         for (n, at) in deltas.into_iter().enumerate().rev() {
             let (_, size, mut data) = self.entry(at)?;
+            // Checked again, because another process may have replaced the pack.
+            check_size(oid, size, MAX_OBJECT_BYTES)?;
             let delta = inflate(&mut data, size).ok_or_else(|| self.bad())?;
             let target = delta_sizes(&delta).ok_or_else(|| self.bad())?.1;
             let limit = if n == 0 { max } else { MAX_OBJECT_BYTES };

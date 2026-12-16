@@ -10,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use changes::{Change, Status};
 use error::{corrupt, io, unsupported};
 use gix_hash::ObjectId;
+use gix_ignore::glob::pattern::Case;
 use gix_object::{CommitRef, Kind};
 use odb::{MAX_OBJECT_BYTES, Odb};
 use wasmcp_sdk::{
@@ -27,11 +28,37 @@ use wasmcp::tool::types::AccessLevel;
 
 const WORKSPACE_ROOT: &str = "/workspace";
 const MAX_PATH_BYTES: usize = 4096;
-/// Bounds the memory for file lists from damaged or hostile repositories.
-const MAX_TOTAL_PATH_BYTES: usize = 16 * 1024 * 1024;
 const MAX_REFS_BYTES: u64 = 16 * 1024 * 1024;
 /// Limit for each compared file and for the text of all diffs together.
 const MAX_DIFF_BYTES: u64 = 1024 * 1024;
+
+/// Bounds the memory for all file lists of one call together.
+struct Budget {
+    names: usize,
+    bytes: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            names: 150_000,
+            bytes: 12 * 1024 * 1024,
+        }
+    }
+}
+
+impl Budget {
+    fn take(&mut self, path_len: usize) -> Result<(), SdkToolError> {
+        let left = (self.names.checked_sub(1)).zip(self.bytes.checked_sub(path_len));
+        match left {
+            Some((names, bytes)) if path_len <= MAX_PATH_BYTES => {
+                *self = Self { names, bytes };
+                Ok(())
+            }
+            _ => Err(unsupported("so many or such long file names")),
+        }
+    }
+}
 
 /// Reads a file that must not be larger than `max` bytes.
 fn read_limited(path: &Path, max: u64, what: &str) -> Result<Vec<u8>, SdkToolError> {
@@ -119,8 +146,10 @@ fn resolve_repo_root(raw: Option<&str>) -> Result<PathBuf, SdkToolError> {
     }
 }
 
-/// Refuses repository formats that would lead to wrong results.
-fn check_format(git_dir: &Path) -> Result<(), SdkToolError> {
+/// Refuses repository formats that would lead to wrong results. Returns how names are compared
+/// with ignore rules.
+fn read_config(git_dir: &Path) -> Result<Case, SdkToolError> {
+    let mut case = Case::Sensitive;
     let config = read_text(&git_dir.join("config"), "config")?.unwrap_or_default();
     for line in config.lines() {
         let line = line.trim().to_ascii_lowercase();
@@ -130,13 +159,16 @@ fn check_format(git_dir: &Path) -> Result<(), SdkToolError> {
         match (key.trim(), value.trim().trim_matches('"')) {
             ("objectformat", "sha256") => return Err(unsupported("SHA-256 repositories")),
             ("refstorage", "reftable") => return Err(unsupported("reftable repositories")),
+            ("ignorecase", "true") => case = Case::Fold,
+            ("ignorecase", _) => case = Case::Sensitive,
             _ => {}
         }
     }
-    Ok(())
+    Ok(case)
 }
 
 struct Repository {
+    case: Case,
     root: PathBuf,
     git_dir: PathBuf,
     branch: String,
@@ -148,10 +180,11 @@ impl Repository {
     fn open(path: Option<&str>) -> Result<Self, SdkToolError> {
         let root = resolve_repo_root(path)?;
         let git_dir = root.join(".git");
-        check_format(&git_dir)?;
+        let case = read_config(&git_dir)?;
         let (branch, head) = read_head(&git_dir)?;
         let odb = Odb::open(&git_dir)?;
         Ok(Self {
+            case,
             root,
             git_dir,
             branch,
@@ -169,7 +202,7 @@ impl Repository {
             }
             None => None,
         };
-        changes::find(&self.root, &self.odb, tree, only)
+        changes::find(&self.root, &self.odb, tree, only, self.case)
     }
 
     fn commit(&self, oid: &ObjectId) -> Result<Vec<u8>, SdkToolError> {

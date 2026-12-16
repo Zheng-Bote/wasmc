@@ -26,10 +26,11 @@ The permissions do not change: read access to `$WORKSPACE`, nothing else.
 ## Status and diff (AC-3, AC-4)
 
 1. Read the tree of `HEAD` as a list of path, mode and object id, without file contents.
-2. Read `.git/index`, versions 2 to 4, at most 16 MiB.
+2. Read `.git/index`, versions 2 to 4, at most 16 MiB. The checksum at its end is not compared; Git itself does that only in `git fsck`.
 3. A tracked file is unchanged if size and modification time match the index and the time is older than the index file itself. Otherwise its content is hashed in blocks and compared with the object id.
-4. Directories that are ignored and contain no tracked file are not entered. Symbolic links are compared by their target and never followed.
-5. `git_diff` loads file contents only for changed files. With the `file` filter only that file is checked. A file above 1 MiB or with a NUL byte in its first 8000 bytes gets the text "binary or too large" instead of a diff, and the text of all diffs together ends after about 1 MiB; the host cuts the output at 128 KiB anyway.
+4. Directories that are ignored and contain no tracked file are not entered. Symbolic links are compared by their target and never followed, also not in the folders above a file: for Git such a file is deleted.
+5. Ignore rules follow `core.ignorecase`. All file lists of one call together hold at most 150,000 names and 12 MiB of names; more is `GIT_UNSUPPORTED`.
+6. `git_diff` loads file contents only for changed files. With the `file` filter only that file is checked. A file above 1 MiB or with a NUL byte in its first 8000 bytes gets the text "binary or too large" instead of a diff, and the text of all diffs together ends after about 1 MiB; the host cuts the output at 128 KiB anyway.
 
 Submodules are left out; another repository inside the working tree is named, but not searched. Without an index file every tracked file is hashed. Changes of the executable bit are not visible in the sandbox. The output schema stays the same. One value is new in `git_status`: a file that is in the index but not in `HEAD` is `added`, no longer `untracked`. `git_diff` still reports untracked files as `added`.
 

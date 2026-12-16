@@ -10,7 +10,7 @@ use gix_hash::ObjectId;
 
 use crate::error::{Result, corrupt, io, unsupported};
 use crate::odb::offset_varint;
-use crate::{MAX_PATH_BYTES, MAX_TOTAL_PATH_BYTES, read_limited};
+use crate::{Budget, read_limited};
 
 const MAX_INDEX_BYTES: u64 = 16 * 1024 * 1024;
 const FIXED: usize = 62;
@@ -56,7 +56,7 @@ impl IndexEntry {
 
 impl Index {
     /// Returns `None` if there is no index file.
-    pub fn read(git_dir: &Path) -> Result<Option<Self>> {
+    pub fn read(git_dir: &Path, budget: &mut Budget) -> Result<Option<Self>> {
         let path = git_dir.join("index");
         let written = match fs::metadata(&path) {
             Ok(meta) => meta.modified().unwrap_or(UNIX_EPOCH),
@@ -64,7 +64,7 @@ impl Index {
             Err(e) => return Err(io("index", &e)),
         };
         let data = read_limited(&path, MAX_INDEX_BYTES, "index")?;
-        let entries = parse(&data)?;
+        let entries = parse(&data, budget)?;
         Ok(Some(Self { entries, written }))
     }
 
@@ -96,7 +96,8 @@ impl Index {
     }
 }
 
-fn parse(data: &[u8]) -> Result<BTreeMap<String, IndexEntry>> {
+/// The checksum at the end is not compared. Git itself does that only in `git fsck`.
+fn parse(data: &[u8], budget: &mut Budget) -> Result<BTreeMap<String, IndexEntry>> {
     let bad = || corrupt("index file");
     let word = |at: usize| {
         data.get(at..at + 4)
@@ -116,7 +117,6 @@ fn parse(data: &[u8]) -> Result<BTreeMap<String, IndexEntry>> {
     let mut entries = BTreeMap::new();
     let mut at = 12;
     let mut path: Vec<u8> = Vec::new();
-    let mut total = 0;
     let mut nameless = false;
     for _ in 0..count {
         if at + FIXED > end {
@@ -150,9 +150,10 @@ fn parse(data: &[u8]) -> Result<BTreeMap<String, IndexEntry>> {
         let name = data.get(name_at..end).ok_or_else(bad)?;
         let name = &name[..name.iter().position(|b| *b == 0).ok_or_else(bad)?];
         path.extend_from_slice(name);
-        total += path.len();
-        if path.len() > MAX_PATH_BYTES || total > MAX_TOTAL_PATH_BYTES {
-            return Err(bad());
+        budget.take(path.len())?;
+        let mode = word(at + 24)?;
+        if mode == 0o040_000 {
+            return Err(unsupported("sparse index"));
         }
         let text =
             std::str::from_utf8(&path).map_err(|_| unsupported("file names that are not UTF-8"))?;
@@ -165,7 +166,7 @@ fn parse(data: &[u8]) -> Result<BTreeMap<String, IndexEntry>> {
         let conflict = (flags >> 12) & 3 != 0;
         let entry = IndexEntry {
             oid: ObjectId::from_bytes_or_panic(&data[at + 40..at + 60]),
-            mode: word(at + 24)?,
+            mode,
             size: word(at + 36)?,
             modified: (word(at + 8)?, word(at + 12)?),
             trusted: flags & 0x8000 != 0 || extended & 0x4000 != 0,
@@ -182,8 +183,8 @@ fn parse(data: &[u8]) -> Result<BTreeMap<String, IndexEntry>> {
     }
 
     // Extensions in lower case change the meaning of the entries.
-    while at + 8 <= end {
-        let name = &data[at..at + 4];
+    while at < end {
+        let name = data.get(at..at + 4).ok_or_else(bad)?;
         if !name[0].is_ascii_uppercase() {
             return Err(unsupported(match name {
                 b"link" => "split index",
@@ -194,9 +195,10 @@ fn parse(data: &[u8]) -> Result<BTreeMap<String, IndexEntry>> {
         at = usize::try_from(word(at + 4)?)
             .ok()
             .and_then(|len| (at + 8).checked_add(len))
+            .filter(|next| *next <= end)
             .ok_or_else(bad)?;
     }
-    if nameless {
+    if nameless || at != end {
         return Err(bad());
     }
     Ok(entries)

@@ -15,7 +15,7 @@ Pure-Rust, read-only Git inspection component targeting **WASI Preview 2** (`was
 - Loose objects and packed objects with offset and reference deltas (`.idx` version 2, including 64-bit offsets).
 - Index versions 2 to 4 (`.git/index`).
 - Shallow clones (`.git/shallow`).
-- Ignore rules from `.gitignore` files in every directory and from `.git/info/exclude`, including negation rules. Tracked files are still reported.
+- Ignore rules from `.gitignore` files in every directory and from `.git/info/exclude`, including negation rules and `core.ignorecase`. Tracked files are still reported.
 
 ## Changed File Statuses
 
@@ -50,7 +50,8 @@ All four are permanent (not retryable). Messages contain object ids and relative
 - Changes of the executable bit are not visible in the sandbox.
 - File names that are not UTF-8 return `GIT_UNSUPPORTED`.
 - `git_diff` returns `binary or too large` instead of a diff for a file above 1 MiB or with a NUL byte in its first 8000 bytes. The text of all diffs together stops after about 1 MiB; the host cuts the output at 128 KiB anyway.
-- One object may be at most 8 MiB after decompression, delta chains at most 4096 links, and `.git/index` at most 16 MiB.
+- One object may be at most 8 MiB after decompression, delta chains at most 4096 links, and `.git/index` at most 16 MiB. The checksum of the index is not compared, as in Git itself.
+- All file lists of one call together (`HEAD`, index, untracked files) hold at most 150,000 names and 12 MiB of names. A `.gitignore` file may have at most 1 MiB; `HEAD`, `config`, `shallow`, `packed-refs` and branch files at most 16 MiB each. Above these limits the tools return `GIT_UNSUPPORTED`.
 - `max_fuel` is 2 billion (about twice the highest measured value). Hashing costs about 110 fuel per byte, because the SHA-1 code also detects collision attacks. A repository in which far more than about 15 MB must be hashed at once still runs out of fuel. This happens when the times in the index do not match, for example after copying a repository; `git status` refreshes them.
 
 ## Exported Tools
