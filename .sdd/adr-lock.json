@@ -14,6 +14,7 @@
     "docs/adr/0011-host-resource-bounds.md": "71e0716935df454a0a5d370d33822a13036cec3a2bffe54849ca095b0ff02349",
     "docs/adr/0012-hidden-terminal-input.md": "fa0de2d7803c4ade10f5ad447d60a790f3bebfe6e94e238815b574f4a2e6e3ba",
     "docs/adr/0013-tool-abi-0-4-and-strict-secret-handles.md": "1ea1b7c4dc9d4e7f305f6b6e78306f5e6f6eed4809e9f8be4e75c432fbee61d1",
-    "docs/adr/0014-operator-configured-programs.md": "0476dc2021ed64ccad8dc145917b17bbbd576b44de4a355f5adb4e735751ead1"
+    "docs/adr/0014-operator-configured-programs.md": "0476dc2021ed64ccad8dc145917b17bbbd576b44de4a355f5adb4e735751ead1",
+    "docs/adr/0015-process-group-termination.md": "53d1fc7b147eae4fc753446b3ba8f2e0005514ba2a0e8c5af160d40d9b14218d"
   }
 }
