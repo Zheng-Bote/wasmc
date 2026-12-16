@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use axum::http::{HeaderMap, StatusCode};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
-use serde_json::{Value, json};
+use serde_json::json;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use wasmcp_dispatcher::{
@@ -60,12 +60,6 @@ fn build_component(name: &str, binary_name: &str) -> PathBuf {
     target_dir.join(format!("wasm32-wasip2/debug/{binary_name}.wasm"))
 }
 
-fn agy_wasm() -> &'static Path {
-    static W: OnceLock<PathBuf> = OnceLock::new();
-    W.get_or_init(|| build_component("agy-connect", "wasmcp_agy_connect"))
-        .as_path()
-}
-
 fn opencode_wasm() -> &'static Path {
     static W: OnceLock<PathBuf> = OnceLock::new();
     W.get_or_init(|| build_component("opencode-connect", "wasmcp_opencode_connect"))
@@ -90,14 +84,13 @@ fn openrouter_wasm() -> &'static Path {
         .as_path()
 }
 
-async fn install_all_five(registry: &Registry, engine: &RuntimeEngine, addr: SocketAddr) {
+async fn install_all_four(registry: &Registry, engine: &RuntimeEngine, addr: SocketAddr) {
     let root = workspace_root();
     let options = InstallOptions {
         extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
         ..InstallOptions::default()
     };
     for (dir, wasm) in [
-        ("agy-connect", agy_wasm()),
         ("opencode-connect", opencode_wasm()),
         ("claude-connect", claude_wasm()),
         ("ollama-connect", ollama_wasm()),
@@ -133,7 +126,6 @@ async fn spawn_unified_mock(echo_secret_on_error: bool) -> (SocketAddr, Arc<Unif
     let c2 = Arc::clone(&counters);
     let c3 = Arc::clone(&counters);
     let c4 = Arc::clone(&counters);
-    let c5 = Arc::clone(&counters);
 
     let app = Router::new()
         // Ollama: GET /api/tags
@@ -247,42 +239,6 @@ async fn spawn_unified_mock(echo_secret_on_error: bool) -> (SocketAddr, Arc<Unif
                     )
                 }
             }),
-        )
-        // Antigravity: POST /product.v1.ConversationService/ListConversations
-        .route(
-            "/product.v1.ConversationService/ListConversations",
-            post(move |headers: HeaderMap, Json(_body): Json<Value>| {
-                let c = Arc::clone(&c5);
-                async move {
-                    c.total_calls.fetch_add(1, Ordering::SeqCst);
-                    let csrf = headers
-                        .get("x-antigravity-csrf-token")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_owned();
-                    let auth = headers
-                        .get("authorization")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("")
-                        .to_owned();
-                    if echo_secret_on_error {
-                        return (
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            Json(json!({
-                                "error": format!("agy err csrf={csrf} auth={auth}")
-                            })),
-                        );
-                    }
-                    (
-                        StatusCode::OK,
-                        Json(json!({
-                            "conversations": [{ "id": "conv-1" }],
-                            "seen_csrf": reversed(&csrf),
-                            "seen_auth": reversed(&auth)
-                        })),
-                    )
-                }
-            }),
         );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -374,10 +330,10 @@ fn test_install_with_options_allow_outbound_validation() {
     });
 }
 
-// connectors-cloud-local AC-2: All 5 connector production manifests enforce zero fs/state/process permissions, permit loopback plus official cloud endpoints, and declare mode/auth keys
-// connector-loopback-ports AC-1: all five built-in connector manifests use exact loopback ports and no wildcard port
+// connectors-cloud-local AC-2: All 4 HTTP connector production manifests enforce zero fs/state/process permissions, permit loopback plus official cloud endpoints, and declare mode/auth keys
+// connector-loopback-ports AC-1: all built-in HTTP connector manifests use exact loopback ports and no wildcard port
 #[test]
-fn test_all_five_connector_manifests_support_cloud_and_local() {
+fn test_all_four_connector_manifests_support_cloud_and_local() {
     let root = workspace_root();
     let specs: &[(&str, &[&str], &[&str])] = &[
         (
@@ -413,11 +369,6 @@ fn test_all_five_connector_manifests_support_cloud_and_local() {
                 "opencode_password",
             ],
         ),
-        (
-            "agy-connect",
-            &[],
-            &["agy_mode", "agy_address", "agy_csrf_token", "agy_api_key"],
-        ),
     ];
 
     for (dir, expected_outbound, expected_keys) in specs {
@@ -450,9 +401,9 @@ fn test_all_five_connector_manifests_support_cloud_and_local() {
     }
 }
 
-// connectors-cloud-local AC-3: All 5 connectors support local mode over production manifests (zero API key for ollama/claude/openrouter/opencode) and reject invalid mode values
+// connectors-cloud-local AC-3: All 4 HTTP connectors support local mode over production manifests (zero API key for ollama/claude/openrouter/opencode) and reject invalid mode values
 #[test]
-fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
+fn test_all_four_connectors_local_mode_and_invalid_mode_rejection() {
     block_on(async {
         let (addr, counters) = spawn_unified_mock(false).await;
         let reg_dir = TempDir::new().expect("reg dir");
@@ -462,7 +413,7 @@ fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
             RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
                 .expect("engine"),
         );
-        install_all_five(&registry, &engine, addr).await;
+        install_all_four(&registry, &engine, addr).await;
 
         let mut components = BTreeMap::new();
         components.insert(
@@ -502,14 +453,6 @@ fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
                 ("opencode_url".to_owned(), format!("http://{addr}").into()),
             ]),
         );
-        components.insert(
-            "agy-connect".to_owned(),
-            HashMap::from([
-                ("agy_mode".to_owned(), "local".into()),
-                ("agy_address".to_owned(), addr.to_string().into()),
-                ("agy_csrf_token".to_owned(), "local-csrf-token".into()),
-            ]),
-        );
 
         let disp = Dispatcher::new(DispatcherConfig {
             registry: registry.clone(),
@@ -532,7 +475,6 @@ fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
             "claude_list_models",
             "openrouter_list_models",
             "opencode_list_sessions",
-            "agy_list_conversations",
         ] {
             let res = disp
                 .invoke(DispatchRequest {
@@ -549,16 +491,15 @@ fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
                 .unwrap_or_else(|e| panic!("local call `{tool}` failed: {e}"));
             assert!(res.structured_content.is_some());
         }
-        assert_eq!(counters.total_calls.load(Ordering::SeqCst), 5);
+        assert_eq!(counters.total_calls.load(Ordering::SeqCst), 4);
 
-        // Invalid mode rejected deterministically with permanent INVALID_CONFIG for all 5
+        // Invalid mode rejected deterministically with permanent INVALID_CONFIG for all 4
         let mut bad_modes = BTreeMap::new();
         for (cid, mode_key) in [
             ("ollama-connect", "ollama_mode"),
             ("claude-connect", "claude_mode"),
             ("openrouter-connect", "openrouter_mode"),
             ("opencode-connect", "opencode_mode"),
-            ("agy-connect", "agy_mode"),
         ] {
             bad_modes.insert(
                 cid.to_owned(),
@@ -586,7 +527,6 @@ fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
             "claude_list_models",
             "openrouter_list_models",
             "opencode_list_sessions",
-            "agy_list_conversations",
         ] {
             let err = bad_disp
                 .invoke(DispatchRequest {
@@ -608,9 +548,9 @@ fn test_all_five_connectors_local_mode_and_invalid_mode_rejection() {
     });
 }
 
-// connectors-cloud-local AC-4: All 5 connectors enforce fail-closed authentication in cloud mode and support Bearer and existing auth schemes
+// connectors-cloud-local AC-4: All 4 HTTP connectors enforce fail-closed authentication in cloud mode and support Bearer and existing auth schemes
 #[test]
-fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
+fn test_all_four_connectors_cloud_fail_closed_and_bearer_auth() {
     block_on(async {
         let (addr, counters) = spawn_unified_mock(false).await;
         let reg_dir = TempDir::new().expect("reg dir");
@@ -620,7 +560,7 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
             RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
                 .expect("engine"),
         );
-        install_all_five(&registry, &engine, addr).await;
+        install_all_four(&registry, &engine, addr).await;
 
         // 1. Cloud mode WITHOUT credentials must fail closed with MISSING_CONFIG and 0 HTTP calls
         let mut unauth_cloud = BTreeMap::new();
@@ -661,13 +601,6 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
                 ("opencode_url".to_owned(), format!("http://{addr}").into()),
             ]),
         );
-        unauth_cloud.insert(
-            "agy-connect".to_owned(),
-            HashMap::from([
-                ("agy_mode".to_owned(), "cloud".into()),
-                ("agy_address".to_owned(), format!("http://{addr}").into()),
-            ]),
-        );
 
         let fail_disp = Dispatcher::new(DispatcherConfig {
             registry: registry.clone(),
@@ -690,7 +623,6 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
             "claude_list_models",
             "openrouter_list_models",
             "opencode_list_sessions",
-            "agy_list_conversations",
         ] {
             let err = fail_disp
                 .invoke(DispatchRequest {
@@ -715,7 +647,7 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
             "fail-closed auth must never issue outbound HTTP calls"
         );
 
-        // 2. Cloud mode WITH credentials (including Bearer for opencode & agy) succeeds
+        // 2. Cloud mode WITH credentials (including Bearer for opencode) succeeds
         let mut auth_cloud = BTreeMap::new();
         auth_cloud.insert(
             "ollama-connect".to_owned(),
@@ -758,14 +690,6 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
                 ("opencode_api_key".to_owned(), "oc-bearer-cloud-tok".into()),
             ]),
         );
-        auth_cloud.insert(
-            "agy-connect".to_owned(),
-            HashMap::from([
-                ("agy_mode".to_owned(), "cloud".into()),
-                ("agy_address".to_owned(), format!("http://{addr}").into()),
-                ("agy_api_key".to_owned(), "agy-bearer-cloud-tok".into()),
-            ]),
-        );
 
         let ok_disp = Dispatcher::new(DispatcherConfig {
             registry,
@@ -782,24 +706,6 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
             telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
         })
         .expect("auth cloud dispatcher");
-
-        let agy_res = ok_disp
-            .invoke(DispatchRequest {
-                request_id: Some("cloud-agy".to_owned()),
-                tool_name: "agy_list_conversations".to_owned(),
-                arguments: json!({}),
-                dry_run: false,
-                approval_id: None,
-                trace_id: None,
-                parent_span_id: None,
-                session_id: None,
-            })
-            .await
-            .expect("agy bearer cloud call");
-        assert_eq!(
-            agy_res.structured_content.expect("sc")["result"]["seen_auth"],
-            reversed("Bearer agy-bearer-cloud-tok")
-        );
 
         let oc_res = ok_disp
             .invoke(DispatchRequest {
@@ -852,13 +758,13 @@ fn test_all_five_connectors_cloud_fail_closed_and_bearer_auth() {
                 .await
                 .unwrap_or_else(|e| panic!("cloud call `{tool}` failed: {e}"));
         }
-        assert_eq!(counters.total_calls.load(Ordering::SeqCst), 5);
+        assert_eq!(counters.total_calls.load(Ordering::SeqCst), 4);
     });
 }
 
-// connectors-cloud-local AC-5: All 5 connectors scrub credentials from guest upstream errors and host telemetry
+// connectors-cloud-local AC-5: All 4 HTTP connectors scrub credentials from guest upstream errors and host telemetry
 #[test]
-fn test_all_five_connectors_scrub_secrets_in_errors_and_telemetry() {
+fn test_all_four_connectors_scrub_secrets_in_errors_and_telemetry() {
     block_on(async {
         let (addr, _counters) = spawn_unified_mock(true).await;
         let reg_dir = TempDir::new().expect("reg dir");
@@ -868,15 +774,13 @@ fn test_all_five_connectors_scrub_secrets_in_errors_and_telemetry() {
             RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
                 .expect("engine"),
         );
-        install_all_five(&registry, &engine, addr).await;
+        install_all_four(&registry, &engine, addr).await;
 
         let secrets = [
             "sec-ollama-999",
             "sec-claude-888",
             "sec-openrouter-777",
             "sec-opencode-666",
-            "sec-agy-csrf-555",
-            "sec-agy-bearer-444",
         ];
 
         let mut components = BTreeMap::new();
@@ -917,14 +821,6 @@ fn test_all_five_connectors_scrub_secrets_in_errors_and_telemetry() {
                 ("opencode_api_key".to_owned(), secrets[3].into()),
             ]),
         );
-        components.insert(
-            "agy-connect".to_owned(),
-            HashMap::from([
-                ("agy_address".to_owned(), format!("http://{addr}").into()),
-                ("agy_csrf_token".to_owned(), secrets[4].into()),
-                ("agy_api_key".to_owned(), secrets[5].into()),
-            ]),
-        );
 
         let disp = Dispatcher::new(DispatcherConfig {
             registry,
@@ -947,7 +843,6 @@ fn test_all_five_connectors_scrub_secrets_in_errors_and_telemetry() {
             "claude_list_models",
             "openrouter_list_models",
             "opencode_list_sessions",
-            "agy_list_conversations",
         ] {
             let err = disp
                 .invoke(DispatchRequest {
@@ -983,16 +878,15 @@ fn test_all_five_connectors_scrub_secrets_in_errors_and_telemetry() {
     });
 }
 
-// connectors-cloud-local AC-6: All 5 connector READMEs document Local Mode, Cloud Mode, and --allow-outbound self-hosted setup
+// connectors-cloud-local AC-6: All 4 HTTP connector READMEs document Local Mode, Cloud Mode, and --allow-outbound self-hosted setup
 #[test]
-fn test_all_five_connector_readmes_document_cloud_and_local() {
+fn test_all_four_connector_readmes_document_cloud_and_local() {
     let root = workspace_root();
     for (dir, mode_key) in [
         ("ollama-connect", "ollama_mode"),
         ("claude-connect", "claude_mode"),
         ("openrouter-connect", "openrouter_mode"),
         ("opencode-connect", "opencode_mode"),
-        ("agy-connect", "agy_mode"),
     ] {
         let readme = fs::read_to_string(root.join(format!("components/{dir}/README.md")))
             .expect("read README");
@@ -1061,21 +955,11 @@ async fn errors_for_address(
             "opencode_url",
             "opencode_list_sessions",
         ),
-        (
-            "agy-connect",
-            "agy_mode",
-            "agy_address",
-            "agy_list_conversations",
-        ),
     ] {
-        let mut config = HashMap::from([
+        let config = HashMap::from([
             (mode_key.to_owned(), "local".into()),
             (key.to_owned(), address.to_owned().into()),
         ]);
-        if component == "agy-connect" {
-            // Always needs a credential; the others run without one on loopback addresses.
-            config.insert("agy_csrf_token".to_owned(), "local-csrf-token".into());
-        }
         let dispatcher = Dispatcher::new(DispatcherConfig {
             registry: registry.clone(),
             engine: Arc::clone(engine),
@@ -1121,7 +1005,7 @@ fn test_connectors_refuse_ambiguous_addresses() {
             RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
                 .expect("engine"),
         );
-        install_all_five(&registry, &engine, addr).await;
+        install_all_four(&registry, &engine, addr).await;
         for address in [
             format!("http://{addr}\\@127.0.0.1"),
             format!("http://user:hunter2@{addr}"),
@@ -1161,7 +1045,7 @@ fn test_connectors_shorten_error_answers() {
             RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
                 .expect("engine"),
         );
-        install_all_five(&registry, &engine, addr).await;
+        install_all_four(&registry, &engine, addr).await;
         let address = format!("http://{addr}");
         for (tool, err) in errors_for_address(&registry, &engine, &sink, &address).await {
             let text = err.to_string();
@@ -1175,7 +1059,7 @@ fn test_connectors_shorten_error_answers() {
 // strict-connector-urls AC-4: every HTTP connector documents its address rule and error limit
 #[test]
 fn test_connector_readmes_describe_addresses() {
-    for name in ["agy", "claude", "ollama", "omlx", "opencode", "openrouter"] {
+    for name in ["claude", "ollama", "omlx", "opencode", "openrouter"] {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../../components/{name}-connect/README.md"));
         let readme = std::fs::read_to_string(&path).expect("README");

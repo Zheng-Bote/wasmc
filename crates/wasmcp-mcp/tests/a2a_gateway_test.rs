@@ -565,6 +565,7 @@ fn test_a2a_gateway_to_dispatcher_bridge_end_to_end() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -719,6 +720,7 @@ max_access_level = "read_only"
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),

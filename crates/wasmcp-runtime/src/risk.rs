@@ -92,6 +92,9 @@ impl RiskAssessment {
             let reason = "data access together with another network target".to_owned();
             found.push((RiskClass::L3, reason));
         }
+        for program in &permissions.process.programs {
+            found.push((RiskClass::L4, format!("starts program: {}", program.name)));
+        }
         if permissions.process.execute {
             found.push((RiskClass::L4, "process execution".to_owned()));
         }

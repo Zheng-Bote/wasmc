@@ -13,6 +13,7 @@ use wasmtime_wasi::{ResourceTable, WasiCtx, WasiCtxView, WasiView};
 use crate::bindings::agent_bindings::wasmcp::agent::{
     config as agent_wit_config, logging as agent_wit_logging, types as agent_wit_types,
 };
+use crate::bindings::program_bindings::wasmcp::program::programs as wit_programs;
 use crate::bindings::wasmcp::tool::{
     config as wit_config, http as wit_http, logging as wit_logging, postgres as wit_postgres,
     sqlite as wit_sqlite, types as wit_types,
@@ -21,6 +22,7 @@ use crate::http::{HostHttpClient, HostHttpRequest, HostSecretHeader, SecretForma
 use crate::postgres::{
     ScopedPostgresDb, execute_mutation as execute_pg_mutation, execute_query as execute_pg_query,
 };
+use crate::program::{ProgramError, ProgramScope};
 use crate::sqlite::{ScopedSqliteDb, execute_mutation, execute_query};
 use crate::wasi::OutboundAllowEntry;
 
@@ -85,6 +87,7 @@ pub struct HostState {
     postgres_dbs: HashMap<String, ScopedPostgresDb>,
     http_client: Arc<HostHttpClient>,
     outbound_allowlist: Vec<OutboundAllowEntry>,
+    programs: ProgramScope,
     dry_run: bool,
     redactor: Redactor,
     telemetry: Arc<dyn TelemetrySink>,
@@ -121,6 +124,8 @@ pub struct HostStateConfig {
     pub postgres_dbs: HashMap<String, ScopedPostgresDb>,
     pub http_client: Arc<HostHttpClient>,
     pub outbound_allowlist: Vec<OutboundAllowEntry>,
+    /// Programs this call may start (ADR 0014).
+    pub programs: ProgramScope,
     /// Host-enforced dry run (ADR 0010): every effect-producing host call is refused. The
     /// capabilities passed in must already be reduced (read-only databases, no allowlist).
     pub dry_run: bool,
@@ -158,6 +163,7 @@ impl HostState {
             postgres_dbs: cfg.postgres_dbs,
             http_client: cfg.http_client,
             outbound_allowlist: cfg.outbound_allowlist,
+            programs: cfg.programs,
             dry_run: cfg.dry_run,
             redactor: cfg.redactor,
             telemetry: cfg.telemetry,
@@ -201,6 +207,17 @@ impl HostState {
     }
 
     fn emit(&self, level: LogLevel, event_type: EventType, name: &str, message: String) {
+        let event = self.event(level, event_type, name, message);
+        self.telemetry.emit_with_redactor(&event, &self.redactor);
+    }
+
+    fn event(
+        &self,
+        level: LogLevel,
+        event_type: EventType,
+        name: &str,
+        message: String,
+    ) -> TelemetryEvent {
         let mut event = TelemetryEvent::new(
             level,
             event_type,
@@ -211,7 +228,7 @@ impl HostState {
         event.component = Some(self.component_id.clone());
         event.tool = Some(self.tool_name.clone());
         event.message = Some(message);
-        self.telemetry.emit_with_redactor(&event, &self.redactor);
+        event
     }
 
     /// Looks up the secret behind a `secret-header`.
@@ -427,6 +444,101 @@ impl wit_http::Host for HostState {
                 .collect(),
             body: resp.body,
         })
+    }
+}
+
+/// Emits the `program.run` event when it is dropped, so a run that is ended from outside is
+/// reported too.
+struct ProgramRunReport {
+    event: TelemetryEvent,
+    start: Instant,
+    telemetry: Arc<dyn TelemetrySink>,
+    redactor: Redactor,
+}
+
+impl Drop for ProgramRunReport {
+    fn drop(&mut self) {
+        let elapsed = self.start.elapsed().as_millis();
+        self.event.duration_ms = Some(u64::try_from(elapsed).unwrap_or(u64::MAX));
+        self.telemetry
+            .emit_with_redactor(&self.event, &self.redactor);
+    }
+}
+
+/// Redacts program output. In a JSON document every text is redacted on its own, because the
+/// patterns could otherwise remove the quote at the end of a text.
+fn redact_output(redactor: &Redactor, text: &str) -> String {
+    use serde_json::Value;
+    fn walk(redactor: &Redactor, value: Value) -> Value {
+        match value {
+            Value::String(s) => Value::String(redactor.redact_str(&s)),
+            Value::Array(items) => items.into_iter().map(|v| walk(redactor, v)).collect(),
+            Value::Object(map) => map
+                .into_iter()
+                .map(|(k, v)| (redactor.redact_str(&k), walk(redactor, v)))
+                .collect(),
+            other => other,
+        }
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(value @ (Value::Object(_) | Value::Array(_))) => walk(redactor, value).to_string(),
+        _ => redactor.redact_str(text),
+    }
+}
+
+impl wit_programs::Host for HostState {
+    async fn run(
+        &mut self,
+        req: wit_programs::RunRequest,
+    ) -> Result<wit_programs::RunOutput, wit_programs::RunError> {
+        let params: Vec<_> = req.params.into_iter().map(|p| (p.name, p.value)).collect();
+        // Names come from the guest; only declared ones are repeated.
+        let target = if self.programs.declares(&req.program, &req.operation) {
+            format!("{} {}", req.program, req.operation)
+        } else {
+            "undeclared program".to_owned()
+        };
+        let mut report = ProgramRunReport {
+            event: self.event(
+                LogLevel::Warn,
+                EventType::ProgramRun,
+                "aborted",
+                format!("{target}: ended by a time limit, a cancellation or the end of the host"),
+            ),
+            start: Instant::now(),
+            telemetry: Arc::clone(&self.telemetry),
+            redactor: self.redactor.clone(),
+        };
+        let result = self
+            .programs
+            .run(&req.program, &req.operation, &params)
+            .await;
+        let (level, status, message) = match &result {
+            Ok(out) if out.exit_code == 0 => (LogLevel::Info, "ok", format!("{target}: exit 0")),
+            Ok(out) => (
+                LogLevel::Warn,
+                "exit_code",
+                format!("{target}: exit {}", out.exit_code),
+            ),
+            Err(e) => (LogLevel::Warn, e.status(), format!("{target}: {e}")),
+        };
+        report.event.level = level;
+        status.clone_into(&mut report.event.status);
+        report.event.message = Some(message);
+        drop(report);
+
+        match result {
+            Ok(out) => Ok(wit_programs::RunOutput {
+                exit_code: out.exit_code,
+                stdout: redact_output(&self.redactor, &out.stdout),
+                stderr: redact_output(&self.redactor, &out.stderr),
+                truncated: out.truncated,
+            }),
+            Err(ProgramError::Denied(m)) => Err(wit_programs::RunError::Denied(m)),
+            Err(ProgramError::InvalidParam(m)) => Err(wit_programs::RunError::InvalidParam(m)),
+            Err(ProgramError::Busy(m)) => Err(wit_programs::RunError::Busy(m)),
+            Err(ProgramError::Failed(m)) => Err(wit_programs::RunError::Failed(m)),
+        }
     }
 }
 

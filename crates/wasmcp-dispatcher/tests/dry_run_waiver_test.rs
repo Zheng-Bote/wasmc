@@ -63,6 +63,7 @@ fn host_config(
     remote_a2a: BTreeMap<String, RemoteA2aServerConfig>,
 ) -> HostConfigFile {
     HostConfigFile {
+        programs: Default::default(),
         components: BTreeMap::new(),
         remote_mcp: BTreeMap::new(),
         legacy_stdio,

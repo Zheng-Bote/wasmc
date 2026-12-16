@@ -15,10 +15,10 @@ use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::TcpListener;
 use wasmcp_dispatcher::{
-    DispatchRequest, Dispatcher, DispatcherConfig, DispatcherError, GuardrailConfig, HostConfigFile,
+    DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile,
 };
 use wasmcp_mcp::McpServer;
-use wasmcp_policy::{ApprovalStore, PolicyError, ProfileBundle};
+use wasmcp_policy::{ApprovalStore, ProfileBundle};
 use wasmcp_runtime::{ComponentManifest, InstallOptions, Registry, RuntimeEngine};
 use wasmcp_telemetry::BufferSink;
 
@@ -78,132 +78,6 @@ fn claude_connect_wasm() -> &'static Path {
     static WASM: OnceLock<PathBuf> = OnceLock::new();
     WASM.get_or_init(|| build_component("claude-connect", "wasmcp_claude_connect"))
         .as_path()
-}
-
-async fn spawn_mock_agy_server(expected_csrf: &'static str) -> SocketAddr {
-    let app = Router::new()
-        .route(
-            "/product.v1.ConversationService/ListConversations",
-            post(
-                move |headers: HeaderMap, Json(body): Json<Value>| async move {
-                    assert_eq!(
-                        headers
-                            .get("connect-protocol-version")
-                            .and_then(|v| v.to_str().ok()),
-                        Some("1")
-                    );
-                    if headers
-                        .get("x-antigravity-csrf-token")
-                        .and_then(|v| v.to_str().ok())
-                        != Some(expected_csrf)
-                    {
-                        return (
-                            StatusCode::UNAUTHORIZED,
-                            Json(json!({ "error": format!("bad csrf {expected_csrf}") })),
-                        );
-                    }
-                    (
-                        StatusCode::OK,
-                        Json(json!({
-                            "conversations": [{
-                                "id": "conv-1",
-                                "annotations": { "title": "Nightly Triage" },
-                                "state": { "runState": "RUN_STATE_IDLE" }
-                            }],
-                            "requestedPageSize": body["pageSize"]
-                        })),
-                    )
-                },
-            ),
-        )
-        .route(
-            "/product.v1.ConversationService/GetConversation",
-            post(
-                move |headers: HeaderMap, Json(body): Json<Value>| async move {
-                    assert_eq!(
-                        headers
-                            .get("x-antigravity-csrf-token")
-                            .and_then(|v| v.to_str().ok()),
-                        Some(expected_csrf)
-                    );
-                    (
-                        StatusCode::OK,
-                        Json(json!({
-                            "id": body["conversationId"],
-                            "state": { "runState": "RUN_STATE_RUNNING", "summary": "Working" }
-                        })),
-                    )
-                },
-            ),
-        )
-        .route(
-            "/product.v1.ConversationService/CreateConversation",
-            post(
-                move |headers: HeaderMap, Json(body): Json<Value>| async move {
-                    assert_eq!(
-                        headers
-                            .get("x-antigravity-csrf-token")
-                            .and_then(|v| v.to_str().ok()),
-                        Some(expected_csrf)
-                    );
-                    (
-                        StatusCode::OK,
-                        Json(json!({
-                            "conversation": {
-                                "id": "conv-created-99",
-                                "annotations": { "title": body["title"] },
-                                "model": body["model"],
-                                "prompt": body["prompt"]
-                            }
-                        })),
-                    )
-                },
-            ),
-        )
-        .route(
-            "/product.v1.ConversationService/UpdateConversation",
-            post(
-                move |headers: HeaderMap, Json(body): Json<Value>| async move {
-                    assert_eq!(
-                        headers
-                            .get("x-antigravity-csrf-token")
-                            .and_then(|v| v.to_str().ok()),
-                        Some(expected_csrf)
-                    );
-                    (
-                        StatusCode::OK,
-                        Json(json!({
-                            "id": body["conversationId"],
-                            "annotations": body["annotations"]
-                        })),
-                    )
-                },
-            ),
-        )
-        .route(
-            "/product.v1.ConversationService/DeleteConversation",
-            post(
-                move |headers: HeaderMap, Json(body): Json<Value>| async move {
-                    assert_eq!(
-                        headers
-                            .get("x-antigravity-csrf-token")
-                            .and_then(|v| v.to_str().ok()),
-                        Some(expected_csrf)
-                    );
-                    (
-                        StatusCode::OK,
-                        Json(json!({ "deleted": body["conversationId"] })),
-                    )
-                },
-            ),
-        );
-
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind agy");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    addr
 }
 
 async fn spawn_mock_opencode_server(expected_basic_auth: &'static str) -> SocketAddr {
@@ -416,174 +290,6 @@ async fn mcp_exchange(server: Arc<McpServer>, requests: &[Value]) -> Vec<Value> 
     responses
 }
 
-// agent-connectors AC-3: agy-connect calls Antigravity ConversationService with Connect HTTP+JSON headers, dry-run, and HITL delete
-#[test]
-fn test_agy_connect_component_e2e() {
-    block_on(async {
-        let csrf = "csrf-agy-secret-555";
-        let addr = spawn_mock_agy_server(csrf).await;
-
-        let reg_dir = TempDir::new().expect("reg dir");
-        let registry = Registry::open(reg_dir.path()).expect("open registry");
-        let sink = Arc::new(BufferSink::new());
-        let engine = Arc::new(
-            RuntimeEngine::new(Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>)
-                .expect("engine"),
-        );
-
-        let manifest_path = workspace_root().join("components/agy-connect/manifest.toml");
-        registry
-            .install_with_options(
-                &engine,
-                agy_connect_wasm(),
-                &manifest_path,
-                &InstallOptions {
-                    extra_outbound: vec![format!("127.0.0.1:{}", addr.port())],
-                    ..InstallOptions::default()
-                },
-            )
-            .await
-            .expect("install agy-connect");
-
-        let mut agy_cfg = HashMap::new();
-        agy_cfg.insert("agy_address".to_owned(), addr.to_string().into());
-        agy_cfg.insert("agy_csrf_token".to_owned(), csrf.into());
-        agy_cfg.insert("agy_default_model".to_owned(), "flash".into());
-
-        let mut components = BTreeMap::new();
-        components.insert("agy-connect".to_owned(), agy_cfg);
-
-        let approvals = Arc::new(ApprovalStore::new());
-        let dispatcher = Dispatcher::new(DispatcherConfig {
-            registry,
-            engine,
-            profile: None,
-            workspace_dir: None,
-            workspace_config: None,
-            host_config: HostConfigFile {
-                components,
-                remote_mcp: BTreeMap::new(),
-                legacy_stdio: BTreeMap::new(),
-                remote_a2a: BTreeMap::new(),
-                limits: Default::default(),
-                secrets: Default::default(),
-                default_profile: None,
-            },
-            approval_store: Arc::clone(&approvals),
-            guardrails: GuardrailConfig::default(),
-            telemetry: sink,
-        })
-        .expect("dispatcher");
-
-        // 1. List conversations
-        let list = dispatcher
-            .invoke(DispatchRequest {
-                request_id: Some("a1".to_owned()),
-                tool_name: "agy_list_conversations".to_owned(),
-                arguments: json!({ "page_size": 10 }),
-                dry_run: false,
-                approval_id: None,
-                trace_id: None,
-                parent_span_id: None,
-                session_id: None,
-            })
-            .await
-            .expect("agy_list_conversations ok");
-        let list_sc = list.structured_content.expect("structured");
-        assert_eq!(list_sc["result"]["conversations"][0]["id"], "conv-1");
-
-        // 2. Dry-run create does not call upstream
-        let dry = dispatcher
-            .invoke(DispatchRequest {
-                request_id: Some("a2".to_owned()),
-                tool_name: "agy_create_conversation".to_owned(),
-                arguments: json!({ "title": "Test", "prompt": "Hello AGY" }),
-                dry_run: true,
-                approval_id: None,
-                trace_id: None,
-                parent_span_id: None,
-                session_id: None,
-            })
-            .await
-            .expect("dry_run create ok");
-        assert_eq!(dry.structured_content.expect("sc")["applied"], false);
-
-        // 3. Real create & update
-        let created = dispatcher
-            .invoke(DispatchRequest {
-                request_id: Some("a3".to_owned()),
-                tool_name: "agy_create_conversation".to_owned(),
-                arguments: json!({ "title": "Test", "prompt": "Hello AGY" }),
-                dry_run: false,
-                approval_id: None,
-                trace_id: None,
-                parent_span_id: None,
-                session_id: None,
-            })
-            .await
-            .expect("create ok");
-        assert_eq!(
-            created.structured_content.expect("sc")["result"]["conversation"]["id"],
-            "conv-created-99"
-        );
-
-        let updated = dispatcher
-            .invoke(DispatchRequest {
-                request_id: Some("a4".to_owned()),
-                tool_name: "agy_update_conversation".to_owned(),
-                arguments: json!({ "conversation_id": "conv-created-99", "pinned": true }),
-                dry_run: false,
-                approval_id: None,
-                trace_id: None,
-                parent_span_id: None,
-                session_id: None,
-            })
-            .await
-            .expect("update ok");
-        assert_eq!(
-            updated.structured_content.expect("sc")["result"]["annotations"]["pinned"],
-            true
-        );
-
-        // 4. Delete requires HITL approval, then succeeds.
-        let err = dispatcher
-            .invoke(DispatchRequest {
-                request_id: Some("a5".to_owned()),
-                tool_name: "agy_delete_conversation".to_owned(),
-                arguments: json!({ "conversation_id": "conv-created-99" }),
-                dry_run: false,
-                approval_id: None,
-                trace_id: None,
-                parent_span_id: None,
-                session_id: None,
-            })
-            .await
-            .expect_err("delete requires approval");
-        let approval_id = match err {
-            DispatcherError::Policy(PolicyError::ApprovalRequired(ch)) => ch.approval_id,
-            other => panic!("expected ApprovalRequired, got {other:?}"),
-        };
-        approvals.confirm(&approval_id).expect("confirm");
-        let deleted = dispatcher
-            .invoke(DispatchRequest {
-                request_id: Some("a6".to_owned()),
-                tool_name: "agy_delete_conversation".to_owned(),
-                arguments: json!({ "conversation_id": "conv-created-99" }),
-                dry_run: false,
-                approval_id: Some(approval_id),
-                trace_id: None,
-                parent_span_id: None,
-                session_id: None,
-            })
-            .await
-            .expect("approved delete ok");
-        assert_eq!(
-            deleted.structured_content.expect("sc")["result"]["deleted"],
-            "conv-created-99"
-        );
-    });
-}
-
 // agent-connectors AC-4: opencode-connect calls OpenCode V2 HTTP Server API with Basic Auth, session/prompt ops, and HITL delete
 #[test]
 fn test_opencode_connect_component_e2e() {
@@ -628,6 +334,7 @@ fn test_opencode_connect_component_e2e() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -791,6 +498,7 @@ optional_keys = ["anthropic_base_url", "anthropic_version", "claude_default_mode
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -890,11 +598,9 @@ optional_keys = ["anthropic_base_url", "anthropic_version", "claude_default_mode
 #[test]
 fn test_all_agent_connectors_unified_profiles_hitl_and_redaction() {
     block_on(async {
-        let csrf = "csrf-unified-secret-111";
         let oc_pass = "oc-unified-secret-222";
         let claude_key = "sk-ant-unified-secret-333";
 
-        let agy_addr = spawn_mock_agy_server(csrf).await;
         let oc_addr =
             spawn_mock_opencode_server("Basic b3BlbmNvZGU6b2MtdW5pZmllZC1zZWNyZXQtMjIy").await;
         let claude_addr = spawn_mock_claude_server(claude_key).await;
@@ -909,14 +615,10 @@ fn test_all_agent_connectors_unified_profiles_hitl_and_redaction() {
 
         let root = workspace_root();
         registry
-            .install_with_options(
+            .install(
                 &engine,
                 agy_connect_wasm(),
                 &root.join("components/agy-connect/manifest.toml"),
-                &InstallOptions {
-                    extra_outbound: vec![format!("127.0.0.1:{}", agy_addr.port())],
-                    ..InstallOptions::default()
-                },
             )
             .await
             .expect("install agy");
@@ -957,13 +659,6 @@ optional_keys = ["anthropic_base_url"]
 
         let mut components = BTreeMap::new();
         components.insert(
-            "agy-connect".to_owned(),
-            HashMap::from([
-                ("agy_address".to_owned(), agy_addr.to_string().into()),
-                ("agy_csrf_token".to_owned(), csrf.into()),
-            ]),
-        );
-        components.insert(
             "opencode-connect".to_owned(),
             HashMap::from([
                 (
@@ -1003,6 +698,7 @@ max_access_level = "read_only"
                 workspace_dir: None,
                 workspace_config: None,
                 host_config: HostConfigFile {
+                    programs: Default::default(),
                     components: components.clone(),
                     remote_mcp: BTreeMap::new(),
                     legacy_stdio: BTreeMap::new(),
@@ -1029,8 +725,8 @@ max_access_level = "read_only"
         let listed = resps.iter().find(|r| r["id"] == 1).expect("list")["result"]["tools"]
             .as_array()
             .expect("tools");
-        // 2 agy + 5 opencode + 2 claude = 9 read_only tools
-        assert_eq!(listed.len(), 9);
+        // 1 agy + 5 opencode + 2 claude = 8 read_only tools
+        assert_eq!(listed.len(), 8);
         assert!(
             listed
                 .iter()
@@ -1054,6 +750,7 @@ max_access_level = "read_only"
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -1070,7 +767,7 @@ max_access_level = "read_only"
             telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
         })
         .expect("shadow dispatcher");
-        assert_eq!(shadow_disp.list_tools().len(), 19);
+        assert_eq!(shadow_disp.list_tools().len(), 17);
         let shadowed = shadow_disp
             .invoke(DispatchRequest {
                 request_id: Some("sh1".to_owned()),
@@ -1089,7 +786,6 @@ max_access_level = "read_only"
         // Verify zero secret leakage across all captured telemetry events.
         for ev in sink.events() {
             let line = serde_json::to_string(&ev).expect("json");
-            assert!(!line.contains(csrf));
             assert!(!line.contains(oc_pass));
             assert!(!line.contains(claude_key));
         }

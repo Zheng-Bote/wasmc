@@ -29,3 +29,14 @@ pub mod agent_bindings {
         exports: { default: async },
     });
 }
+
+/// The optional capability `wasmcp:program@0.1.0` (ADR 0014).
+pub mod program_bindings {
+    #![allow(missing_debug_implementations)]
+
+    wasmtime::component::bindgen!({
+        path: "../../wit/wasmcp-program.wit",
+        world: "wasmcp-program-host",
+        imports: { default: async },
+    });
+}

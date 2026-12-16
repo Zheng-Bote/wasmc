@@ -23,9 +23,9 @@ All built-in tool components, HTTP connectors, and reference components under `c
 >   --db-mode main=read_write
 > ```
 
-### Cloud & Local HTTP Connectors (6)
+### Cloud & Local HTTP Connectors (5)
 
-All six connectors target `world wasmcp-http-tool` (`wasmcp:tool@0.4.0`; zero filesystem, state, or subprocess privileges; redirects blocked via `Policy::none()`) and enforce **fail-closed authentication** on Cloud/non-loopback targets (the five dual-mode connectors switch via `<prefix>_mode = "local" | "cloud"`; `omlx-connect` targets a local server by default and reaches other hosts via `omlx_base_url` + `--allow-outbound`). Each connector declares its credentials in `[config] secret_keys`, checks presence with `config.is-set`, and passes them via `secret-headers` so the host inserts them after the allowlist check and redacts responses, errors, and telemetry without exposing credentials to guest memory.
+All five connectors target `world wasmcp-http-tool` (`wasmcp:tool@0.4.0`; zero filesystem, state, or subprocess privileges; redirects blocked via `Policy::none()`) and enforce **fail-closed authentication** on Cloud/non-loopback targets (the four dual-mode connectors switch via `<prefix>_mode = "local" | "cloud"`; `omlx-connect` targets a local server by default and reaches other hosts via `omlx_base_url` + `--allow-outbound`). Each connector declares its credentials in `[config] secret_keys`, checks presence with `config.is-set`, and passes them via `secret-headers` so the host inserts them after the allowlist check and redacts responses, errors, and telemetry without exposing credentials to guest memory.
 
 | Connector | README | Default Egress Allowlist | Local & Cloud Modes | Tools | Description |
 |---|---|---|---|---|---|
@@ -34,15 +34,22 @@ All six connectors target `world wasmcp-http-tool` (`wasmcp:tool@0.4.0`; zero fi
 | `claude-connect` | [`claude-connect/README.md`](./claude-connect/README.md) | `api.anthropic.com:443`, `127.0.0.1:11434`, `localhost:11434` | `claude_mode`: `cloud` (`api.anthropic.com`, `x-api-key`) / `local` (Anthropic-compat proxy / Ollama) | 3 (`claude_list_models`, `claude_count_tokens`, `claude_send_message`) | Anthropic Claude Cloud API or local Anthropic-compatible gateway |
 | `openrouter-connect` | [`openrouter-connect/README.md`](./openrouter-connect/README.md) | `openrouter.ai:443`, `127.0.0.1:11434`, `localhost:11434` | `openrouter_mode`: `cloud` (`openrouter.ai/api/v1`, Bearer) / `local` (OpenAI-compat `/v1`) | 5 (`openrouter_list_models`, `openrouter_get_key_info`, `openrouter_get_generation`, `openrouter_embeddings`, `openrouter_chat`) | OpenRouter 300+ cloud models or local OpenAI-compatible server (Ollama `/v1`, LM Studio, vLLM, LiteLLM) |
 | `opencode-connect` | [`opencode-connect/README.md`](./opencode-connect/README.md) | `127.0.0.1:49374`, `localhost:49374` *(+ `--allow-outbound`)* | `opencode_mode`: `local` (`127.0.0.1:49374`) / `cloud` (self-hosted HTTPS, Bearer or Basic) | 11 (`opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_wait_session`, `opencode_list_permissions`, `opencode_create_session`, `opencode_send_prompt`, `opencode_set_model`, `opencode_interrupt_session`, `opencode_reply_permission`, `opencode_delete_session`) | Local or remote OpenCode V2 HTTP server |
-| `agy-connect` | [`agy-connect/README.md`](./agy-connect/README.md) | `[]` *(required: `--allow-outbound 127.0.0.1:<port>` or `<host:port>`)* | `agy_mode`: `local` (`http://` + CSRF/Bearer) / `cloud` (`https://` + Bearer/CSRF) | 5 (`agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation`) | Local or remote Antigravity `ConversationService` Connect endpoint (deprecated in v0.4.0; does not work with the `agy` CLI) |
 
-> **Non-Default Local Ports & Remote Endpoints:** Authorize another local port (`--allow-outbound 127.0.0.1:<port>`, required for `agy-connect` and any connector on a non-default local port) or a self-hosted remote `host:port` at install time without hand-editing manifests:
+> **Non-Default Local Ports & Remote Endpoints:** Authorize another local port (`--allow-outbound 127.0.0.1:<port>`, required for any connector on a non-default local port) or a self-hosted remote `host:port` at install time without hand-editing manifests:
 > ```bash
 > wasmcp install target/wasm-components/wasm32-wasip2/release/wasmcp_opencode_connect.wasm \
 >   --manifest components/opencode-connect/manifest.toml \
 >   --allow-outbound opencode.example.com:443
 > ```
 > Loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) stay valid for development manifests and `--allow-outbound`. Wildcard remote hosts (`*:443`) and non-loopback wildcard ports (`example.com:*`) are strictly rejected by `wasmcp validate`, `wasmcp sign`, and `wasmcp install` to preserve deny-by-default isolation. Egress refusals name both `host:port` and `wasmcp install --allow-outbound <host:port>`.
+
+### Operator-Configured Program Connector (1)
+
+| Connector | README | WIT World | Host Program | Tools | Description |
+|---|---|---|---|---|---|
+| `agy-connect` | [`agy-connect/README.md`](./agy-connect/README.md) | `wasmcp-tool` (`wasmcp:tool@0.4.0`) + import `wasmcp:program@0.1.0` | `[programs.agy]` in `~/.wasmcp/config.toml` (no outbound network, no config keys) | 3 (`agy_ask`, `agy_edit`, `agy_list_models`) | Runs the Antigravity CLI `agy` through the host program interface (ADR 0014). `agy_ask` is `mutating`; `agy_edit` is `mutating` and requires an approval for each call; `agy_list_models` is `read_only`. Risk class `L4`. |
+
+> **Operator-Configured Programs:** A component declares a program and its operations in `[[permissions.process.programs]]`. The operator maps the program name to an executable path in `[programs.<name>]` of `~/.wasmcp/config.toml` and names the components that may use it. Both are required; `.wasmcp.toml` and tool arguments cannot add or change a program. `permissions.process.execute` stays refused. See [`agy-connect/README.md`](./agy-connect/README.md).
 
 ### Reference Components (2)
 
@@ -64,6 +71,7 @@ All WIT contracts live in [`wit/wasmcp-tool.wit`](../wit/wasmcp-tool.wit) and [`
 - **`wasmcp-sqlite-tool`** — Database tools delegating SQL execution to host `wasmcp:sqlite`.
 - **`wasmcp-postgres-tool`** — Database tools delegating SQL execution (local TCP & Cloud TLS) to host `wasmcp:postgres`.
 - **`wasmcp-agent`** — Local sub-agent components (`kind = "agent"` in `manifest.toml`).
+- **`wasmcp:program@0.1.0`** — Optional host import for operator-configured programs (`[[permissions.process.programs]]` in the manifest, `[programs.<name>]` in host `config.toml`); not available to agent components (ADR 0014).
 
 ### 2. Scaffold a Standalone Rust Component
 

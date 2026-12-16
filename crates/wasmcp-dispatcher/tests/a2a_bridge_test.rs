@@ -257,6 +257,7 @@ discovery_timeout_ms = 0
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -333,6 +334,7 @@ fn test_a2a_bridge_guardrails_circuit_breaker_and_redaction() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),
@@ -437,6 +439,7 @@ fn test_a2a_bridge_guardrails_circuit_breaker_and_redaction() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),

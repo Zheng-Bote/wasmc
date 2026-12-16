@@ -285,7 +285,8 @@ async fn build_dispatcher(
     let registry = Registry::open(registry_root).map_err(|e| e.to_string())?;
     let engine = Arc::new(
         RuntimeEngine::with_config(engine_cfg, Arc::clone(&telemetry))
-            .map_err(|e| e.to_string())?,
+            .map_err(|e| e.to_string())?
+            .with_programs(host_config.program_host().map_err(|e| e.to_string())?),
     );
 
     let workspace_config = match workspace_dir {
@@ -432,6 +433,76 @@ fn default_profile_report(
         ".wasmcp.toml"
     };
     Ok(format!("`{name}` active by default (from {source})"))
+}
+
+/// Describes the programs a component may start (ADR 0014 decision 7).
+fn program_lines(
+    component_id: &str,
+    manifest: &wasmcp_runtime::ComponentManifest,
+    registry_root: &Path,
+) -> Vec<String> {
+    if manifest.permissions.process.programs.is_empty() {
+        return Vec::new();
+    }
+    let config = HostConfigFile::load_optional(registry_root);
+    let mut lines = Vec::new();
+    for program in &manifest.permissions.process.programs {
+        let name = &program.name;
+        let state = match config.as_ref().map(|c| c.programs.get(name)) {
+            Err(e) => format!("state unknown: {}", printable(&e.to_string())),
+            Ok(Some(p)) if p.components.iter().any(|c| c == component_id) => {
+                format!("runs {}", printable(&p.path.display().to_string()))
+            }
+            _ => format!(
+                "not enabled; add `{component_id}` to [programs.{name}] in config.toml to allow it"
+            ),
+        };
+        lines.push(format!("program:   {name} ({state})"));
+        for (operation, spec) in &program.operations {
+            // As a JSON list, so one argument cannot look like several.
+            let args = serde_json::json!(spec.args).to_string();
+            let stdin = spec
+                .stdin
+                .as_ref()
+                .map_or_else(String::new, |p| format!(" stdin={{{p}}}"));
+            lines.push(format!("  - {operation}: {}{stdin}", printable(&args)));
+        }
+    }
+    lines
+}
+
+/// The `programs:` line of `doctor`. Fails if a configured program cannot be started.
+fn programs_report(
+    config: &HostConfigFile,
+    manifests: &std::collections::BTreeMap<String, wasmcp_runtime::ComponentManifest>,
+) -> Result<String, String> {
+    let mut parts = Vec::new();
+    for (name, program) in &config.programs {
+        let target = program
+            .check_executable()
+            .map_err(|e| format!("program `{name}` check failed: {e}"))?;
+        parts.push(format!(
+            "{name} = {} for {}",
+            printable(&target.display().to_string()),
+            printable(&program.components.join(", "))
+        ));
+    }
+    for (id, manifest) in manifests {
+        for program in &manifest.permissions.process.programs {
+            let enabled = config
+                .programs
+                .get(&program.name)
+                .is_some_and(|p| p.components.contains(id));
+            if !enabled {
+                parts.push(format!("{} not enabled for {id}", program.name));
+            }
+        }
+    }
+    Ok(if parts.is_empty() {
+        "ok (none configured)".to_owned()
+    } else {
+        format!("ok ({})", parts.join("; "))
+    })
 }
 
 /// Warns at `serve` startup when the registry is more permissive than the verify-on-load trust
@@ -893,6 +964,9 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 );
             }
             println!("risk: {}", RiskAssessment::of(&manifest.permissions));
+            for line in program_lines(&locked.id, &manifest, &registry_root) {
+                println!("{line}");
+            }
             Ok(())
         }
         Commands::Remove { component_id } => {
@@ -954,6 +1028,9 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 manifest.limits.max_fuel,
                 manifest.limits.max_output_bytes
             );
+            for line in program_lines(&locked.id, &manifest, &registry_root) {
+                println!("{line}");
+            }
             println!("tools ({}):", locked.tools.len());
             for tool in &locked.tools {
                 println!(
@@ -1189,6 +1266,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 host_config.legacy_stdio.len(),
                 host_config.remote_a2a.len()
             );
+            println!("programs: {}", programs_report(&host_config, &manifests)?);
             println!(
                 "network:  listeners default to loopback; non-loopback binds require client authentication (ADR 0003); TLS is not built in, terminate TLS at a reverse proxy"
             );
@@ -1328,11 +1406,52 @@ fn main() -> ExitCode {
         }
     };
 
-    match rt.block_on(run_cli(cli)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(msg) => {
+    // Only for commands that can start a program: elsewhere, such as at a password prompt, the
+    // default action of the signals is the right one.
+    let starts_programs = matches!(cli.command, Commands::Serve { .. } | Commands::Call { .. })
+        && HostConfigFile::load_optional(&default_registry_path(cli.registry.clone()))
+            .is_ok_and(|config| !config.programs.is_empty());
+    let result = rt.block_on(async {
+        tokio::select! {
+            result = run_cli(cli) => Ok(result),
+            code = termination_signal(), if starts_programs => Err(code),
+        }
+    });
+    match result {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(msg)) => {
             eprintln!("wasmcp error: {msg}");
             ExitCode::FAILURE
         }
+        Err(code) => {
+            // Drops every task, which ends the process groups of running programs. The timeout
+            // is for a blocked read of stdin.
+            rt.shutdown_timeout(std::time::Duration::from_secs(1));
+            ExitCode::from(code)
+        }
     }
+}
+
+/// Waits for a signal that ends the host and returns the exit code for it (ADR 0014 decision 5).
+#[cfg(unix)]
+async fn termination_signal() -> u8 {
+    use tokio::signal::unix::{SignalKind, signal};
+    let (Ok(mut hangup), Ok(mut interrupt), Ok(mut terminate)) = (
+        signal(SignalKind::hangup()),
+        signal(SignalKind::interrupt()),
+        signal(SignalKind::terminate()),
+    ) else {
+        eprintln!("wasmcp: signals cannot be handled; programs may outlive this process");
+        return std::future::pending().await;
+    };
+    tokio::select! {
+        _ = hangup.recv() => 129,
+        _ = interrupt.recv() => 130,
+        _ = terminate.recv() => 143,
+    }
+}
+
+#[cfg(not(unix))]
+async fn termination_signal() -> u8 {
+    std::future::pending().await
 }

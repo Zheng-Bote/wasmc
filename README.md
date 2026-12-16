@@ -12,7 +12,9 @@
 `wasmcp` (`wasmc`) runs MCP tools and local sub-agents as portable `*.wasm` components (WASI Preview 2) in one shared Wasmtime host. It is for developers and operators who run MCP clients or multi-agent setups locally and want capability sandboxing, agent profiles, guardrails, and out-of-band HITL approvals instead of full-privilege OS subprocesses.
 
 > [!NOTE]
-> **Release status:** **Ready now: `v0.4.0`** (2026-12-16) — security hardening: least-privilege `.wasmcp.toml`, fail-closed network listeners, manifest-bound signatures, a local approval channel, an encrypted host secret store with secret handles, host-enforced dry runs, host resource limits and component risk classes. New are the oMLX connector and Git tools that work in cloned and packed repositories; `agy-connect` is deprecated. Details: [`CHANGELOG.md`](CHANGELOG.md).
+> **Release status:** **Ready now: `v0.4.0`** (2026-12-16) — security hardening: least-privilege `.wasmcp.toml`, fail-closed network listeners, manifest-bound signatures, a local approval channel, an encrypted host secret store with secret handles, host-enforced dry runs, host resource limits and component risk classes. New are the oMLX connector and Git tools that work in cloned and packed repositories.
+>
+> **Unreleased:** operator-configured programs (`wasmcp:program@0.1.0`, `[programs.<name>]`, `program.run` telemetry, ADR 0014 and ADR 0015) and `agy-connect` 0.3.0 through the `agy` CLI. Details: [`CHANGELOG.md`](CHANGELOG.md).
 >
 > After the update, reinstall the built-in components with `wasmcp install` to get the new connector and Git behaviour.
 
@@ -84,7 +86,7 @@ flowchart TD
 
 | Layer | Mechanism | Enforcement Point |
 |---|---|---|
-| **1. Scoped WASI & Integrity** | SHA-256 pinning of `.wasm`, AOT `.cwasm` and canonical manifest in `~/.wasmcp/registry.lock`, verified on load into the component cache (a tampered `.cwasm` is recompiled, never executed; a modified manifest is refused); `0700` registry root checked by `wasmcp doctor`; explicit `$WORKSPACE` & `/state` preopens, egress `host:port` allowlists for `wasmcp:http` (validated by `validate`/`sign`/`install`; concrete loopback ports in built-in connectors, overridable via `--allow-outbound`), `process.execute = false` | Install & `wasmcp-runtime` |
+| **1. Scoped WASI & Integrity** | SHA-256 pinning of `.wasm`, AOT `.cwasm` and canonical manifest in `~/.wasmcp/registry.lock`, verified on load into the component cache (a tampered `.cwasm` is recompiled, never executed; a modified manifest is refused); `0700` registry root checked by `wasmcp doctor`; explicit `$WORKSPACE` & `/state` preopens, egress `host:port` allowlists for `wasmcp:http` (validated by `validate`/`sign`/`install`; concrete loopback ports in built-in connectors, overridable via `--allow-outbound`), `process.execute = false` (operator-configured programs are separate, declared in the manifest and mapped in host `config.toml`; ADR 0014) | Install & `wasmcp-runtime` |
 | **2. Role Separation & Kill Switch** | Named Agent Profiles (`--profile <name>`) with mutually exclusive `enabled_tools` / `disabled_tools`, `max_access_level`, plus runtime `--read-only-mode` kill switch | Load-time, `wasmcp-policy` & `wasmcp-dispatcher` |
 | **3. Resource & Resilience Guardrails** | Strict JSON Schema (`additionalProperties: false`), per-tool Circuit Breakers & Rate Limiters, Tool Shadowing (`--shadow`), fuel/memory/Epoch timeouts (`notifications/cancelled`), `max_output_bytes` truncation | `wasmcp-policy`, `wasmcp-dispatcher` & `wasmcp-runtime` |
 | **4. Credential Isolation & HTTP Hardening** | Encrypted host secret store (`wasmcp-secrets`, `secrets.wcfg`, `secret:<name>` references) with `SecretString` memory/Debug hygiene; manifest `[config] secret_keys` and `wasmcp:tool@0.4.0` `secret-headers` (`prefixed`, `basic`) insert credentials into allowlisted `wasmcp:http` requests without exposing them to guest memory (`config.get` returns `none`, `config.is-set` checks presence, responses and errors are redacted); `wasmcp:tool@0.3.0` and `wasmcp:agent@0.2.0` still read `secret_keys` with `WARN` `security.secret_read_deprecated` until v1.0; host-injected config, remote `bearer_token`, and legacy `secrets` are redacted via `Redactor`; fail-closed non-loopback listeners with `subtle` constant-time Bearer auth (`--mcp-bearer-token`, `--a2a-bearer-token`, `--admin-bearer-token`), `1 MiB` body limit (`413`), `Origin` DNS-rebinding guard (`403 Forbidden`); host-only `[legacy_stdio.*]` opt-in (`WASMCP_SECRETS_KEY` blocked from `inherit_env`) | `wasmcp-secrets`, `wasmcp-runtime`, `wasmcp-dispatcher`, `wasmcp-mcp`, `wasmcp-telemetry` |
@@ -97,11 +99,29 @@ flowchart TD
 
 ## Component Model & Single Source of Truth
 
-All tool components target WASI Preview 2 and implement [`wit/wasmcp-tool.wit`](wit/wasmcp-tool.wit) (`wasmcp:tool@0.4.0`, worlds `wasmcp-tool`, `wasmcp-sqlite-tool`, `wasmcp-postgres-tool`, `wasmcp-http-tool`). The host also runs components built for the frozen [`wit/wasmcp-tool-0.3.wit`](wit/wasmcp-tool-0.3.wit) (`wasmcp:tool@0.3.0`); removal of `0.3.0` is planned for `v1.0` at the earliest. All built-in tool components use `0.4.0`. Local sub-agent components (`kind = "agent"`) implement [`wit/wasmcp-agent.wit`](wit/wasmcp-agent.wit) (`wasmcp:agent@0.2.0`, world `wasmcp-agent`):
+All tool components target WASI Preview 2 and implement [`wit/wasmcp-tool.wit`](wit/wasmcp-tool.wit) (`wasmcp:tool@0.4.0`, worlds `wasmcp-tool`, `wasmcp-sqlite-tool`, `wasmcp-postgres-tool`, `wasmcp-http-tool`). The host also runs components built for the frozen [`wit/wasmcp-tool-0.3.wit`](wit/wasmcp-tool-0.3.wit) (`wasmcp:tool@0.3.0`); removal of `0.3.0` is planned for `v1.0` at the earliest. All built-in tool components use `0.4.0`. Local sub-agent components (`kind = "agent"`) implement [`wit/wasmcp-agent.wit`](wit/wasmcp-agent.wit) (`wasmcp:agent@0.2.0`, world `wasmcp-agent`). Tool components that run an operator-configured program import the optional host interface [`wit/wasmcp-program.wit`](wit/wasmcp-program.wit) (`wasmcp:program@0.1.0`, interface `programs`); agent components cannot import it:
 
 - **Component `get-tools()`** is the authoritative **Single Source of Truth** for tool names, descriptions, Draft 2020-12 JSON Schemas (`inputSchema`, optional `outputSchema`), and intrinsic safety hints mapped 1:1 to MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`).
 - **Component Manifests (`*.toml`)** declare scoped capabilities, resource limits, host config keys, and tightening-only policy overrides—never weakening component safety hints.
 - **Project-Local `.wasmcp.toml`** merges with `~/.wasmcp/` strictly via **least-privilege intersection** and may never silently escalate global host limits or spawn legacy subprocesses.
+
+### Operator-Configured Programs (`~/.wasmcp/config.toml`)
+
+A tool component can import `wasmcp:program@0.1.0` to run an operator-configured program (ADR 0014). The program runs outside the WASM sandbox with the rights of the user. `wasmcp` limits how it is called, not what it does.
+
+- **Two parties must agree:** the component manifest declares the program name and its operations in `[[permissions.process.programs]]` (fixed argument lists with typed placeholders; the host builds every argument list and refuses `--dangerously-skip-permissions` at install and load). The operator maps the name to an absolute executable path in `[programs.<name>]` of `~/.wasmcp/config.toml` and names the components that may use it. Without both, every call is refused. `.wasmcp.toml`, profiles, topologies and tool arguments can never add or change a program. `permissions.process.execute` stays refused.
+- **Host configuration:** `[programs.<name>]` has `path` (required, absolute), `components` (required, component IDs), `inherit_env` (default `[]`, names only; `WASMCP_*` refused) and `max_parallel` (default `1`, 1 to 16). The path is checked before each run and is not digest-pinned; symlinks are followed and `wasmcp doctor` shows the target.
+
+```toml
+[programs.agy]
+path = "/Users/me/.local/bin/agy"
+components = ["agy-connect"]
+inherit_env = []
+max_parallel = 1
+```
+
+- **Isolation limits:** no shell; own process group; cleared environment with only `PATH`, `HOME`, `inherit_env` and `WASMCP_PROGRAM_DEPTH=1`; working directory is the workspace; time limit, cancellation and host exit end the whole process group (`rustix` 1.x `kill_process_group`, ADR 0015); `stdout` and `stderr` are bounded (1 MiB and 64 KiB), truncated and redacted; a busy program returns a retryable error; a host started by a program run starts no further programs. A dry run refuses every program call (ADR 0010).
+- **Visibility:** a component that declares a program has risk class `L4`. `wasmcp install` and `info` print each operation with its arguments; `wasmcp doctor` prints a `programs:` line and fails when a mapped path is missing or not executable. Every run emits the telemetry event `program.run` with program, operation, duration, exit code and status, without parameter values or output.
 
 ### Project-Local Configuration (`.wasmcp.toml`)
 
@@ -146,7 +166,6 @@ Built-in component `workspace_overridable_keys`:
 
 | Component | `workspace_overridable_keys` |
 |---|---|
-| `agy-connect` | `agy_default_model` |
 | `claude-connect` | `claude_default_model`, `anthropic_version` |
 | `git` | `default_branch` |
 | `ollama-connect` | `ollama_default_model`, `ollama_embed_model` |
@@ -154,7 +173,7 @@ Built-in component `workspace_overridable_keys`:
 | `openrouter-connect` | `openrouter_default_model`, `openrouter_embed_model`, `openrouter_app_name` |
 | `ref-agent` | `agent_persona` |
 | `ref-ts` | `greeting_prefix` |
-| `filesystem`, `memory`, `opencode-connect`, `postgres`, `sqlite` | *(none)* |
+| `agy-connect`, `filesystem`, `memory`, `opencode-connect`, `postgres`, `sqlite` | *(none)* |
 
 ---
 
@@ -162,8 +181,8 @@ Built-in component `workspace_overridable_keys`:
 
 See [`components/README.md`](components/README.md) for the full component catalog, Cloud/Local configuration details, and a step-by-step guide to building your own components.
 
-> [!WARNING]
-> **Deprecated in v0.4.0 — `agy-connect`:** the current component speaks only HTTP to the Antigravity `ConversationService` and does not work with the `agy` CLI. It is deprecated in v0.4.0 and not recommended. A replacement that works only through the `agy` CLI is planned and needs an ADR first.
+> [!NOTE]
+> **`agy-connect` 0.3.0:** works only through the `agy` CLI and needs a `[programs.agy]` entry in `~/.wasmcp/config.toml` (ADR 0014). It has no outbound network and no config keys; see [`components/agy-connect/README.md`](components/agy-connect/README.md).
 
 | Component | Language | Tools | Access Levels & Notes |
 |---|---|---|---|
@@ -172,7 +191,7 @@ See [`components/README.md`](components/README.md) for the full component catalo
 | [`components/sqlite`](components/sqlite) | Rust | `tables`, `describe_table`, `query`, `insert`, `update`, `delete`, `execute` | Default `mode = "read_only"` (opt-in `--db-mode main=read_write`); `insert`/`update` (`mutating`, `dry_run`), `delete`/`execute` (`destructive`, HITL); targets `wasmcp-sqlite-tool` |
 | [`components/postgres`](components/postgres) | Rust | `pg_tables`, `pg_describe_table`, `pg_query`, `pg_insert`, `pg_update`, `pg_delete`, `pg_execute` | Local TCP & Cloud TLS (`rustls`), default `mode = "read_only"` (opt-in `--db-mode main=read_write`); `pg_insert`/`pg_update` (`mutating`, `dry_run`), `pg_delete`/`pg_execute` (`destructive`, HITL); targets `wasmcp-postgres-tool` |
 | [`components/memory`](components/memory) | Rust | `get_session_id`, `list_sessions`, `load_session`, `save_memory`, `retrieve_memory`, `delete_session` | State-only `/state` capability; `delete_session` is `destructive` + HITL + guest `ACTIVE_SESSION_GUARD` |
-| [`components/agy-connect`](components/agy-connect) | Rust | `agy_list_conversations`, `agy_get_conversation`, `agy_create_conversation`, `agy_update_conversation`, `agy_delete_conversation` | `wasmcp-http-tool` HTTP-only Antigravity `ConversationService` connector; **deprecated in v0.4.0** (does not work with the `agy` CLI); ships `outbound = []` (`--allow-outbound 127.0.0.1:<port>` or `<host:port>` required); `agy_delete_conversation` is `destructive` + HITL |
+| [`components/agy-connect`](components/agy-connect) | Rust | `agy_ask`, `agy_edit`, `agy_list_models` | `wasmcp-tool` + `wasmcp:program@0.1.0`; runs the `agy` CLI through operator-configured program `[programs.agy]` (workspace required, no outbound network, no config keys, risk class `L4`); `agy_ask` is `mutating`, `agy_edit` is `mutating` + HITL, `agy_list_models` is `read_only` |
 | [`components/opencode-connect`](components/opencode-connect) | Rust | `opencode_list_sessions`, `opencode_get_session`, `opencode_get_messages`, `opencode_wait_session`, `opencode_list_permissions`, `opencode_create_session`, `opencode_send_prompt`, `opencode_set_model`, `opencode_interrupt_session`, `opencode_reply_permission`, `opencode_delete_session` | `wasmcp-http-tool` Local (`127.0.0.1:49374`) & Cloud (`--allow-outbound`) OpenCode V2 REST + Bearer/Basic Auth via `secret-headers`; `opencode_reply_permission` and `opencode_delete_session` require HITL |
 | [`components/claude-connect`](components/claude-connect) | Rust | `claude_list_models`, `claude_send_message`, `claude_count_tokens` | `wasmcp-http-tool` Cloud (`api.anthropic.com:443`) & Local (`127.0.0.1:11434`, other ports/proxies via `--allow-outbound`); `claude_send_message` supports `dry_run` |
 | [`components/ollama-connect`](components/ollama-connect) | Rust | `ollama_list_models`, `ollama_list_running`, `ollama_show_model`, `ollama_embed`, `ollama_chat`, `ollama_pull_model`, `ollama_delete_model` | `wasmcp-http-tool` Local (`127.0.0.1:11434`) & Cloud (`ollama.com:443`, other ports/proxies via `--allow-outbound`) Ollama REST API; `ollama_delete_model` is `destructive` + HITL |
@@ -274,7 +293,7 @@ wasmcp secrets rm <name>
 
 `wasmcp sign` produces `wasmcp-v2` signatures over the binary **and** the canonical manifest (everything except `signature`), so a signed component's capabilities cannot be widened by editing its manifest. Older `wasmcp-v1` signatures (binary only) still install with a deprecation warning while `trusted_keys.toml` sets `require_signed = false`, and are rejected when it sets `require_signed = true`; re-sign them with `wasmcp sign`. A signed component must use a key listed in `trusted_keys.toml` whenever that file lists any key; `require_signed = true` also rejects unsigned components. Independently, a component installed with a `wasmcp-v2` signature is never replaced by an unsigned or v1-signed manifest of the same id unless it is removed first. A change to `trusted_keys.toml` takes effect on the next call, also in a running `wasmcp serve`.
 
-`wasmcp validate`, `wasmcp sign`, and every `wasmcp install` (with or without `--allow-outbound`) refuse invalid `permissions.network.outbound` entries; loading already-installed components intentionally skips that check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. `wasmcp validate` also prints a hint when a manifest declares a credential-shaped key (`_key`, `_token`, `_password`, `_secret`) outside `[config] secret_keys`. Built-in connectors ship concrete loopback ports (`11434` for `ollama-connect`, `claude-connect`, `openrouter-connect`; `8000` for `omlx-connect`; `49374` for `opencode-connect`; `[]` for `agy-connect`, whose `agy_address` port changes; cloud endpoints unchanged). Another local port requires `wasmcp install ... --allow-outbound 127.0.0.1:<port>` (named alongside `host:port` in egress refusals); loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) stay valid for development manifests and `--allow-outbound`. Already-installed components keep their manifest until reinstalled.
+`wasmcp validate`, `wasmcp sign`, and every `wasmcp install` (with or without `--allow-outbound`) refuse invalid `permissions.network.outbound` entries; loading already-installed components intentionally skips that check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. `wasmcp validate` also prints a hint when a manifest declares a credential-shaped key (`_key`, `_token`, `_password`, `_secret`) outside `[config] secret_keys`. Built-in HTTP connectors ship concrete loopback ports (`11434` for `ollama-connect`, `claude-connect`, `openrouter-connect`; `8000` for `omlx-connect`; `49374` for `opencode-connect`; cloud endpoints unchanged). `agy-connect` has `outbound = []` because it does not use `wasmcp:http`; it runs the `agy` CLI through operator-configured programs. Another local port requires `wasmcp install ... --allow-outbound 127.0.0.1:<port>` (named alongside `host:port` in egress refusals); loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) stay valid for development manifests and `--allow-outbound`. Already-installed components keep their manifest until reinstalled.
 
 ### Component Risk Classes
 
@@ -286,7 +305,7 @@ wasmcp secrets rm <name>
 | `L1` | reads local data | filesystem read, a `read_only` SQLite database, or private persistent state |
 | `L2` | changes data or uses the network | filesystem write, a `read_write` SQLite database, any PostgreSQL database, or outbound network |
 | `L3` | can pass data on | a network target (outbound network or a PostgreSQL database) together with another network target or any local data access (filesystem, SQLite, private state) |
-| `L4` | runs outside the sandbox | process execution, or a Legacy STDIO bridge (ADR 0004) |
+| `L4` | runs outside the sandbox | process execution, a declared program (ADR 0014), or a Legacy STDIO bridge (ADR 0004) |
 
 Where classes are shown:
 - `wasmcp install` prints `risk: <class> (<meaning>): <reasons>` from the installed manifest.
@@ -456,7 +475,8 @@ The host runs components of `wasmcp:tool@0.4.0` (`wit/wasmcp-tool.wit`) and the 
 ├── wit/
 │   ├── wasmcp-tool.wit       # Canonical wasmcp:tool@0.4.0 WIT contracts
 │   ├── wasmcp-tool-0.3.wit   # Frozen wasmcp:tool@0.3.0 compatibility WIT contract
-│   └── wasmcp-agent.wit      # Canonical wasmcp:agent@0.2.0 local AgentTool WIT contract
+│   ├── wasmcp-agent.wit      # Canonical wasmcp:agent@0.2.0 local AgentTool WIT contract
+│   └── wasmcp-program.wit    # wasmcp:program@0.1.0 operator-configured programs host interface
 ├── crates/
 │   ├── wasmcp-cli/           # `wasmcp` CLI (serve, call, install, remove, list, info, validate, doctor, approvals, secrets, keygen, sign)
 │   ├── wasmcp-mcp/           # MCP STDIO & Streamable HTTP (2025-11-25), A2A Gateway, Admin & Session API, local approval IPC
@@ -474,7 +494,7 @@ The host runs components of `wasmcp:tool@0.4.0` (`wit/wasmcp-tool.wit`) and the 
 │   ├── sqlite/               # Built-in sqlite.wasm + manifest.toml (default read_only, 7 tools)
 │   ├── postgres/             # Built-in postgres.wasm + manifest.toml (Local TCP & Cloud TLS, default read_only, 7 tools)
 │   ├── memory/               # Built-in memory.wasm + manifest.toml (state-only)
-│   ├── agy-connect/          # Antigravity ConversationService HTTP connector (deprecated in v0.4; no agy CLI support)
+│   ├── agy-connect/          # Antigravity CLI connector via operator-configured program [programs.agy]
 │   ├── opencode-connect/     # Built-in OpenCode V2 HTTP connector (Local & Cloud)
 │   ├── claude-connect/       # Built-in Anthropic Claude API connector (Cloud & Local)
 │   ├── ollama-connect/       # Built-in Ollama REST API connector (Local & Cloud)
@@ -485,7 +505,7 @@ The host runs components of `wasmcp:tool@0.4.0` (`wit/wasmcp-tool.wit`) and the 
 └── docs/
     ├── requirements.md       # Full product vision & requirements specification
     ├── arc42.md              # Architecture documentation (arc42)
-    ├── adr/                  # Architectural Decision Records (0001–0013)
+    ├── adr/                  # Architectural Decision Records (0001–0015)
     ├── design/               # Active feature technical specifications
     ├── prd/                  # Active feature PRDs and acceptance criteria
     ├── plans/                # Active implementation plans
@@ -547,6 +567,8 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 - [ADR 0011 — Host Resource Bounds for Stores and Bridged Frames](docs/adr/0011-host-resource-bounds.md)
 - [ADR 0012 — Hidden Terminal Input for Passphrases and Secret Values](docs/adr/0012-hidden-terminal-input.md)
 - [ADR 0013 — Tool ABI 0.4.0 Next to 0.3.0 and Strict Secret Handles](docs/adr/0013-tool-abi-0-4-and-strict-secret-handles.md)
+- [ADR 0014 — Operator-Configured Programs as a Host Capability](docs/adr/0014-operator-configured-programs.md)
+- [ADR 0015 — `rustix` for Ending Process Groups](docs/adr/0015-process-group-termination.md)
 
 ---
 
@@ -554,6 +576,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Done
 
+- **Unreleased:** Operator-configured programs (`wasmcp:program@0.1.0`, `[[permissions.process.programs]]`, `[programs.<name>]`, `program.run` telemetry; ADR 0014 and ADR 0015) and `agy-connect` 0.3.0 through the `agy` CLI (`agy_ask`, `agy_edit`, `agy_list_models`). The HTTP connector is removed.
 - **v0.4.0 (Released):** Least-privilege `.wasmcp.toml` with manifest `workspace_overridable_keys`, fail-closed non-loopback listeners with `--mcp-bearer-token`, `.cwasm` and manifest digest pinning with manifest-bound `wasmcp-v2` signatures, two-sided HITL decisions with the local out-of-band approval channel (`wasmcp approvals`), the encrypted host secret store (`wasmcp secrets`, `secret:<name>` references), secret handles with tool ABI `wasmcp:tool@0.4.0` next to frozen `0.3.0`, host-enforced dry runs with mode-bound approvals, host resource limits (`[limits]`), component risk classes (`L0`–`L4`), the oMLX connector (`components/omlx-connect`), concrete loopback ports and strict connector base addresses, and the `git` component for cloned, packed and larger repositories with ignore rules. `agy-connect` is deprecated.
 - **v0.1.0 (Released):** Local STDIO MCP server, `wasmcp:tool@0.3.0` WIT contract, Wasmtime fresh-store + AOT `.cwasm` runtime, SHA-256 pinning, Agent Profiles & `.wasmcp.toml`, JSON Schema & `max_output_bytes` guardrails, HITL tokens, redacted `stderr` telemetry, Rust SDK, and `filesystem.wasm` / `git.wasm` / `sqlite.wasm`.
 - **v0.2.0 (Released):** Circuit Breakers, Rate Limiters, Runtime Read-Only Kill Switch, Tool Shadowing (`--shadow`), persistent `memory.wasm`, Streamable HTTP MCP transport (`2025-11-25`) + lifecycle notifications, Remote MCP Server Proxy, Legacy STDIO MCP Wrapper Bridge, optional Wasmtime Instance Pooling (`--pooling`), and TypeScript reference component (`components/ref-ts`).
@@ -563,8 +586,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Next
 
-- **`agy-connect` through the `agy` CLI (needs an ADR first)** — the current `agy-connect` component is deprecated in v0.4.0 (HTTP-only to the Antigravity `ConversationService`; does not work with the `agy` CLI). A replacement that works only through the `agy` CLI is planned and needs an ADR first.
-- **MCP `2026-07-28` specification migration (issue #68)** — comes after the `agy-connect` CLI replacement.
+- **MCP `2026-07-28` specification migration (issue #68)** — follows the `agy-connect` CLI replacement.
 
 ### Later
 

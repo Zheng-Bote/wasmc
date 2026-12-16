@@ -257,7 +257,8 @@ Responsibilities:
 - Component loading, **SHA-256 digest verification** against the registry index, and AOT compilation caching (`*.cwasm`)
 - **Executable Artifact Integrity:** The AOT artifact (`*.cwasm`) contains native machine code and is deserialized via an `unsafe` Wasmtime API, so it is integrity-bound like the `.wasm` binary: its SHA-256 digest is pinned in `registry.lock` at compile time and verified before every deserialization. On mismatch the runtime discards the artifact and recompiles from the verified `.wasm`. The installed manifest is integrity-bound the same way: the SHA-256 of its canonical form (TOML parsed, `signature` removed, key-sorted compact JSON) is pinned in `registry.lock` as `manifest_sha256`, and a manifest that no longer matches is refused wherever the host reads it. The registry root (`~/.wasmcp/`) is created with `0700` permissions, checked by `wasmcp doctor`, and reported by `wasmcp serve` when looser. Digest verification runs once per load into the in-memory `Component` cache; subsequent invocations re-verify only when the file's identity (size, mtime, inode) changes (see ADR 0005).
 - Resident shared `Engine` + pre-compiled `Component` cache with a **fresh `Store` + `Instance` per invocation** (achieving sub-millisecond instantiation overhead while preserving strict per-call isolation)
-- WASI Preview 2 capability binding (workspace-scoped preopened dirs, clock, RNG; raw WASI sockets and name lookup are always denied) and host-provided capability interfaces (`wasmcp:config`, `wasmcp:logging`, optional `wasmcp:sqlite`, `wasmcp:postgres`, and host-allowlisted `wasmcp:http`). For a host-enforced dry run (ADR 0010), the runtime builds a fresh store with every filesystem preopen (`/state` included) read-only, no outbound network (empty `wasmcp:http` egress allowlist; raw WASI sockets remain denied), read-only SQLite/PostgreSQL aliases, and host-side dry-run denial of `wasmcp:http/send`, `sqlite/execute`, and `postgres/execute`; config, secrets, logging, limits, and redaction are unchanged.
+- WASI Preview 2 capability binding (workspace-scoped preopened dirs, clock, RNG; raw WASI sockets and name lookup are always denied) and host-provided capability interfaces (`wasmcp:config`, `wasmcp:logging`, optional `wasmcp:sqlite`, `wasmcp:postgres`, host-allowlisted `wasmcp:http`, and optional `wasmcp:program@0.1.0` for operator-configured programs, ADR 0014). For a host-enforced dry run (ADR 0010), the runtime builds a fresh store with every filesystem preopen (`/state` included) read-only, no outbound network (empty `wasmcp:http` egress allowlist; raw WASI sockets remain denied), read-only SQLite/PostgreSQL aliases, and host-side dry-run denial of `wasmcp:http/send`, `sqlite/execute`, `postgres/execute`, and every `wasmcp:program` call; config, secrets, logging, limits, and redaction are unchanged.
+- **Operator-configured programs (ADR 0014, ADR 0015):** The host interface `wasmcp:program@0.1.0` is linked only into the tool linker, never the agent linker. The program name and its operations must be declared in the component manifest (`[[permissions.process.programs]]`) and mapped for the component in host `[programs.<name>]`; the host builds the argument list from typed parameters and starts the program without a shell in its own process group, in the workspace directory, with a cleared environment plus `PATH`, `HOME`, listed `inherit_env` names and `WASMCP_PROGRAM_DEPTH=1`. Time limit, cancellation and host exit end the whole process group via `rustix::process::kill_process_group` (ADR 0015). `stdout` (1 MiB) and `stderr` (64 KiB) are bounded while read, marked truncated, and redacted before the component receives them. Parallel runs per program are limited by `max_parallel`; a full slot returns `busy` without waiting. `permissions.process.execute` stays refused, `.wasmcp.toml` cannot add a program, and `kind = "agent"` components cannot declare programs. Every run emits `program.run` telemetry without parameter values or output.
 - Deterministic resource metering & cancellation:
   - Wall-clock execution timeout (default `30s`, configurable per tool) enforced via **Wasmtime Epoch Interruption** + async host I/O timeout
   - Cooperative cancellation wired to MCP `notifications/cancelled`
@@ -292,7 +293,7 @@ Layout:
   profiles/     # Agent profiles & multi-agent topologies (*.toml / *.yaml)
   cache/        # Pre-compiled Wasmtime AOT artifacts (*.cwasm)
   state/        # Isolated persistent state for memory/checkpoint components
-  config.toml   # Host-side component config & secret references (0600 perms)
+  config.toml   # Host-side component config, secret references & [programs.<name>] (0600 perms)
   secrets.wcfg  # Encrypted host secret store (WCFG container, AES-256-GCM, 0600 perms)
   secrets.key   # Default 256-bit master key file (64 hex chars, 0600 perms; optional when using WASMCP_SECRETS_KEY, [secrets] key_file, or passphrase)
   secrets.lock  # Advisory writer lock file serializing updates to secrets.wcfg (0600 perms)
@@ -313,6 +314,26 @@ Projects may include a `.wasmcp.toml` at the workspace root (analogous to `.mcp.
 4. **Databases narrow, never widen.** Project-local database entries (`[components.<id>].databases`) are accepted only for aliases the manifest already declares; the project may bind such an alias to a path inside `$WORKSPACE` and may downgrade `read_write` to `read_only`, never the reverse. PostgreSQL entries are never accepted from a project (their DSNs are credentials).
 5. **Limits take the minimum** of manifest/host and project values (already enforced).
 6. **`default_profile` applies only when the host does not set one** (`--profile` or host config) and only selects among host-defined profiles in `~/.wasmcp/profiles/`.
+
+### Host Configuration: Operator-Configured Programs (`[programs.<name>]`, ADR 0014)
+
+`~/.wasmcp/config.toml` maps a program name to an absolute executable path and names the components that may use it:
+
+```toml
+[programs.agy]
+path = "/Users/me/.local/bin/agy"
+components = ["agy-connect"]
+inherit_env = []
+max_parallel = 1
+```
+
+- `path` (required): absolute path. Checked before each run as a regular executable file; symlinks are followed and `wasmcp doctor` shows the target. The digest is not pinned because programs can update themselves.
+- `components` (required): at least one component ID allowed to use the program.
+- `inherit_env` (optional, default `[]`): names of environment variables passed next to `PATH` and `HOME`; `PATH` and `HOME` are always passed, names only, and names starting with `WASMCP_` are refused.
+- `max_parallel` (optional, default `1`, range 1 to 16): maximum parallel runs; a run never waits for a free slot.
+- `.wasmcp.toml` has no `[programs]` table; its strict schema refuses it. Profiles, topologies and tool arguments cannot add or change a program.
+- `wasmcp install` and `info` print each declared program and its operations, and `install` says when a program is not mapped; `wasmcp doctor` prints a `programs:` line and fails when a mapped path is missing or not executable.
+- Without both a manifest declaration (`[[permissions.process.programs]]`, §9.1) and an operator mapping for the component, every `wasmcp:program` call is refused. A dry run refuses every call. A component that declares a program has risk class `L4` (§10.5).
 
 ---
 
@@ -496,6 +517,53 @@ world wasmcp-host-tool {
 }
 ```
 
+### Optional Host Program Interface (`wit/wasmcp-program.wit`, `wasmcp:program@0.1.0`, ADR 0014)
+
+The host provides a second WIT package, `wasmcp:program@0.1.0`, linked only into the tool linker. A component that imports interface `programs` still exports `wasmcp:tool/tool@0.4.0`. Agent components (`wasmcp:agent`) cannot import it. `wasmcp:tool@0.4.0` is unchanged, so installed components keep running.
+
+```wit
+package wasmcp:program@0.1.0;
+
+interface programs {
+    record param {
+        name: string,
+        value: string,
+    }
+
+    record run-request {
+        /// Name of `[[permissions.process.programs]]` in the manifest.
+        program: string,
+        operation: string,
+        /// Exactly the parameters that the operation declares.
+        params: list<param>,
+    }
+
+    record run-output {
+        exit-code: s32,
+        stdout: string,
+        stderr: string,
+        /// True if `stdout` or `stderr` was longer than the host limit.
+        truncated: bool,
+    }
+
+    variant run-error {
+        /// Not declared, not mapped by the operator, or a dry run.
+        denied(string),
+        invalid-param(string),
+        /// All parallel runs of the program are in use; trying again later is safe.
+        busy(string),
+        /// The program did not start, or ended by a signal.
+        failed(string),
+    }
+
+    run: func(req: run-request) -> result<run-output, run-error>;
+}
+
+world wasmcp-program-host {
+    import programs;
+}
+```
+
 ## 8.2 Planned Multi-Agent & A2A WIT Contracts (Post-MVP)
 
 To prevent the sync/async event-loop conflicts observed in Python multi-agent hosts, the Rust host runtime owns all async networking, SSE streams, and task pumps, exposing clean WIT interfaces to guest components:
@@ -591,6 +659,35 @@ databases = [
 outbound = ["api.github.com:443"]
 ```
 
+### Operator-Configured Programs in the Manifest (`[[permissions.process.programs]]`, ADR 0014)
+
+A component declares every program and operation it may run. The declaration is part of the manifest digest and signature. `permissions.process.execute` stays refused; a program is a separate capability that also needs the operator mapping `[programs.<name>]` in `~/.wasmcp/config.toml` (§7.5).
+
+```toml
+[[permissions.process.programs]]
+name = "agy"
+
+[permissions.process.programs.operations.ask]
+args = ["--mode=accept-edits", "--sandbox", '--settings={"toolPermission":"request-review"}', "--output-format=json", "--print={prompt}"]
+# Optional: pass one text parameter through standard input
+# stdin = "prompt"
+
+[permissions.process.programs.operations.ask.params.prompt]
+type = "text"
+max_bytes = 100000
+```
+
+- `name` matches `^[a-z0-9][a-z0-9_-]*$`; operation and parameter names match `^[a-z][a-z0-9_]*$`. A program declares at least one operation. Unknown fields are errors.
+- `args` is a fixed argument list with placeholders `{name}`. Each argument holds at most one placeholder. Braces that are not a placeholder (such as JSON in `--settings`) stay plain text. An undeclared placeholder, an unused parameter or a duplicate program is a manifest error.
+- Parameter types:
+  - `choice` with `values`: the value must be one of the fixed values. Values must not be empty, start with `-`, or contain NUL.
+  - `pattern` with `regex`: the whole value must match the regex (always anchored).
+  - `text` with `max_bytes`: free text, from 1 to 120000 bytes. `text` is only allowed as the complete value of `--flag={name}` or through `stdin = "<param>"` (at most one text parameter via standard input), so a value cannot be read as an option.
+- `choice` and `pattern` may fill a whole argument; a value that starts with `-` or is empty is refused there. A value fills exactly one argument and never adds one.
+- All declared parameters are required, unknown parameters are refused, values with a NUL byte are refused, and `text` is checked against `max_bytes`. There is no shell.
+- `validate()` refuses any argument or `choice` value that contains `dangerously-skip-permissions`, in any position and letter case, and refuses `kind = "agent"` together with programs. Both apply at install and at load.
+- A dry run refuses every call. Every run emits the `program.run` telemetry event (§18.1) without parameter values or output.
+
 ## 9.2 Agent Profile & Topology Manifest (MVP Profiles / Post-MVP Topologies)
 
 Inspired by configuration-over-code multi-agent architectures, `wasmcp` supports declarative profiles (MVP) that extend into full multi-agent topologies (v0.3) with strict load-time schema validation:
@@ -662,7 +759,7 @@ Adapted from the multi-agent security spectrum and production hardening guidelin
      - Network: `permissions.network.outbound` (explicit `host:port` egress allowlist enforced by the host for `wasmcp:http` only; raw `wasi:sockets` TCP/UDP and name lookup are not supported in v0.4 and are always denied; database access goes through `wasmcp:sqlite` / `wasmcp:postgres`)
      - Database: `permissions.sqlite.databases` (explicit alias, path, and `read_only` vs. `read_write` mode enforced by host `wasmcp:sqlite`)
      - State: `permissions.state` (component-scoped persistent KV/files under `~/.wasmcp/state/<id>/`)
-     - Process: `permissions.process.execute` (explicitly disabled by default)
+     - Process: `permissions.process.execute` (explicitly disabled by default and stays refused). Operator-configured programs are a separate capability: the manifest declares `[[permissions.process.programs]]` and the operator maps `[programs.<name>]` in host `config.toml`; without both, every call is refused (ADR 0014)
 2. **Mediated Fine-Grained Tool Access & Role Separation (MVP):**
    - Prefer narrow, structured tools (`read_file`, `git_status`) over unrestricted shell wrappers.
    - Enforce read-only vs. mutating boundaries (e.g., *Analyzer* vs. *Fixer*) at the runtime profile and WASI linking layer rather than relying on LLM system prompts.
@@ -678,7 +775,7 @@ Adapted from the multi-agent security spectrum and production hardening guidelin
    - Operations tagged `destructive` or `requires_approval = true` never execute silently under restricted profiles.
    - The runtime enforces a **safety-first skip-and-report** behavior returning `ApprovalRequiredError` with exact parameters, optional dry-run preview, and a short-lived cryptographic **`approval_id`** (`sha256(tool || canonical_input_json || agent_profile || dry_run || nonce || expires_at)`).
    - Confirmation occurs strictly **out-of-band** via the host/user (cannot be forged by the LLM), and re-execution verifies the exact parameter digest, execution mode, and TTL before proceeding.
-   - **Host-enforced dry runs (ADR 0010):** a dry run may skip HITL approval only when the host itself guarantees no external effect. A tool's self-declared `supports_dry_run` flag grants no waiver and remains a metadata hint for agents. Local Wasm tool and agent components get read-only filesystem preopens (including `/state`), no outbound network (`wasmcp:http/send` denied, egress allowlist emptied; raw WASI sockets remain denied), and read-only SQLite/PostgreSQL aliases (`query_only`, no `execute`, `READ ONLY` transactions). Remote A2A skills and the host lifecycle tools `a2a_send_message` and `a2a_cancel_task` are previewed locally without contacting the peer. Remote MCP and legacy STDIO servers are not host-enforced, so a dry run of an approval-bound tool still returns `ApprovalRequiredError`.
+   - **Host-enforced dry runs (ADR 0010):** a dry run may skip HITL approval only when the host itself guarantees no external effect. A tool's self-declared `supports_dry_run` flag grants no waiver and remains a metadata hint for agents. Local Wasm tool and agent components get read-only filesystem preopens (including `/state`), no outbound network (`wasmcp:http/send` denied, egress allowlist emptied; raw WASI sockets remain denied), and read-only SQLite/PostgreSQL aliases (`query_only`, no `execute`, `READ ONLY` transactions). Remote A2A skills and the host lifecycle tools `a2a_send_message` and `a2a_cancel_task` are previewed locally without contacting the peer. Remote MCP and legacy STDIO servers are not host-enforced, so a dry run of an approval-bound tool still returns `ApprovalRequiredError`. Every `wasmcp:program` call is refused in a dry run (ADR 0014).
    - **Approvals are bound to the execution mode (ADR 0010):** the approval challenge records `dry_run` (payloads without it default to a real call), the mode is part of the `approval_id` preimage, and `verify_and_consume` refuses an `approval_id` whose mode differs from the call's while leaving it unconsumed. The mode is shown in the Admin API (`GET /approvals`), the local approval channel, and `wasmcp approvals list` (table `MODE` column `dry-run` or `real`, and `dry_run` in `--json`).
    - The nonce is drawn from the OS CSPRNG; if the CSPRNG fails, no challenge is issued and the call fails closed (never a zero or predictable nonce).
    - **Decisions are explicit and two-sided:** operators can **confirm** or **reject** a pending `approval_id`. A rejection consumes the challenge, is reported to the agent as a non-retryable `PermissionError`, and is recorded as a distinct outcome (prerequisite for `human_override_rate`, §18.3). Expiry is a third, separate outcome.
@@ -687,7 +784,7 @@ Adapted from the multi-agent security spectrum and production hardening guidelin
    - **Two-Layer Auth:** Bearer API keys (`Authorization: Bearer <key>`) authenticating clients + short-TTL opaque `session_token`s scoping execution context and credentials.
    - **Fail-closed network exposure:** Any listener (MCP Streamable HTTP, A2A, Admin) bound to a non-loopback address refuses to start unless client authentication is configured for it. An explicit `--insecure-bind` escape hatch may exist for isolated test networks and emits a `WARN` event at startup. Bearer and session tokens are compared in constant time.
    - **Transport & Network Hardening:** TLS/mTLS everywhere, localhost/private binding for Admin APIs, strict host firewall / egress allowlists, non-root runtime execution, and multi-key rate limiting. Until native TLS exists, non-loopback deployments must terminate TLS at a reverse proxy, and the documentation must say so.
-   - **Least-privilege egress for loopback (implemented in v0.4):** Wildcard loopback entries (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) remain valid for development manifests and explicit `--allow-outbound` grants, while built-in connectors declare only the concrete loopback ports they need (`127.0.0.1:11434` / `localhost:11434` for `ollama-connect`, `claude-connect`, and `openrouter-connect`; `127.0.0.1:8000` / `localhost:8000` for `omlx-connect`; `127.0.0.1:49374` / `localhost:49374` for `opencode-connect`; `[]` for `agy-connect`, where `agy_address` is mandatory and its port changes; cloud endpoints unchanged). Other local ports require `wasmcp install ... --allow-outbound 127.0.0.1:<port>`, and egress refusals name both `host:port` and `wasmcp install --allow-outbound <host:port>`. `wasmcp validate`, `wasmcp sign`, and every `wasmcp install` (with or without `--allow-outbound`) refuse invalid `permissions.network.outbound` entries; loading installed components skips that check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. Installed components keep their manifest until reinstalled.
+   - **Least-privilege egress for loopback (implemented in v0.4):** Wildcard loopback entries (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) remain valid for development manifests and explicit `--allow-outbound` grants, while built-in connectors declare only the concrete loopback ports they need (`127.0.0.1:11434` / `localhost:11434` for `ollama-connect`, `claude-connect`, and `openrouter-connect`; `127.0.0.1:8000` / `localhost:8000` for `omlx-connect`; `127.0.0.1:49374` / `localhost:49374` for `opencode-connect`; cloud endpoints unchanged). `agy-connect` declares `[]` because it has no outbound network: it runs the `agy` CLI through operator-configured programs (ADR 0014). Other local ports require `wasmcp install ... --allow-outbound 127.0.0.1:<port>`, and egress refusals name both `host:port` and `wasmcp install --allow-outbound <host:port>`. `wasmcp validate`, `wasmcp sign`, and every `wasmcp install` (with or without `--allow-outbound`) refuse invalid `permissions.network.outbound` entries; loading installed components skips that check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. Installed components keep their manifest until reinstalled.
 
 ## 10.3 Host Resource Bounds
 
@@ -731,7 +828,7 @@ When no Agent Profile is active (`--profile`, host config, or workspace `default
 | `L1` | reads local data | Filesystem read, a `read_only` SQLite database, or private persistent state |
 | `L2` | changes data or uses the network | Filesystem write, a `read_write` SQLite database, any PostgreSQL database, or outbound network (including loopback targets) |
 | `L3` | can pass data on | A network target (outbound network or a PostgreSQL database) together with any other data access: filesystem, SQLite, private state, or another PostgreSQL database |
-| `L4` | runs outside the sandbox | `permissions.process.execute = true` (refused by the runtime, classified so such a manifest never appears harmless), or a Legacy STDIO bridge (ADR 0004) |
+| `L4` | runs outside the sandbox | `permissions.process.execute = true` (refused by the runtime, classified so such a manifest never appears harmless), a declared program (`[[permissions.process.programs]]`, ADR 0014; the reason is `starts program: <name>`), or a Legacy STDIO bridge (ADR 0004) |
 
 - **Computed, never stored:** Derived from the installed manifest so it cannot contradict declared permissions. Because `.wasmcp.toml` can only narrow permissions, the class is an upper bound. A tool's self-reported `access_level` does not affect the class.
 - **Visibility:** Shown with its meaning and reasons (paths, database aliases, and `host:port` entries; never config values) at `wasmcp install` and in `wasmcp info`, and as column 4 of `wasmcp list` (`<tool>\t<component>\t[<access level>]\t<class>\t<description>`). Remote MCP/A2A servers and A2A lifecycle tools show `-` because the host does not know their permissions.
@@ -924,6 +1021,12 @@ Focused single-purpose memory tools enabling multi-agent state persistence and o
 ## 15.5 Multi-Language Reference Component (Post-MVP / v0.2)
 A minimal reference tool implemented in a non-Rust language (e.g., Go via TinyGo or TypeScript via `jco`) targeting `wasmcp-tool` to continuously validate true language-independence of the WIT contract and tooling.
 
+## 15.6 `agy-connect.wasm` (Operator-Configured Program, ADR 0014)
+Connector for the Antigravity CLI `agy` (version 0.3.0). It imports `wasmcp:program@0.1.0`, uses no filesystem, network, state or component config keys, and needs `[programs.agy]` in `~/.wasmcp/config.toml` with a workspace. Its risk class is `L4`.
+- `agy_ask` (`mutating`): read files of the workspace and the web; cannot change files or run shell commands.
+- `agy_edit` (`mutating`, `requires_approval`): also change files of the workspace; cannot run shell commands.
+- `agy_list_models` (`read_only`, `idempotent`): list the models `agy` offers.
+
 ---
 
 # 16. SDK & Testing Support
@@ -1013,7 +1116,7 @@ Checks TOML/JSON Schema validity, scoped capability declarations (`permissions.n
 ```bash
 wasmcp doctor [--workspace <dir>]
 ```
-Verifies Wasmtime engine support, registry permissions (`0700` root; at most `0600` for `config.toml`, `secrets.wcfg`, and `secrets.key`), `registry.lock` SHA-256 component and `.cwasm` integrity, profile consistency, `secret:<name>` resolution (reporting unresolvable references by field and name, never values), and presence of all required host config keys/secrets.
+Verifies Wasmtime engine support, registry permissions (`0700` root; at most `0600` for `config.toml`, `secrets.wcfg`, and `secrets.key`), `registry.lock` SHA-256 component and `.cwasm` integrity, profile consistency, `secret:<name>` resolution (reporting unresolvable references by field and name, never values), presence of all required host config keys/secrets, and a `programs:` line that names each configured program path and its allowed components, lists declared programs that are not enabled, and fails when a mapped path is missing or not executable (ADR 0014).
 
 ### Local Out-of-Band Approvals (Unix)
 ```bash
@@ -1058,6 +1161,7 @@ Standardized event taxonomy:
 - `approval.rejected`
 - `approval.expired`
 - `security.secret_read_deprecated`
+- `program.run`
 - `error.occurred`
 
 Example structured event:

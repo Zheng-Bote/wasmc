@@ -1,5 +1,5 @@
 id = "agy-connect"
-version = "0.2.0"
+version = "0.3.0"
 component = "wasmcp_agy_connect.wasm"
 
 [permissions.filesystem]
@@ -12,19 +12,53 @@ outbound = []
 [permissions.state]
 enabled = false
 
-[permissions.process]
-execute = false
+# ADR 0014: the host starts `agy` with exactly these arguments. The operator must map the name
+# in `[programs.agy]` of config.toml. `--settings` overrides the saved settings of agy for one
+# call; print mode refuses whatever would need a question.
+[[permissions.process.programs]]
+name = "agy"
+
+# Reads files of the workspace. Changing files, shell commands and MCP tools are denied.
+[permissions.process.programs.operations.ask]
+args = [
+  "--mode=accept-edits",
+  "--disable-slash-commands",
+  "--sandbox",
+  '--settings={"toolPermission":"request-review","permissions":{"deny":["write_file(*)","command(*)","mcp(*)"]}}',
+  "--output-format=json",
+  "--print-timeout=570s",
+  "--conversation={conversation}",
+  "--model={model}",
+  "--print={prompt}",
+]
+[permissions.process.programs.operations.ask.params]
+conversation = { type = "pattern", regex = "([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?" }
+model = { type = "pattern", regex = "([a-z0-9][a-z0-9.-]{0,63})?" }
+prompt = { type = "text", max_bytes = 100000 }
+
+# Also changes files of the workspace. Shell commands and MCP tools are denied.
+[permissions.process.programs.operations.edit]
+args = [
+  "--mode=accept-edits",
+  "--disable-slash-commands",
+  "--sandbox",
+  '--settings={"toolPermission":"request-review","permissions":{"deny":["command(*)","mcp(*)"]}}',
+  "--output-format=json",
+  "--print-timeout=570s",
+  "--conversation={conversation}",
+  "--model={model}",
+  "--print={prompt}",
+]
+[permissions.process.programs.operations.edit.params]
+conversation = { type = "pattern", regex = "([0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})?" }
+model = { type = "pattern", regex = "([a-z0-9][a-z0-9.-]{0,63})?" }
+prompt = { type = "text", max_bytes = 100000 }
+
+[permissions.process.programs.operations.models]
+args = ["models"]
 
 [limits]
-timeout_ms = 15000
+timeout_ms = 600000
 max_memory_mb = 64
-max_fuel = 25_000_000
-max_output_bytes = 65536
-
-[config]
-required_keys = []
-optional_keys = ["agy_mode", "agy_address", "agy_csrf_token", "agy_api_key", "agy_default_model", "agy_project_id"]
-# Never readable by the component; the host inserts them into requests (ADR 0013).
-secret_keys = ["agy_csrf_token", "agy_api_key"]
-# Keys a project-local .wasmcp.toml may set (requirements §7.5); credentials, endpoints and modes stay host-only.
-workspace_overridable_keys = ["agy_default_model"]
+max_fuel = 100_000_000
+max_output_bytes = 1048576

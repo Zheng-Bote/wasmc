@@ -169,6 +169,7 @@ fn run_typescript_e2e_on_engine(engine_cfg: EngineConfig) {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components,
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: BTreeMap::new(),

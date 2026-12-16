@@ -24,8 +24,8 @@ use wasmcp_policy::{
 };
 use wasmcp_runtime::{
     AccessLevel, CancellationHandle, ComponentKind, ComponentManifest, ConfigSpec,
-    ExecutionRequest, InvocationContext, Limits, Registry, RiskAssessment, RiskClass,
-    RuntimeEngine, RuntimeError, ToolMetadata,
+    ExecutionRequest, InvocationContext, Limits, ProgramConfig, ProgramHost, Registry,
+    RiskAssessment, RiskClass, RuntimeEngine, RuntimeError, ToolMetadata,
 };
 use wasmcp_telemetry::{
     EventType, LogLevel, SecretString, TelemetryEvent, TelemetrySink, resource_limit_event,
@@ -60,6 +60,9 @@ pub struct HostConfigFile {
     pub legacy_stdio: BTreeMap<String, LegacyStdioServerConfig>,
     #[serde(default)]
     pub remote_a2a: BTreeMap<String, RemoteA2aServerConfig>,
+    /// Programs that named components may run (ADR 0014). Only this file can add one.
+    #[serde(default)]
+    pub programs: BTreeMap<String, ProgramConfig>,
     /// Host-only resource bounds (`[limits]`, ADR 0011).
     #[serde(default)]
     pub limits: HostLimits,
@@ -115,6 +118,11 @@ impl HostConfigFile {
                 path.display()
             ))));
         }
+        for (name, program) in &parsed.programs {
+            program
+                .validate(name)
+                .map_err(|e| DispatcherError::Policy(PolicyError::Manifest(e.to_string())))?;
+        }
         for (name, remote) in &parsed.remote_mcp {
             remote.validate(name)?;
         }
@@ -125,6 +133,14 @@ impl HostConfigFile {
             a2a_cfg.validate(name)?;
         }
         Ok(parsed)
+    }
+
+    /// Returns the configured programs in the form the engine needs.
+    ///
+    /// # Errors
+    /// Returns an error for an invalid entry.
+    pub fn program_host(&self) -> Result<ProgramHost, DispatcherError> {
+        ProgramHost::new(&self.programs).map_err(DispatcherError::Runtime)
     }
 
     /// Loads `<registry_root>/config.toml` if present, returning an empty config otherwise.

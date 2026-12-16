@@ -976,7 +976,7 @@ fn test_openrouter_connect_chat_dry_run_and_error_classification() {
     });
 }
 
-// openrouter-connect AC-4: openrouter_api_key is scrubbed in guest errors and telemetry, and openrouter-connect coexists with agy/opencode/claude/ollama (31 tools) under read-only profiles and shadow mode
+// openrouter-connect AC-4: openrouter_api_key is scrubbed in guest errors and telemetry, and openrouter-connect coexists with agy/opencode/claude/ollama (29 tools) under read-only profiles and shadow mode
 #[test]
 fn test_openrouter_connect_redaction_and_five_connector_coexistence() {
     block_on(async {
@@ -1066,12 +1066,12 @@ fn test_openrouter_connect_redaction_and_five_connector_coexistence() {
             .expect("unified dispatcher"),
         );
 
-        // 5 agy + 11 opencode + 3 claude + 7 ollama + 5 openrouter = 31 distinct tools
+        // 3 agy + 11 opencode + 3 claude + 7 ollama + 5 openrouter = 29 distinct tools
         let all_tools = disp.list_tools();
-        assert_eq!(all_tools.len(), 31);
+        assert_eq!(all_tools.len(), 29);
         let unique_names: BTreeSet<&str> =
             all_tools.iter().map(|t| t.metadata.name.as_str()).collect();
-        assert_eq!(unique_names.len(), 31);
+        assert_eq!(unique_names.len(), 29);
 
         // Verify via MCP JSON-RPC STDIO tools/list + tools/call
         let srv = Arc::new(McpServer::new(Arc::clone(&disp)));
@@ -1086,7 +1086,7 @@ fn test_openrouter_connect_redaction_and_five_connector_coexistence() {
         let listed = resps.iter().find(|r| r["id"] == 1).expect("list")["result"]["tools"]
             .as_array()
             .expect("tools");
-        assert_eq!(listed.len(), 31);
+        assert_eq!(listed.len(), 29);
 
         let call_resp = resps.iter().find(|r| r["id"] == 2).expect("call");
         assert_ne!(call_resp["result"]["isError"], true);
@@ -1096,7 +1096,7 @@ fn test_openrouter_connect_redaction_and_five_connector_coexistence() {
         );
         assert_eq!(call_resp["result"]["structuredContent"]["returned"], 2);
 
-        // Read-only Agent Profile exposes 15 read-only tools across the 5 connectors and blocks openrouter_chat
+        // Read-only Agent Profile exposes 16 read-only tools across the 5 connectors and blocks openrouter_chat
         let ro_profile = ProfileBundle::parse_toml(
             r#"
 [profile.reader]
@@ -1121,8 +1121,8 @@ max_access_level = "read_only"
             telemetry: Arc::clone(&sink) as Arc<dyn wasmcp_telemetry::TelemetrySink>,
         })
         .expect("ro dispatcher");
-        // 2 agy + 5 opencode + 2 claude + 4 ollama + 4 openrouter = 17 read-only tools
-        assert_eq!(ro_disp.list_tools().len(), 17);
+        // 1 agy + 5 opencode + 2 claude + 4 ollama + 4 openrouter = 16 read-only tools
+        assert_eq!(ro_disp.list_tools().len(), 16);
         let denied = ro_disp
             .invoke(DispatchRequest {
                 request_id: Some("ro-chat".to_owned()),

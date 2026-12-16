@@ -277,6 +277,7 @@ fn test_legacy_stdio_discovery_and_timeout_resilience() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio,
@@ -344,6 +345,7 @@ fn test_legacy_stdio_full_guardrail_pipeline() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio: legacy_stdio.clone(),
@@ -451,6 +453,7 @@ fn test_legacy_stdio_full_guardrail_pipeline() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio,
@@ -519,6 +522,7 @@ fn test_legacy_stdio_stderr_redacted_telemetry() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio,
@@ -611,6 +615,7 @@ fn test_legacy_stdio_crash_containment_and_circuit_breaker() {
             workspace_dir: None,
             workspace_config: None,
             host_config: HostConfigFile {
+                programs: Default::default(),
                 components: BTreeMap::new(),
                 remote_mcp: BTreeMap::new(),
                 legacy_stdio,

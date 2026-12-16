@@ -556,8 +556,7 @@ fn repo_file(path: &str) -> String {
 #[test]
 fn test_connectors_never_read_their_credentials() {
     for (connector, keys) in [
-        ("agy-connect", &["agy_csrf_token", "agy_api_key"][..]),
-        ("claude-connect", &["anthropic_api_key"]),
+        ("claude-connect", &["anthropic_api_key"][..]),
         ("ollama-connect", &["ollama_api_key"]),
         ("omlx-connect", &["omlx_api_key"]),
         (
