@@ -719,7 +719,7 @@ Guest components are metered by fuel, memory, and epoch deadlines (§7.4). The h
 
 ## 10.4 Policy Without an Active Profile
 
-When no Agent Profile is active (`--profile`, host config, or workspace `default_profile`), the runtime exposes all installed tools and still requires HITL approval for `destructive` and `requires_approval` tools. This permissive single-user default is a recorded decision (ADR 0006); the v1.0 policy engine adds an opt-in host-wide `deny`-by-default fallback.
+When no Agent Profile is active (`--profile`, host config, or workspace `default_profile`), the runtime exposes all installed tools and still requires HITL approval for `destructive` and `requires_approval` tools. This permissive single-user default is a recorded decision (ADR 0006); the v1.0 policy engine adds an opt-in host-wide `deny`-by-default fallback. `wasmcp serve` emits one `INFO` event `policy.no_profile` at startup that names the highest reachable access level, and `wasmcp doctor` reports that no profile is active, or which default profile applies. `wasmcp doctor` fails when the default profile does not exist.
 
 ## 10.5 Component Risk Class
 
@@ -1051,6 +1051,7 @@ Standardized event taxonomy:
 - `tool.invoke`
 - `tool.complete`
 - `policy.deny`
+- `policy.no_profile`
 - `guardrail.trigger`
 - `approval.requested`
 - `approval.confirmed`

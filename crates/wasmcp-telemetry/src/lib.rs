@@ -35,6 +35,10 @@ pub enum EventType {
     ToolComplete,
     #[serde(rename = "policy.deny")]
     PolicyDeny,
+    /// The server started without an active Agent Profile, so every installed tool is exposed
+    /// (ADR 0006 decision 2).
+    #[serde(rename = "policy.no_profile")]
+    PolicyNoProfile,
     #[serde(rename = "guardrail.trigger")]
     GuardrailTrigger,
     #[serde(rename = "approval.requested")]

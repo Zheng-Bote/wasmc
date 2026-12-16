@@ -23,9 +23,9 @@ use wasmcp_policy::{
     WorkspaceConfig,
 };
 use wasmcp_runtime::{
-    ComponentManifest, EngineConfig, PoolingConfig, Registry, RiskAssessment, RiskClass,
-    RuntimeEngine, SigningKeyPair, canonical_manifest_sha256, canonical_manifest_sha256_of_value,
-    compute_sha256_hex, printable,
+    AccessLevel, ComponentManifest, EngineConfig, PoolingConfig, Registry, RiskAssessment,
+    RiskClass, RuntimeEngine, SigningKeyPair, canonical_manifest_sha256,
+    canonical_manifest_sha256_of_value, compute_sha256_hex, printable,
 };
 use wasmcp_telemetry::{
     EventType, LogLevel, Redactor, SecretString, StderrSink, TelemetryEvent, TelemetrySink,
@@ -378,6 +378,62 @@ fn emit_insecure_bind(telemetry: &dyn TelemetrySink, kind: ListenerKind, addr: S
     telemetry.emit(&event);
 }
 
+/// Describes the highest access level among `levels` for the no-profile notices.
+fn highest_access_level(levels: impl Iterator<Item = AccessLevel>) -> &'static str {
+    levels.max().map_or("none", AccessLevel::as_str)
+}
+
+/// One `INFO` `policy.no_profile` event when `serve` starts without an active Agent Profile
+/// (ADR 0006 decision 2). Covers every reachable tool, including bridged and remote ones.
+fn emit_no_profile(telemetry: &dyn TelemetrySink, dispatcher: &Dispatcher) {
+    if dispatcher.active_profile_name().is_some() {
+        return;
+    }
+    let tools = dispatcher.list_tools();
+    let highest = highest_access_level(tools.iter().map(|t| t.metadata.access_level));
+    let digest = wasmcp_runtime::compute_sha256_hex(
+        format!("no_profile|{:?}", std::time::SystemTime::now()).as_bytes(),
+    );
+    let mut event = TelemetryEvent::new(
+        LogLevel::Info,
+        EventType::PolicyNoProfile,
+        digest.get(..32).unwrap_or(&digest),
+        digest.get(32..48).unwrap_or(&digest),
+        "no_profile",
+    );
+    event.message = Some(format!(
+        "no agent profile active: {} tools exposed, highest reachable access level: {highest}; destructive and requires_approval tools still need approval",
+        tools.len()
+    ));
+    telemetry.emit(&event);
+}
+
+/// The `wasmcp doctor` line on the profile that applies without `--profile` (ADR 0006
+/// decision 2). A default profile that does not exist is an error, as in `serve`.
+fn default_profile_report(
+    host_default: Option<&str>,
+    workspace_default: Option<&str>,
+    profiles: &std::collections::BTreeMap<String, AgentProfile>,
+    highest: &str,
+) -> Result<String, String> {
+    let Some(name) = resolve_profile_name(None, host_default, workspace_default) else {
+        return Ok(format!(
+            "no profile active (all installed tools are exposed, highest access level: {highest}; set `default_profile` in config.toml or use --profile)"
+        ));
+    };
+    if !profiles.contains_key(&name) {
+        return Err(format!(
+            "agent profile `{name}` not found in registry profiles"
+        ));
+    }
+    let source = if host_default.is_some() {
+        "config.toml"
+    } else {
+        ".wasmcp.toml"
+    };
+    Ok(format!("`{name}` active by default (from {source})"))
+}
+
 /// Warns at `serve` startup when the registry is more permissive than the verify-on-load trust
 /// model assumes (ADR 0005 decision 3). Existing roots are never changed silently.
 fn emit_registry_permission_warnings(telemetry: &dyn TelemetrySink, registry_root: &Path) {
@@ -509,6 +565,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 )
                 .await?,
             );
+            emit_no_profile(telemetry.as_ref(), &dispatcher);
             // Stores visited by the periodic sweeper (ADR 0011 decision 3).
             let mut sweep_targets: Vec<Weak<dyn Sweep>> = Vec::new();
             let approvals_dyn: Arc<dyn Sweep> = approval_store.clone();
@@ -1115,6 +1172,17 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                     .map_err(|e| format!("profile `{}` check failed: {e}", profile.name))?;
             }
             println!("profiles: ok ({} profiles verified)", profiles.len());
+            println!(
+                "profile:  {}",
+                default_profile_report(
+                    host_config.default_profile.as_deref(),
+                    workspace_config
+                        .as_ref()
+                        .and_then(|wc| wc.default_profile.as_deref()),
+                    &profiles,
+                    highest_access_level(all_tools.iter().map(|t| t.access_level)),
+                )?
+            );
             println!(
                 "bridges:  ok ({} remote_mcp, {} legacy_stdio configured; {} remote_a2a)",
                 host_config.remote_mcp.len(),
