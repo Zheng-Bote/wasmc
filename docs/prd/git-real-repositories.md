@@ -28,7 +28,7 @@ The three tools work in normal repositories: cloned, packed, with a build direct
 ## Non-Goals
 
 - New tools, new parameters or write access.
-- SHA-256 repositories, linked worktrees (`.git` is a file), split or sparse indexes, object alternates, and the contents of submodules.
+- SHA-256 and reftable repositories, linked worktrees (`.git` is a file), split or sparse indexes, object alternates, and the contents of submodules.
 - Content filters such as `core.autocrlf` and Git LFS.
 - A better diff algorithm.
 

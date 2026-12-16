@@ -14,4 +14,4 @@ archive-after:
 - [x] AC-4 Ignore rules.
 - [x] AC-5 Damaged and hostile input.
 - [x] AC-6 Errors for unsupported formats.
-- [ ] AC-7 Fuel measurement, documentation, all quality and SDD gates.
+- [x] AC-7 Fuel measurement, documentation, all quality and SDD gates.
