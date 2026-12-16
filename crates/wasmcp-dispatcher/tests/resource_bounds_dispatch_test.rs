@@ -590,7 +590,6 @@ fn test_docs_describe_connector_loopback_ports() {
         ),
         ("opencode-connect", &["127.0.0.1:49374", "localhost:49374"]),
         ("omlx-connect", &["127.0.0.1:8000", "localhost:8000"]),
-        ("agy-connect", &[]),
     ];
     for (dir, entries) in specs {
         let readme = read(&format!("components/{dir}/README.md"));
@@ -629,11 +628,6 @@ fn test_docs_describe_connector_loopback_ports() {
             );
         }
     }
-    let agy = read("components/agy-connect/README.md");
-    assert!(
-        agy.contains("--allow-outbound 127.0.0.1:"),
-        "components/agy-connect/README.md must show `--allow-outbound 127.0.0.1:<port>`"
-    );
     let changelog = read("CHANGELOG.md");
     let release = changelog
         .split_once("## [0.4.0]")

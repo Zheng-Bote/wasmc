@@ -131,7 +131,7 @@ fn test_builtin_manifests_overridable_keys() {
                 "openrouter_app_name",
             ],
         ),
-        ("agy-connect", &["agy_default_model"]),
+        ("agy-connect", &[]),
         ("git", &["default_branch"]),
         ("ref-ts", &["greeting_prefix"]),
         ("ref-agent", &["agent_persona"]),

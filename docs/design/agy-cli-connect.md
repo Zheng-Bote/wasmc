@@ -54,14 +54,14 @@ interface programs {
 name = "agy"
 
 [permissions.process.programs.operations.ask]
-args = ["--mode=plan", "--sandbox", "--settings={\"toolPermission\":\"proceed-in-sandbox\"}", "--output-format=json", "--print={prompt}"]
+args = ["--mode=accept-edits", "--sandbox", '--settings={"toolPermission":"request-review"}', "--output-format=json", "--print={prompt}"]
 
 [permissions.process.programs.operations.ask.params.prompt]
 type = "text"
 max_bytes = 100000
 ```
 
-- Parameter types: `choice` (`values`), `pattern` (`regex`, always anchored to the whole value) and `text` (`max_bytes`, at most 128 KiB). An optional `stdin = "<param>"` of an operation passes one text parameter through standard input.
+- Parameter types: `choice` (`values`), `pattern` (`regex`, always anchored to the whole value) and `text` (`max_bytes`, at most 120000 bytes). An optional `stdin = "<param>"` of an operation passes one text parameter through standard input.
 - An argument holds at most one placeholder. `text` may only stand after `--flag=`. `choice` and `pattern` may also fill a whole argument; a value that starts with `-` is refused there.
 - All declared parameters are required, unknown ones are refused, and values with a NUL byte are refused. An optional flag is a second operation.
 - Braces that are not a placeholder (JSON in `--settings`) are kept as they are. A placeholder is `{name}` with `name` matching `[a-z][a-z0-9_]*` and declared in `params`; an undeclared one is a manifest error.
@@ -105,17 +105,27 @@ New module `crates/wasmcp-runtime/src/program.rs`.
 
 `agy-connect` 0.3.0 replaces all HTTP tools and all `agy_*` configuration keys:
 
-| Tool | Operation | Access |
+| Tool | What `agy` may do | Access |
 |---|---|---|
-| `agy_ask` | plan mode, optional follow-up by conversation ID | `mutating` |
-| `agy_edit` | `accept-edits` mode, optional follow-up | `mutating`, `requires_approval` |
+| `agy_ask` | read files of the workspace and the web | `mutating` |
+| `agy_edit` | also change files of the workspace | `mutating`, `requires_approval` |
 | `agy_list_models` | `agy models` | `read_only` |
 
-- Output is the parsed JSON of `--output-format json`: answer, conversation ID and usage, if present.
-- `effort` and `model` are parameters with a fixed list and a pattern.
-- Exit code 3 (time limit of `agy`) and `busy` are retryable. Every other exit code is a permanent error with the last 2 KiB of `stderr`.
+- Input of `agy_ask` and `agy_edit`: `prompt`, optional `conversation_id` and `model`. An empty value after `--conversation=` or `--model=` means "not set" for `agy`. The effort is part of the model ID.
+- Output: answer, conversation ID, refused actions and token usage, from `--output-format=json`.
+- Both run with `--mode=accept-edits --disable-slash-commands --sandbox` and `--settings` with `toolPermission` `request-review` and deny rules: `command(*)` and `mcp(*)`, for `agy_ask` also `write_file(*)`.
+- `busy` is retryable. Exit code 3 (time limit of `agy`) is retryable only for `agy_ask`, because `agy_edit` may already have changed files. Every other exit code is a permanent error with the last 2000 characters of `stderr`.
 
-The exact fields and the three checks of ADR 0014 are confirmed with the real `agy` before this step is merged. If the permission mode cannot be fixed per call, `agy_ask` also gets `requires_approval`.
+Checked with `agy` 1.5.31 on 2026-12-16, with `always-proceed` as the saved setting (ADR 0014 "to verify"):
+
+- `--settings` overrides the saved setting for one call and does not change the settings file. Print mode refuses what would need a question.
+- Without `--mode`, `request-review` still let shell commands and reads outside the workspace through. The mode is therefore always given.
+- `--mode=plan` has no effect together with `--disable-slash-commands`. Without that flag a prompt that starts with `/` runs a command of `agy`. Plan mode also often writes a plan instead of an answer. It is therefore not used.
+- A file outside the workspace cannot be read or written, because that would need a question.
+
+Known limits: the prompt is part of the argument list and can be seen by other processes of the same computer while `agy` runs. `agy` can send what it reads to the web and to its provider. `agy_ask` cannot list or search files, because `agy` uses shell commands for that; the prompt should name the files.
+
+The test with the real program is `test_real_agy` (ignored by default): `AGY_BIN=<path> cargo test -p wasmcp-mcp --test agy_connect_e2e_test -- --ignored`.
 
 ## 7. Documentation — AC-9
 

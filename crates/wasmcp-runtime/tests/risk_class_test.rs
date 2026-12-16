@@ -96,7 +96,7 @@ fn test_risk_assessment_names_all_reasons() {
 fn test_risk_class_of_builtin_components() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../components");
     for (id, class) in [
-        ("agy-connect", RiskClass::L0),
+        ("agy-connect", RiskClass::L4),
         ("ref-agent", RiskClass::L0),
         ("git", RiskClass::L1),
         ("memory", RiskClass::L1),

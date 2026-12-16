@@ -1,443 +1,243 @@
-use serde_json::{Value, json};
+//! Connector for the Antigravity CLI `agy` (ADR 0014). The host starts the program; this
+//! component only passes values and reads the result.
+
 use wasmcp_sdk::{
-    AccessLevel as SdkAccessLevel, BaseUrl, Deserialize, InvocationContext as SdkInvocationContext,
-    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, shorten_error_body,
-    wasmcp_tool,
+    AccessLevel as SdkAccessLevel, Deserialize, InvocationContext as SdkInvocationContext,
+    JsonSchema, Serialize, ToolError as SdkToolError, ToolRegistry, wasmcp_tool,
 };
 
 wit_bindgen::generate!({
-    path: "../../wit/wasmcp-tool.wit",
-    world: "wasmcp-http-tool",
+    inline: r#"
+        package wasmcp:agy-connect;
+        world agy-connect {
+            include wasmcp:tool/wasmcp-tool@0.4.0;
+            import wasmcp:program/programs@0.1.0;
+        }
+    "#,
+    path: ["../../wit/wasmcp-tool.wit", "../../wit/wasmcp-program.wit"],
+    world: "wasmcp:agy-connect/agy-connect",
+    generate_all,
 });
 
 use exports::wasmcp::tool::tool::{Guest, InvocationContext, ToolError, ToolInfo};
-use wasmcp::tool::config;
-use wasmcp::tool::http::{self, HttpHeader, HttpRequest, SecretFormat, SecretHeader};
-use wasmcp::tool::logging::{self, Level as LogLevel};
+use wasmcp::program::programs::{Param, RunError, RunOutput, RunRequest, run};
 use wasmcp::tool::types::AccessLevel;
 
-fn validate_id(raw: &str, field: &str) -> Result<String, SdkToolError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > 256 {
-        return Err(SdkToolError::permanent(
-            "INVALID_ID",
-            format!("{field} must be between 1 and 256 characters"),
-        ));
-    }
-    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..") {
-        return Err(SdkToolError::permanent(
-            "INVALID_ID",
-            format!("{field} contains invalid path characters"),
-        ));
-    }
-    Ok(trimmed.to_owned())
-}
+const PROGRAM: &str = "agy";
+/// Exit code of `agy` when `--print-timeout` ends the turn.
+const EXIT_PRINT_TIMEOUT: i32 = 3;
+const MAX_ERROR_CHARS: usize = 2000;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ConnectorMode {
-    Local,
-    Cloud,
-}
-
-fn parse_mode(key: &str, default_mode: ConnectorMode) -> Result<ConnectorMode, SdkToolError> {
-    match config::get(key)
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .as_deref()
-    {
-        None => Ok(default_mode),
-        Some("local") => Ok(ConnectorMode::Local),
-        Some("cloud") => Ok(ConnectorMode::Cloud),
-        Some(other) => Err(SdkToolError::permanent(
-            "INVALID_CONFIG",
-            format!("invalid `{key}` value `{other}` (expected `local` or `cloud`)"),
-        )),
-    }
-}
-
-fn agy_base_url(mode: ConnectorMode) -> Result<BaseUrl, SdkToolError> {
-    let raw = config::get("agy_address")
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            SdkToolError::permanent("MISSING_CONFIG", "missing host config key `agy_address`")
-        })?;
-    // The address may also be given as `host:port`.
-    let url = match mode {
-        _ if raw.contains("://") => raw,
-        ConnectorMode::Local => format!("http://{raw}"),
-        ConnectorMode::Cloud => format!("https://{raw}"),
-    };
-    BaseUrl::parse("agy_address", &url)
-}
-
-fn call_conversation_service(method: &str, payload: &Value) -> Result<Value, SdkToolError> {
-    let mode = parse_mode("agy_mode", ConnectorMode::Local)?;
-    let base = agy_base_url(mode)?;
-    let has_csrf = config::is_set("agy_csrf_token");
-    let has_api_key = config::is_set("agy_api_key");
-
-    if !has_csrf && !has_api_key {
-        return Err(SdkToolError::permanent(
-            "MISSING_CONFIG",
-            "missing host config key `agy_csrf_token` or `agy_api_key`",
-        ));
-    }
-
-    let url = format!("{}/product.v1.ConversationService/{method}", base.as_str());
-
-    logging::log(
-        LogLevel::Info,
-        &format!("agy-connect calling ConversationService/{method}"),
-    );
-
-    let body = serde_json::to_string(payload).map_err(|e| {
-        SdkToolError::permanent("SERIALIZATION_ERROR", format!("JSON encode error: {e}"))
-    })?;
-
-    let headers = vec![
-        HttpHeader {
-            name: "content-type".to_owned(),
-            value: "application/json".to_owned(),
-        },
-        HttpHeader {
-            name: "connect-protocol-version".to_owned(),
-            value: "1".to_owned(),
-        },
-    ];
-    let mut secret_headers = Vec::new();
-    if has_csrf {
-        secret_headers.push(SecretHeader {
-            name: "x-antigravity-csrf-token".to_owned(),
-            secret_key: "agy_csrf_token".to_owned(),
-            format: SecretFormat::Prefixed(String::new()),
-        });
-    }
-    if has_api_key {
-        secret_headers.push(SecretHeader {
-            name: "authorization".to_owned(),
-            secret_key: "agy_api_key".to_owned(),
-            format: SecretFormat::Prefixed("Bearer ".to_owned()),
-        });
-    }
-
-    let resp = http::send(&HttpRequest {
-        method: "POST".to_owned(),
-        url,
-        headers,
-        secret_headers,
-        body: Some(body),
-        timeout_ms: None,
+fn run_agy(operation: &str, params: Vec<Param>) -> Result<RunOutput, SdkToolError> {
+    run(&RunRequest {
+        program: PROGRAM.to_owned(),
+        operation: operation.to_owned(),
+        params,
     })
-    .map_err(|e| SdkToolError::retryable("AGY_HTTP_ERROR", e))?;
-
-    if resp.status == 429 || resp.status >= 500 {
-        return Err(SdkToolError::retryable(
-            "AGY_UPSTREAM_TRANSIENT",
-            format!(
-                "Antigravity server returned HTTP {}: {}",
-                resp.status,
-                shorten_error_body(&resp.body)
-            ),
-        ));
-    }
-    if resp.status >= 400 {
-        return Err(SdkToolError::permanent(
-            "AGY_UPSTREAM_ERROR",
-            format!(
-                "Antigravity server returned HTTP {}: {}",
-                resp.status,
-                shorten_error_body(&resp.body)
-            ),
-        ));
-    }
-
-    if resp.body.trim().is_empty() {
-        return Ok(json!({}));
-    }
-    serde_json::from_str(&resp.body).map_err(|e| {
-        SdkToolError::permanent(
-            "AGY_INVALID_RESPONSE",
-            format!("Antigravity returned invalid JSON: {e}"),
-        )
+    .map_err(|e| match e {
+        RunError::Denied(m) => SdkToolError::permanent("AGY_DENIED", m),
+        RunError::InvalidParam(m) => SdkToolError::permanent("INVALID_INPUT", m),
+        RunError::Busy(m) => SdkToolError::retryable("AGY_BUSY", m),
+        RunError::Failed(m) => SdkToolError::permanent("AGY_FAILED", m),
     })
 }
 
-#[derive(Deserialize, JsonSchema)]
-struct AgyListConversationsInput {
-    /// Maximum number of conversations to return (1..=100, default 20).
-    #[serde(default)]
-    page_size: Option<u32>,
-    /// Optional pagination token from a previous response.
-    #[serde(default)]
-    page_token: Option<String>,
-    /// Optional project ID filter (defaults to host `agy_project_id` if unset).
-    #[serde(default)]
-    project_id: Option<String>,
-    /// Optional tags filter (all listed tags must match).
-    #[serde(default)]
-    tags: Option<Vec<String>>,
-    /// Include archived conversations (default false).
-    #[serde(default)]
-    include_archived: Option<bool>,
+/// The end of the error output, where `agy` writes the cause.
+fn error_text(out: &RunOutput) -> String {
+    let text = out.stderr.trim();
+    let skip = text.chars().count().saturating_sub(MAX_ERROR_CHARS);
+    format!(
+        "agy ended with exit code {}: {}",
+        out.exit_code,
+        text.chars().skip(skip).collect::<String>()
+    )
 }
 
-#[derive(Serialize, JsonSchema)]
-struct AgyJsonOutput {
-    service: String,
-    method: String,
-    result: Value,
-}
-
-#[wasmcp_tool(
-    description = "List local Antigravity conversations via ConversationService/ListConversations",
-    access = "read_only",
-    idempotent = true,
-    open_world = true
-)]
-fn agy_list_conversations(input: AgyListConversationsInput) -> Result<AgyJsonOutput, SdkToolError> {
-    let mut body = serde_json::Map::new();
-    body.insert(
-        "pageSize".to_owned(),
-        json!(input.page_size.unwrap_or(20).clamp(1, 100)),
-    );
-    if let Some(tok) = input.page_token {
-        body.insert("pageToken".to_owned(), json!(tok));
-    }
-    if let Some(proj) = input.project_id.or_else(|| config::get("agy_project_id")) {
-        body.insert("projectId".to_owned(), json!(proj));
-    }
-    if let Some(tags) = input.tags {
-        body.insert("tags".to_owned(), json!(tags));
-    }
-    if let Some(inc) = input.include_archived {
-        body.insert("includeArchived".to_owned(), json!(inc));
-    }
-
-    let result = call_conversation_service("ListConversations", &Value::Object(body))?;
-    Ok(AgyJsonOutput {
-        service: "agy".to_owned(),
-        method: "ListConversations".to_owned(),
-        result,
-    })
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct AgyGetConversationInput {
-    /// Target Antigravity conversation ID.
+/// The result object of `--output-format json`. Other fields are ignored.
+#[derive(Deserialize)]
+struct AgyResult {
     conversation_id: String,
+    status: String,
+    #[serde(default)]
+    response: String,
+    #[serde(default)]
+    denied_actions: Vec<DeniedAction>,
+    #[serde(default)]
+    usage: Usage,
 }
 
-#[wasmcp_tool(
-    description = "Inspect metadata, annotations, and run state of an Antigravity conversation",
-    access = "read_only",
-    idempotent = true,
-    open_world = true
-)]
-fn agy_get_conversation(input: AgyGetConversationInput) -> Result<AgyJsonOutput, SdkToolError> {
-    let conversation_id = validate_id(&input.conversation_id, "conversation_id")?;
-    let result = call_conversation_service(
-        "GetConversation",
-        &json!({ "conversationId": conversation_id }),
-    )?;
-    Ok(AgyJsonOutput {
-        service: "agy".to_owned(),
-        method: "GetConversation".to_owned(),
-        result,
-    })
+#[derive(Deserialize)]
+struct DeniedAction {
+    action: String,
+}
+
+#[derive(Default, Deserialize, Serialize, JsonSchema)]
+struct Usage {
+    #[serde(default)]
+    input_tokens: u64,
+    #[serde(default)]
+    output_tokens: u64,
+    #[serde(default)]
+    total_tokens: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct AgyCreateConversationInput {
-    /// Optional human-readable conversation title.
+struct AgyPromptInput {
+    /// The request, at most 100000 bytes. Name the files agy should read; it cannot run shell
+    /// commands, so include command output such as a diff in the text.
+    prompt: String,
+    /// Continue an earlier conversation: the `conversation_id` of a previous result.
     #[serde(default)]
-    title: Option<String>,
-    /// Optional initial prompt submitted immediately after creation.
-    #[serde(default)]
-    prompt: Option<String>,
-    /// Optional model tier alias (`flash_lite`, `flash`, `pro`) or model ID.
+    conversation_id: Option<String>,
+    /// Model ID from `agy_list_models`. Without it agy uses its own default.
     #[serde(default)]
     model: Option<String>,
-    /// Optional tags recorded in `metadata.tags`.
-    #[serde(default)]
-    tags: Option<Vec<String>>,
-    /// Optional Antigravity project ID (falls back to host `agy_project_id`).
-    #[serde(default)]
-    project_id: Option<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
-struct AgyMutationOutput {
-    service: String,
-    method: String,
-    dry_run: bool,
-    applied: bool,
-    result: Value,
+struct AgyAnswer {
+    answer: String,
+    conversation_id: String,
+    /// Actions that agy wanted to take and that its permissions refused. With a refused action
+    /// the answer may be empty.
+    denied_actions: Vec<String>,
+    usage: Usage,
 }
 
-#[wasmcp_tool(
-    description = "Create a new Antigravity conversation with an optional initial prompt (supports dry-run)",
-    access = "mutating",
-    idempotent = false,
-    open_world = true,
-    supports_dry_run = true
-)]
-fn agy_create_conversation(
-    ctx: &SdkInvocationContext,
-    input: AgyCreateConversationInput,
-) -> Result<AgyMutationOutput, SdkToolError> {
-    let mut body = serde_json::Map::new();
-    if let Some(title) = input.title {
-        body.insert("title".to_owned(), json!(title));
+fn prompt_agy(
+    operation: &str,
+    input: AgyPromptInput,
+    retry_after_timeout: bool,
+) -> Result<AgyAnswer, SdkToolError> {
+    if input.prompt.trim().is_empty() {
+        return Err(SdkToolError::permanent(
+            "INVALID_INPUT",
+            "`prompt` must not be empty",
+        ));
     }
-    if let Some(model) = input.model.or_else(|| config::get("agy_default_model")) {
-        body.insert("model".to_owned(), json!(model));
-    }
-    if let Some(proj) = input.project_id.or_else(|| config::get("agy_project_id")) {
-        body.insert("projectId".to_owned(), json!(proj));
-    }
-    if let Some(tags) = input.tags {
-        body.insert("tags".to_owned(), json!(tags));
-    }
-    if let Some(prompt) = input.prompt
-        && !prompt.trim().is_empty()
-    {
-        body.insert("prompt".to_owned(), json!([{ "text": prompt }]));
-    }
-    let payload = Value::Object(body);
-
-    if ctx.dry_run {
-        return Ok(AgyMutationOutput {
-            service: "agy".to_owned(),
-            method: "CreateConversation".to_owned(),
-            dry_run: true,
-            applied: false,
-            result: json!({ "preview_request": payload }),
+    let param = |name: &str, value: String| Param {
+        name: name.to_owned(),
+        value,
+    };
+    let out = run_agy(
+        operation,
+        vec![
+            param("conversation", input.conversation_id.unwrap_or_default()),
+            param("model", input.model.unwrap_or_default()),
+            param("prompt", input.prompt),
+        ],
+    )?;
+    if out.exit_code == EXIT_PRINT_TIMEOUT {
+        return Err(SdkToolError {
+            code: "AGY_TIMEOUT".to_owned(),
+            message: "agy did not finish within its time limit".to_owned(),
+            retryable: retry_after_timeout,
         });
     }
-
-    let result = call_conversation_service("CreateConversation", &payload)?;
-    Ok(AgyMutationOutput {
-        service: "agy".to_owned(),
-        method: "CreateConversation".to_owned(),
-        dry_run: false,
-        applied: true,
-        result,
+    if out.exit_code != 0 {
+        return Err(SdkToolError::permanent("AGY_FAILED", error_text(&out)));
+    }
+    if out.truncated {
+        return Err(SdkToolError::permanent(
+            "AGY_OUTPUT_TOO_LARGE",
+            "the answer of agy is larger than the host limit; ask for a shorter one",
+        ));
+    }
+    let result: AgyResult = serde_json::from_str(out.stdout.trim()).map_err(|e| {
+        SdkToolError::permanent(
+            "AGY_INVALID_RESPONSE",
+            format!("agy returned unexpected JSON: {e}"),
+        )
+    })?;
+    if result.status != "SUCCESS" {
+        return Err(SdkToolError::permanent(
+            "AGY_FAILED",
+            format!("agy reported status `{}`", result.status),
+        ));
+    }
+    Ok(AgyAnswer {
+        answer: result.response.trim_end().to_owned(),
+        conversation_id: result.conversation_id,
+        denied_actions: result
+            .denied_actions
+            .into_iter()
+            .map(|d| d.action)
+            .collect(),
+        usage: result.usage,
     })
 }
 
-#[derive(Deserialize, JsonSchema)]
-struct AgyUpdateConversationInput {
-    /// Target Antigravity conversation ID.
-    conversation_id: String,
-    /// Optional updated title.
-    #[serde(default)]
-    title: Option<String>,
-    /// Optional archive flag.
-    #[serde(default)]
-    archived: Option<bool>,
-    /// Optional pinned flag.
-    #[serde(default)]
-    pinned: Option<bool>,
-    /// Optional starred flag.
-    #[serde(default)]
-    starred: Option<bool>,
-    /// Optional tags replacement list.
-    #[serde(default)]
-    tags: Option<Vec<String>>,
-}
-
 #[wasmcp_tool(
-    description = "Update annotations (title, archived, pinned, starred, tags) on an Antigravity conversation",
+    description = "Ask the Antigravity CLI agy. It can read files of the workspace and the web, but cannot change files or run commands",
     access = "mutating",
-    idempotent = true,
-    open_world = true,
-    supports_dry_run = true
+    idempotent = false,
+    open_world = true
 )]
-fn agy_update_conversation(
-    ctx: &SdkInvocationContext,
-    input: AgyUpdateConversationInput,
-) -> Result<AgyMutationOutput, SdkToolError> {
-    let conversation_id = validate_id(&input.conversation_id, "conversation_id")?;
-    let mut annotations = serde_json::Map::new();
-    if let Some(title) = input.title {
-        annotations.insert("title".to_owned(), json!(title));
-    }
-    if let Some(archived) = input.archived {
-        annotations.insert("archived".to_owned(), json!(archived));
-    }
-    if let Some(pinned) = input.pinned {
-        annotations.insert("pinned".to_owned(), json!(pinned));
-    }
-    if let Some(starred) = input.starred {
-        annotations.insert("starred".to_owned(), json!(starred));
-    }
-    if let Some(tags) = input.tags {
-        annotations.insert("tags".to_owned(), json!(tags));
-    }
-    let payload = json!({
-        "conversationId": conversation_id,
-        "annotations": Value::Object(annotations),
-    });
-
-    if ctx.dry_run {
-        return Ok(AgyMutationOutput {
-            service: "agy".to_owned(),
-            method: "UpdateConversation".to_owned(),
-            dry_run: true,
-            applied: false,
-            result: json!({ "preview_request": payload }),
-        });
-    }
-
-    let result = call_conversation_service("UpdateConversation", &payload)?;
-    Ok(AgyMutationOutput {
-        service: "agy".to_owned(),
-        method: "UpdateConversation".to_owned(),
-        dry_run: false,
-        applied: true,
-        result,
-    })
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct AgyDeleteConversationInput {
-    /// Target Antigravity conversation ID to permanently delete.
-    conversation_id: String,
+fn agy_ask(input: AgyPromptInput) -> Result<AgyAnswer, SdkToolError> {
+    prompt_agy("ask", input, true)
 }
 
 #[wasmcp_tool(
-    description = "Permanently delete an Antigravity conversation (destructive; requires HITL approval)",
-    access = "destructive",
+    description = "Let the Antigravity CLI agy change files of the workspace (requires approval). It cannot run shell commands",
+    access = "mutating",
     idempotent = false,
     open_world = true,
-    supports_dry_run = false,
     requires_approval = true
 )]
-fn agy_delete_conversation(
-    input: AgyDeleteConversationInput,
-) -> Result<AgyMutationOutput, SdkToolError> {
-    let conversation_id = validate_id(&input.conversation_id, "conversation_id")?;
-    let result = call_conversation_service(
-        "DeleteConversation",
-        &json!({ "conversationId": conversation_id }),
-    )?;
-    Ok(AgyMutationOutput {
-        service: "agy".to_owned(),
-        method: "DeleteConversation".to_owned(),
-        dry_run: false,
-        applied: true,
-        result,
-    })
+fn agy_edit(input: AgyPromptInput) -> Result<AgyAnswer, SdkToolError> {
+    // After a timeout some files may already have changed, so a retry is not safe.
+    prompt_agy("edit", input, false)
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct AgyListModelsInput {}
+
+#[derive(Serialize, JsonSchema)]
+struct AgyModel {
+    id: String,
+    name: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct AgyModels {
+    models: Vec<AgyModel>,
+}
+
+#[wasmcp_tool(
+    description = "List the models that the Antigravity CLI agy offers",
+    access = "read_only",
+    idempotent = true,
+    open_world = true
+)]
+fn agy_list_models(_input: AgyListModelsInput) -> Result<AgyModels, SdkToolError> {
+    let out = run_agy("models", Vec::new())?;
+    if out.exit_code != 0 {
+        return Err(SdkToolError::permanent("AGY_FAILED", error_text(&out)));
+    }
+    // One model per line: `<id>\t<name>`. Other lines are progress messages.
+    let models: Vec<_> = out
+        .stdout
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(id, name)| AgyModel {
+            id: id.trim().to_owned(),
+            name: name.trim().to_owned(),
+        })
+        .collect();
+    if models.is_empty() {
+        return Err(SdkToolError::permanent(
+            "AGY_INVALID_RESPONSE",
+            "agy listed no models",
+        ));
+    }
+    Ok(AgyModels { models })
 }
 
 fn registry() -> ToolRegistry {
     ToolRegistry::new()
-        .register(agy_list_conversations_registration())
-        .register(agy_get_conversation_registration())
-        .register(agy_create_conversation_registration())
-        .register(agy_update_conversation_registration())
-        .register(agy_delete_conversation_registration())
+        .register(agy_ask_registration())
+        .register(agy_edit_registration())
+        .register(agy_list_models_registration())
 }
 
 struct AgyConnectComponent;
@@ -477,25 +277,8 @@ impl Guest for AgyConnectComponent {
             agent_profile: ctx.agent_profile,
             dry_run: ctx.dry_run,
         };
-        let reg = match tool.as_str() {
-            "agy_list_conversations" => {
-                ToolRegistry::new().register(agy_list_conversations_registration())
-            }
-            "agy_get_conversation" => {
-                ToolRegistry::new().register(agy_get_conversation_registration())
-            }
-            "agy_create_conversation" => {
-                ToolRegistry::new().register(agy_create_conversation_registration())
-            }
-            "agy_update_conversation" => {
-                ToolRegistry::new().register(agy_update_conversation_registration())
-            }
-            "agy_delete_conversation" => {
-                ToolRegistry::new().register(agy_delete_conversation_registration())
-            }
-            _ => ToolRegistry::new(),
-        };
-        reg.call(&sdk_ctx, &tool, &input_json)
+        registry()
+            .call(&sdk_ctx, &tool, &input_json)
             .map_err(|e| ToolError {
                 code: e.code,
                 message: e.message,
