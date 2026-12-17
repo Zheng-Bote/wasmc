@@ -150,10 +150,12 @@ impl CancellationHandle {
 
     /// Resolves when cancellation is signalled on this handle.
     pub async fn cancelled(&self) {
+        // Created before the check: a signal between the check and the wait is not lost.
+        let notified = self.notify.notified();
         if self.is_cancelled() {
             return;
         }
-        self.notify.notified().await;
+        notified.await;
     }
 }
 

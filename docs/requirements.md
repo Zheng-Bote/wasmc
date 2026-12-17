@@ -188,7 +188,8 @@ Responsibilities:
 - Full MCP Data Layer over **JSON-RPC 2.0**:
   - `initialize` (with protocol version negotiation and server capability advertisement)
   - `notifications/initialized` (one-way notification; no response emitted)
-  - `notifications/cancelled` (cancels in-flight tool execution via Wasmtime Epoch Interruption and async host abort)
+  - `notifications/cancelled` (cancels in-flight tool execution via Wasmtime Epoch Interruption and async host abort). It reaches only calls of the same STDIO connection or the same HTTP session; over HTTP without `Mcp-Session-Id` it has no effect. An HTTP client that disconnects cancels its running call (ADR 0016)
+  - Session of a call: with a scoped session token always the session of the token, and another `_meta.session_id` is refused with `-32602`; otherwise `_meta.session_id`, then the session of the transport (ADR 0016)
   - `tools/list` (returning `name`, `description`, JSON Schema `inputSchema`, optional `outputSchema`, and standard MCP **`ToolAnnotations`** mapped 1:1 from WIT metadata: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`)
   - `tools/call` (returning MCP `content` blocks, optional `structuredContent` matching `outputSchema`, and `isError` flags)
   - Standard JSON-RPC error responses (`-32601` Method not found, `-32602` Invalid params / Unknown tool)

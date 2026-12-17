@@ -19,17 +19,20 @@ use tokio::net::TcpListener;
 use tokio::sync::{broadcast, mpsc};
 use wasmcp_dispatcher::{DispatchRequest, Dispatcher, MCP_SESSION_ID_HEADER};
 use wasmcp_policy::{HostLimits, SessionStore, Sweep};
+use wasmcp_runtime::CancellationHandle;
 use wasmcp_telemetry::resource_limit_event;
 
 use crate::admin::extract_and_validate_session;
 use crate::auth::bearer_matches;
+use crate::calls::{CancelOnDrop, RunningCalls};
 
 use crate::{
-    DEFAULT_PROTOCOL_VERSION, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
-    ERR_PARSE, ERR_RESOURCE_LIMIT, ERR_SESSION_INVALID, MAX_REQUEST_BODY_BYTES,
-    build_initialize_result, build_progress_notification, build_tool_call_response,
-    build_tools_list_changed_notification, build_tools_list_result, extract_progress_token,
-    generate_session_id, jsonrpc_error, jsonrpc_result, normalize_request_id,
+    DEFAULT_PROTOCOL_VERSION, ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST,
+    ERR_METHOD_NOT_FOUND, ERR_PARSE, ERR_RESOURCE_LIMIT, ERR_SESSION_INVALID,
+    MAX_REQUEST_BODY_BYTES, build_initialize_result, build_progress_notification,
+    build_tool_call_response, build_tools_list_changed_notification, build_tools_list_result,
+    extract_progress_token, generate_session_id, jsonrpc_error, jsonrpc_result,
+    normalize_request_id, requested_session_id,
 };
 
 /// Configuration for the MCP `2025-11-25` Streamable HTTP server.
@@ -100,12 +103,19 @@ fn check_mcp_session(
     }
 }
 
+/// Whether a client may name the MCP session `sid`: with a scoped session token only the session
+/// of that token (ADR 0016 decision 4). A foreign session is answered like an unknown one.
+fn may_use_session(scoped: Option<&wasmcp_policy::SessionSummary>, sid: &str) -> bool {
+    scoped.is_none_or(|s| s.session_id == sid)
+}
+
 #[derive(Debug)]
 struct HttpSession {
     id: String,
     initialized: AtomicBool,
     notify_tx: broadcast::Sender<Value>,
     last_seen: Mutex<Instant>,
+    calls: Arc<RunningCalls>,
 }
 
 impl HttpSession {
@@ -116,6 +126,7 @@ impl HttpSession {
             initialized: AtomicBool::new(false),
             notify_tx,
             last_seen: Mutex::new(Instant::now()),
+            calls: Arc::default(),
         }
     }
 
@@ -477,6 +488,7 @@ async fn handle_post_mcp(
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(sid)
+                .filter(|_| may_use_session(validated_scoped_session.as_ref(), sid))
                 .map(|s| {
                     s.touch();
                     Arc::clone(s)
@@ -507,8 +519,11 @@ async fn handle_post_mcp(
             StatusCode::ACCEPTED.into_response()
         }
         "notifications/cancelled" => {
-            if let Some(req_id) = params.get("requestId").and_then(normalize_request_id) {
-                let _ = state.dispatcher.cancel_request(&req_id);
+            // Without a session there is nobody to attribute the cancellation to.
+            if let Some(sess) = &session
+                && let Some(req_id) = params.get("requestId").and_then(normalize_request_id)
+            {
+                sess.calls.cancel(&req_id);
             }
             StatusCode::ACCEPTED.into_response()
         }
@@ -563,20 +578,46 @@ async fn handle_post_mcp(
                 .and_then(|m| m.get("approval_id"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned);
-            let call_session_id = params
-                .get("_meta")
-                .and_then(|m| m.get("session_id"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-                .map(ToOwned::to_owned)
-                .or_else(|| session.as_ref().map(|s| s.id.clone()))
-                .or_else(|| {
-                    validated_scoped_session
-                        .as_ref()
-                        .map(|s| s.session_id.clone())
-                });
+            let requested_session = requested_session_id(&params);
+            let call_session_id = match &validated_scoped_session {
+                Some(scoped) => {
+                    if requested_session.is_some_and(|sid| sid != scoped.session_id) {
+                        return (
+                            StatusCode::OK,
+                            Json(jsonrpc_error(
+                                req_id,
+                                ERR_INVALID_PARAMS,
+                                "Invalid params: `_meta.session_id` is not the session of the session token",
+                            )),
+                        )
+                            .into_response();
+                    }
+                    Some(scoped.session_id.clone())
+                }
+                None => requested_session.or_else(|| session.as_ref().map(|s| s.id.clone())),
+            };
             let progress_token = extract_progress_token(&params);
             let request_key = normalize_request_id(&req_id);
+
+            let cancel = CancellationHandle::new();
+            let running = session
+                .as_ref()
+                .zip(request_key.clone())
+                .map(|(sess, key)| sess.calls.register(key, cancel.clone()));
+            let request = DispatchRequest {
+                request_id: request_key,
+                tool_name: name.clone(),
+                arguments,
+                dry_run,
+                approval_id,
+                trace_id: None,
+                parent_span_id: None,
+                session_id: call_session_id,
+            };
+            // Dropped together with the response when the client disconnects. The call runs in its
+            // own task, so it can still forward the cancellation and clean up.
+            let disconnect = CancelOnDrop(cancel.clone());
+            let dispatcher = Arc::clone(&state.dispatcher);
 
             let wants_sse = headers
                 .get(header::ACCEPT)
@@ -585,8 +626,8 @@ async fn handle_post_mcp(
 
             if wants_sse && let Some(token) = progress_token {
                 let (ev_tx, ev_rx) = mpsc::channel::<Value>(8);
-                let dispatcher = Arc::clone(&state.dispatcher);
                 tokio::spawn(async move {
+                    let _running = running;
                     let _ = ev_tx
                         .send(build_progress_notification(
                             &token,
@@ -595,18 +636,7 @@ async fn handle_post_mcp(
                             &format!("invoking {name}"),
                         ))
                         .await;
-                    let outcome = dispatcher
-                        .invoke(DispatchRequest {
-                            request_id: request_key,
-                            tool_name: name.clone(),
-                            arguments,
-                            dry_run,
-                            approval_id,
-                            trace_id: None,
-                            parent_span_id: None,
-                            session_id: call_session_id,
-                        })
-                        .await;
+                    let outcome = dispatcher.invoke_with_cancel(request, cancel).await;
                     let _ = ev_tx
                         .send(build_progress_notification(
                             &token,
@@ -618,12 +648,13 @@ async fn handle_post_mcp(
                     let _ = ev_tx.send(build_tool_call_response(req_id, outcome)).await;
                 });
 
-                let sse_stream = stream::unfold(ev_rx, |mut rx| async move {
-                    rx.recv().await.map(|val| {
-                        let ev = Event::default().event("message").data(val.to_string());
-                        (Ok::<Event, Infallible>(ev), rx)
-                    })
-                });
+                let sse_stream =
+                    stream::unfold((ev_rx, disconnect), |(mut rx, disconnect)| async move {
+                        rx.recv().await.map(|val| {
+                            let ev = Event::default().event("message").data(val.to_string());
+                            (Ok::<Event, Infallible>(ev), (rx, disconnect))
+                        })
+                    });
                 return Sse::new(sse_stream).into_response();
             }
 
@@ -636,19 +667,12 @@ async fn handle_post_mcp(
                 ));
             }
 
-            let outcome = state
-                .dispatcher
-                .invoke(DispatchRequest {
-                    request_id: request_key,
-                    tool_name: name.clone(),
-                    arguments,
-                    dry_run,
-                    approval_id,
-                    trace_id: None,
-                    parent_span_id: None,
-                    session_id: call_session_id,
-                })
-                .await;
+            let call = tokio::spawn(async move {
+                let _running = running;
+                dispatcher.invoke_with_cancel(request, cancel).await
+            });
+            let outcome = call.await;
+            drop(disconnect);
 
             if let (Some(token), Some(sess)) = (&progress_token, &session) {
                 let _ = sess.notify_tx.send(build_progress_notification(
@@ -659,11 +683,11 @@ async fn handle_post_mcp(
                 ));
             }
 
-            (
-                StatusCode::OK,
-                Json(build_tool_call_response(req_id, outcome)),
-            )
-                .into_response()
+            let body = match outcome {
+                Ok(outcome) => build_tool_call_response(req_id, outcome),
+                Err(_) => jsonrpc_error(req_id, ERR_INTERNAL, "Internal error: tool call aborted"),
+            };
+            (StatusCode::OK, Json(body)).into_response()
         }
         other => match id {
             Some(req_id) => (
@@ -687,9 +711,10 @@ async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap)
     if let Some(resp) = check_mcp_bearer(&headers, &state.config) {
         return resp;
     }
-    if let Err(resp) = check_mcp_session(&headers, &state.config) {
-        return resp;
-    }
+    let scoped = match check_mcp_session(&headers, &state.config) {
+        Ok(summary) => summary,
+        Err(resp) => return resp,
+    };
 
     let Some(sid) = headers
         .get(MCP_SESSION_ID_HEADER)
@@ -712,6 +737,7 @@ async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap)
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(sid)
+        .filter(|_| may_use_session(scoped.as_ref(), sid))
         .map(|s| {
             s.touch();
             s.notify_tx.subscribe()
@@ -753,9 +779,10 @@ async fn handle_delete_mcp(State(state): State<Arc<HttpState>>, headers: HeaderM
     if let Some(resp) = check_mcp_bearer(&headers, &state.config) {
         return resp;
     }
-    if let Err(resp) = check_mcp_session(&headers, &state.config) {
-        return resp;
-    }
+    let scoped = match check_mcp_session(&headers, &state.config) {
+        Ok(summary) => summary,
+        Err(resp) => return resp,
+    };
 
     let Some(sid) = headers
         .get(MCP_SESSION_ID_HEADER)
@@ -772,12 +799,9 @@ async fn handle_delete_mcp(State(state): State<Arc<HttpState>>, headers: HeaderM
             .into_response();
     };
 
-    let removed = state
-        .sessions
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(sid);
-    if removed.is_some() {
+    let removed =
+        may_use_session(scoped.as_ref(), sid) && state.write_sessions().remove(sid).is_some();
+    if removed {
         StatusCode::NO_CONTENT.into_response()
     } else {
         (

@@ -23,10 +23,12 @@ use wasmcp_dispatcher::{
     TERMINAL_TASK_STATES,
 };
 use wasmcp_policy::{HostLimits, SessionStore, Sweep};
+use wasmcp_runtime::CancellationHandle;
 use wasmcp_telemetry::resource_limit_event;
 
 use crate::admin::extract_and_validate_session;
 use crate::auth::bearer_matches;
+use crate::calls::RunningCalls;
 use crate::http::is_origin_allowed;
 use crate::{
     ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE, ERR_RESOURCE_LIMIT,
@@ -113,6 +115,8 @@ struct A2aState {
     dispatcher: Arc<Dispatcher>,
     config: A2aGatewayConfig,
     tasks: RwLock<BTreeMap<String, A2aTask>>,
+    /// Running calls by task id.
+    calls: Arc<RunningCalls>,
     max_tasks: usize,
     terminal_retention: Duration,
     active_retention: Duration,
@@ -218,6 +222,7 @@ impl A2aGateway {
                 dispatcher,
                 config,
                 tasks: RwLock::new(BTreeMap::new()),
+                calls: Arc::default(),
                 max_tasks: limits.max_a2a_tasks.max(1),
                 terminal_retention: Duration::from_secs(limits.a2a_terminal_task_retention_secs),
                 active_retention: Duration::from_secs(limits.a2a_active_task_retention_secs),
@@ -608,21 +613,28 @@ async fn execute_task(
         metadata: Some(json!({ "skill": parsed.skill })),
         updated_at: None,
     };
+    // Registered before the task is visible, so `tasks/cancel` always finds the call.
+    let cancel = CancellationHandle::new();
+    let running = state.calls.register(parsed.task_id.clone(), cancel.clone());
     upsert_task(&state, task.clone());
 
     let res = state
         .dispatcher
-        .invoke(DispatchRequest {
-            request_id: Some(parsed.task_id.clone()),
-            tool_name: parsed.skill.clone(),
-            arguments: parsed.arguments,
-            dry_run: parsed.dry_run,
-            approval_id: parsed.approval_id,
-            trace_id: None,
-            parent_span_id: None,
-            session_id: Some(parsed.context_id.clone()),
-        })
+        .invoke_with_cancel(
+            DispatchRequest {
+                request_id: Some(parsed.task_id.clone()),
+                tool_name: parsed.skill.clone(),
+                arguments: parsed.arguments,
+                dry_run: parsed.dry_run,
+                approval_id: parsed.approval_id,
+                trace_id: None,
+                parent_span_id: None,
+                session_id: Some(parsed.context_id.clone()),
+            },
+            cancel,
+        )
         .await;
+    drop(running);
 
     // Preserve `canceled` state if `tasks/cancel` raced while executing.
     let was_canceled = state
@@ -880,7 +892,7 @@ fn handle_tasks_cancel(state: &A2aState, id: Value, params: &Value) -> Response 
             .into_response();
     };
 
-    let _ = state.dispatcher.cancel_request(task_id);
+    state.calls.cancel(task_id);
 
     let updated = state.tasks.write().ok().and_then(|mut guard| {
         let task = guard.get_mut(task_id)?;

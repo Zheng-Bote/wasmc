@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- **Calls Belong to One Client (`crates/wasmcp-mcp`, `crates/wasmcp-dispatcher`, `crates/wasmcp-runtime`, ADR 0016):**
+  - With several HTTP clients on one server, `notifications/cancelled` could stop the call of another client that used the same request id. It now reaches only calls of the same STDIO connection or the same HTTP session.
+  - With a scoped session token, a client can no longer use the session of another token: another `_meta.session_id` is refused with `-32602`, and a foreign `Mcp-Session-Id` is answered with `404`.
+
+### Changed
+
+- **Behaviour change:** over HTTP, `notifications/cancelled` without `Mcp-Session-Id` has no effect.
+- Remote MCP servers and A2A agents receive a request id that is unique per call instead of the id of the client.
+- `Dispatcher::cancel_request` is replaced by `Dispatcher::invoke_with_cancel`.
+
+### Fixed
+
+- A tool call ends when its HTTP client disconnects, and the cancellation is forwarded to remote servers.
+- On STDIO, a cancellation directly after the call is no longer lost.
+
 ## [0.5.1] - 2026-12-17
 
 Security fix: the host no longer opens files or URLs that a tool schema refers to. We recommend the update to everyone who uses remote MCP servers, Legacy STDIO bridges or components from others. Installed components do not need a reinstall.
