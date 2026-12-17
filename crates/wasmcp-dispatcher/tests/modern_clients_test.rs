@@ -34,6 +34,17 @@ fn block_on<F: Future>(fut: F) -> F::Output {
         .block_on(fut)
 }
 
+/// Few bytes on the wire, but a path of 100 kB for each of 5000 annotations.
+fn many_annotations() -> Value {
+    let leaves: serde_json::Map<String, Value> = (0..5000)
+        .map(|i| {
+            let leaf = json!({ "type": "string", "x-mcp-header": format!("h{i}") });
+            (i.to_string(), leaf)
+        })
+        .collect();
+    json!({ "n".repeat(100_000): { "type": "object", "properties": leaves } })
+}
+
 fn tools() -> Value {
     let tool = |name: &str, properties: Value| {
         json!({
@@ -84,6 +95,11 @@ fn tools() -> Value {
             })
         ),
         tool(
+            "bad_list",
+            json!([{ "type": "string", "x-mcp-header": "A" }])
+        ),
+        tool("bad_many", many_annotations()),
+        tool(
             "bad_place",
             json!({
                 "a": { "type": "array", "items": { "type": "string", "x-mcp-header": "A" } }
@@ -98,6 +114,8 @@ enum Kind {
     Modern,
     Answer(u16, &'static str),
     Silent,
+    /// Closes the connection without an answer.
+    Close,
 }
 
 struct Request {
@@ -169,6 +187,7 @@ async fn answer(State(server): State<Server>, headers: HeaderMap, body: String) 
                 let status = StatusCode::from_u16(status).expect("status");
                 return (status, text).into_response();
             }
+            Kind::Close => std::panic::resume_unwind(Box::new(())),
             Kind::Silent => {
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 json!({})
@@ -179,7 +198,10 @@ async fn answer(State(server): State<Server>, headers: HeaderMap, body: String) 
             let body = json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
             return ([("mcp-session-id", "s1")], body).into_response();
         }
-        "tools/list" => json!({ "tools": tools() }),
+        "tools/list" => {
+            let body = json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tools() } });
+            return ([("mcp-session-id", "s2")], body.to_string()).into_response();
+        }
         "tools/call" => match params["arguments"]["mode"].as_str() {
             Some("slow") => {
                 tokio::time::sleep(Duration::from_secs(30)).await;
@@ -190,6 +212,22 @@ async fn answer(State(server): State<Server>, headers: HeaderMap, body: String) 
                 "inputRequests": { "q": { "method": "elicitation/create" } }
             }),
             Some("strange") => json!({ "resultType": "later", "content": [] }),
+            Some("sse") => {
+                let body = json!({ "jsonrpc": "2.0", "id": id, "result": {
+                    "content": [{ "type": "text", "text": "streamed" }]
+                }});
+                let pretty = serde_json::to_string_pretty(&body).expect("json");
+                let data = pretty.replace('\n', "\ndata: ");
+                let text = format!(
+                    ": comment\n\ndata:{{\"method\":\"notifications/progress\"}}\n\nevent: message\ndata: {data}\n\n"
+                );
+                return ([("content-type", "text/event-stream")], text).into_response();
+            }
+            Some("unknown") => {
+                let error = json!({ "code": -32601, "message": "unknown" });
+                let body = json!({ "jsonrpc": "2.0", "id": id, "error": error });
+                return (StatusCode::NOT_FOUND, body.to_string()).into_response();
+            }
             Some("refuse") => {
                 let error = json!({ "code": -32020, "message": "Header mismatch" });
                 let body = json!({ "jsonrpc": "2.0", "id": id, "error": error });
@@ -303,6 +341,8 @@ fn test_modern_http_server() {
             server.methods(),
             ["server/discover", "tools/list", "tools/call"]
         );
+        let streamed = fx.echo(json!({ "mode": "sse" })).await;
+        assert_eq!(streamed, Ok("streamed".to_owned()));
         for request in server.seen.lock().expect("seen").iter() {
             let (headers, meta) = (&request.headers, &request.body["params"]["_meta"]);
             assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
@@ -331,6 +371,8 @@ fn test_http_fallback() {
             Kind::Answer(404, NOT_FOUND),
             Kind::Answer(400, ""),
             Kind::Answer(400, "no session"),
+            Kind::Answer(200, "<html>"),
+            Kind::Close,
             Kind::Answer(200, r#"{"jsonrpc":"2.0","id":1,"result":{}}"#),
             Kind::Answer(400, DUAL),
             Kind::Answer(200, LEGACY_LIST),
@@ -356,14 +398,15 @@ fn test_http_fallback() {
                 assert!(request.body["params"].get("_meta").is_none());
             }
             // Legacy servers do not know the annotation, so no tool is left out.
-            assert_eq!(fx.tool_names().len(), 9);
+            assert_eq!(fx.tool_names().len(), 11);
         }
 
         const FUTURE: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"v","data":{"supported":["2099-01-01"]}}}"#;
         const MISMATCH: &str =
             r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"headers"}}"#;
-        for text in [FUTURE, MISMATCH] {
-            let (server, host) = Server::start(Kind::Answer(400, text)).await;
+        const ASKS: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","supportedVersions":["2026-07-28"]}}"#;
+        for (status, text) in [(400, FUTURE), (400, MISMATCH), (200, ASKS)] {
+            let (server, host) = Server::start(Kind::Answer(status, text)).await;
             let fx = Fixture::new(host).await;
             assert!(fx.tool_names().is_empty());
             assert_eq!(server.methods(), ["server/discover"]);
@@ -463,14 +506,20 @@ fn test_invalid_annotations() {
             .filter(|e| e.status == "remote_tool_rejected")
             .filter_map(|e| e.tool.as_deref())
             .collect();
-        assert_eq!(rejected.len(), 8, "{rejected:?}");
+        assert_eq!(rejected.len(), 10, "{rejected:?}");
         assert!(rejected.iter().all(|name| name.starts_with("bad_")));
     });
 }
 
 const STDIO_SERVER: &str = r#"
-import json, sys
+import json, os, sys, time
 mode, log = sys.argv[1], open(sys.argv[2], "a")
+with open(sys.argv[2] + ".pids", "a") as pids:
+    pids.write(f"{os.getpid()}\n")
+if mode == "deaf":
+    os.close(0)
+if mode in ("deaf", "hang"):
+    time.sleep(60)
 for line in sys.stdin:
     req = json.loads(line)
     method, rid = req["method"], req.get("id")
@@ -486,6 +535,8 @@ for line in sys.stdin:
             reply(error={"code": -32602, "message": "not initialized"})
         elif mode == "future":
             reply(error={"code": -32022, "message": "v", "data": {"supported": ["2099-01-01"]}})
+        elif mode == "flood":
+            print("x" * 5_000_000, flush=True)
         elif mode == "exit":
             sys.exit(1)
         elif mode == "error_exit":
@@ -546,6 +597,11 @@ impl Stdio {
             .collect()
     }
 
+    fn pids(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.dir.path().join("log.pids")).expect("pids");
+        text.lines().map(str::to_owned).collect()
+    }
+
     fn methods(&self) -> Vec<String> {
         let seen = self.seen();
         seen.iter()
@@ -598,6 +654,34 @@ fn test_stdio_servers() {
     });
 }
 
+fn is_running(pid: &str) -> bool {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "stat=", "-p", pid])
+        .output()
+        .expect("ps");
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    !state.is_empty() && !state.starts_with('Z')
+}
+
+// mcp-modern-clients AC-5: no process stays behind, and an oversized frame causes no restart
+#[test]
+fn test_stdio_processes_end() {
+    block_on(async {
+        for (mode, starts) in [("deaf", 2), ("hang", 1), ("flood", 1), ("exit", 2)] {
+            let (server, mut host) = Stdio::new(mode);
+            if let Some(config) = host.legacy_stdio.get_mut("up") {
+                config.discovery_timeout_ms = 3000;
+            }
+            let fx = Fixture::new(host).await;
+            assert_eq!(fx.tool_names().is_empty(), mode != "exit", "{mode}");
+            drop(fx);
+            let pids = server.pids();
+            assert_eq!(pids.len(), starts, "{mode}");
+            wait_for(mode, || !pids.iter().any(|pid| is_running(pid))).await;
+        }
+    });
+}
+
 // mcp-modern-clients AC-6: cancelling closes the HTTP request; over STDIO it is a notification
 #[test]
 fn test_cancellation() {
@@ -633,6 +717,7 @@ fn test_results_and_errors() {
             ("ask", "INPUT_REQUIRED_UNSUPPORTED"),
             ("strange", "REMOTE_PROTOCOL_ERROR"),
             ("refuse", "REMOTE_JSONRPC_ERROR"),
+            ("unknown", "REMOTE_JSONRPC_ERROR"),
         ] {
             let result = fx.echo(json!({ "mode": mode })).await;
             assert_eq!(result, Err((code.to_owned(), false)), "{mode}");

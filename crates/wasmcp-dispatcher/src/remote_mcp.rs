@@ -147,7 +147,10 @@ pub struct RemoteMcpClient {
 /// Error of a JSON-RPC POST to the remote server.
 #[derive(Debug)]
 enum PostError {
+    /// The request could not be sent.
     Transport(String),
+    /// The connection ended before the response was complete.
+    Interrupted(String),
     /// An HTTP error status; the text names status and body.
     Status(String),
     /// A response that is no JSON-RPC message.
@@ -159,7 +162,9 @@ enum PostError {
 impl fmt::Display for PostError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Transport(msg) | Self::Status(msg) | Self::Body(msg) => f.write_str(msg),
+            Self::Transport(msg) | Self::Interrupted(msg) | Self::Status(msg) | Self::Body(msg) => {
+                f.write_str(msg)
+            }
             Self::FrameTooLarge(max) => write!(
                 f,
                 "remote MCP response larger than max_frame_bytes ({max}); the response was dropped"
@@ -243,8 +248,9 @@ impl RemoteMcpClient {
         let budget = Duration::from_millis(self.config.discovery_timeout_ms / 2);
         match tokio::time::timeout(budget, probe).await {
             Ok(Ok(response)) => Ok(modern::detect_era(&response)),
-            // An answer that is no JSON-RPC, or none in time.
-            Ok(Err(PostError::Status(_) | PostError::Body(_))) | Err(_) => Ok(Era::Legacy),
+            // An answer that is no JSON-RPC, or none (in time).
+            Ok(Err(PostError::Status(_) | PostError::Body(_) | PostError::Interrupted(_)))
+            | Err(_) => Ok(Era::Legacy),
             Ok(Err(err)) => Err(err.to_string()),
         }
     }
@@ -584,6 +590,12 @@ impl RemoteMcpClient {
             val.set_sensitive(true);
             headers.insert(AUTHORIZATION, val);
         }
+        Ok(headers)
+    }
+
+    /// The headers with the session that `initialize` returned.
+    fn build_legacy_headers(&self) -> Result<HeaderMap, String> {
+        let mut headers = self.build_headers()?;
         if let Ok(guard) = self.session_id.lock()
             && let Some(sid) = guard.as_deref()
             && let Ok(val) = HeaderValue::from_str(sid)
@@ -594,7 +606,7 @@ impl RemoteMcpClient {
     }
 
     async fn post_notification(&self, payload: &Value) -> Result<(), String> {
-        let headers = self.build_headers()?;
+        let headers = self.build_legacy_headers()?;
         let resp = self
             .http
             .post(&self.config.url)
@@ -652,7 +664,7 @@ impl RemoteMcpClient {
     }
 
     async fn post_jsonrpc(&self, payload: &Value) -> Result<(Value, Option<String>), PostError> {
-        let reply = self.post(self.build_headers()?, payload).await?;
+        let reply = self.post(self.build_legacy_headers()?, payload).await?;
         if !reply.status.is_success() {
             return Err(reply.status_error());
         }
@@ -667,7 +679,14 @@ impl RemoteMcpClient {
             .json(payload)
             .send()
             .await
-            .map_err(|e| format!("HTTP request failed: {e}"))?;
+            .map_err(|e| {
+                let msg = format!("HTTP request failed: {e}");
+                if e.is_connect() {
+                    PostError::Transport(msg)
+                } else {
+                    PostError::Interrupted(msg)
+                }
+            })?;
 
         let status = resp.status();
         let session = resp
@@ -686,7 +705,7 @@ impl RemoteMcpClient {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(BodyError::TooLarge { max }) => return Err(PostError::FrameTooLarge(max)),
             Err(BodyError::Read(e)) => {
-                return Err(PostError::Transport(format!(
+                return Err(PostError::Interrupted(format!(
                     "failed reading HTTP body: {e}"
                 )));
             }
@@ -725,15 +744,21 @@ impl Reply {
     }
 }
 
+/// The last JSON-RPC response in an SSE stream. The `data` lines of one event belong together.
 fn parse_last_sse_jsonrpc_response(sse_body: &str) -> Option<Value> {
     let mut last_response = None;
-    for line in sse_body.lines() {
-        let trimmed = line.trim();
-        if let Some(data) = trimmed.strip_prefix("data:")
-            && let Ok(val) = serde_json::from_str::<Value>(data.trim())
-            && (val.get("result").is_some() || val.get("error").is_some())
-        {
-            last_response = Some(val);
+    let mut data = String::new();
+    for line in sse_body.lines().chain([""]) {
+        if let Some(text) = line.strip_prefix("data:") {
+            data.push_str(text);
+            data.push('\n');
+        } else if line.is_empty() {
+            if let Ok(val) = serde_json::from_str::<Value>(&data)
+                && (val.get("result").is_some() || val.get("error").is_some())
+            {
+                last_response = Some(val);
+            }
+            data.clear();
         }
     }
     last_response

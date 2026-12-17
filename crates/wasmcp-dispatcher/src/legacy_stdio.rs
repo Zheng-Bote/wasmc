@@ -164,9 +164,8 @@ type PendingMap = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String
 pub struct LegacyStdioClient {
     name: String,
     config: LegacyStdioServerConfig,
-    /// Kept alive for the lifetime of the client (`kill_on_drop(true)` prevents orphan children);
-    /// shared with the stdout reader, which kills it on an oversized frame (ADR 0011).
-    _child: Arc<tokio::sync::Mutex<Child>>,
+    /// Killed when the client is dropped; shared with the stdout reader, which kills it on an oversized frame (ADR 0011).
+    child: Arc<tokio::sync::Mutex<Child>>,
     /// Why the bridge was terminated by the host, if it was.
     terminated: Arc<Mutex<Option<String>>>,
     stdin: tokio::sync::Mutex<ChildStdin>,
@@ -175,6 +174,17 @@ pub struct LegacyStdioClient {
     exited: Arc<AtomicBool>,
     /// Whether the server speaks `2026-07-28`; otherwise it was started with `initialize`.
     modern: AtomicBool,
+}
+
+/// The task that reads stdout holds the child as well and ends only with the process, so
+/// `kill_on_drop` alone would leave it running.
+impl Drop for LegacyStdioClient {
+    fn drop(&mut self) {
+        // If the lock is taken, the reader is killing the process already.
+        if let Ok(mut child) = self.child.try_lock() {
+            let _ = child.start_kill();
+        }
+    }
 }
 
 /// Why discovery failed.
@@ -447,7 +457,7 @@ impl LegacyStdioClient {
         Ok(Arc::new(Self {
             name: name.to_owned(),
             config: config.clone(),
-            _child: child,
+            child,
             terminated,
             stdin: tokio::sync::Mutex::new(stdin),
             pending,

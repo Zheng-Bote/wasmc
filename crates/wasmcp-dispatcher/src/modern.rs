@@ -1,6 +1,8 @@
 //! MCP `2026-07-28` as a client: version detection, request metadata, `Mcp-Param-*` headers and
 //! result types (ADR 0016 decision 9).
 
+use std::sync::Arc;
+
 use reqwest::header::HeaderName;
 use serde_json::{Map, Value, json};
 use wasmcp_runtime::RuntimeError;
@@ -14,6 +16,9 @@ const ERR_MISSING_CAPABILITY: i64 = -32021;
 const ERR_UNSUPPORTED_VERSION: i64 = -32022;
 
 const ANNOTATION: &str = "x-mcp-header";
+/// More headers than this would not pass a usual HTTP server; it also bounds the work for a
+/// schema from an untrusted server.
+const MAX_PARAM_HEADERS: usize = 64;
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 /// What the answer to `server/discover` says about a server.
@@ -27,6 +32,9 @@ pub(crate) enum Era {
 
 pub(crate) fn detect_era(response: &Value) -> Era {
     if let Some(versions) = response.pointer("/result/supportedVersions") {
+        if let Err(err) = check_result_type(&response["result"], "PROTOCOL_ERROR") {
+            return Era::Refused(format!("server/discover: {err}"));
+        }
         return match common_era(versions) {
             Some(era) => era,
             None => Era::Refused(format!("no common MCP version; the server has {versions}")),
@@ -108,7 +116,7 @@ fn refused(code: &str, message: String) -> RuntimeError {
 #[derive(Debug, Clone)]
 pub(crate) struct ParamHeader {
     header: HeaderName,
-    path: Vec<String>,
+    path: Vec<Arc<str>>,
 }
 
 /// Reads the `x-mcp-header` annotations of an input schema; `Err` if one breaks the rules, and
@@ -122,7 +130,7 @@ pub(crate) fn param_headers(schema: &Value) -> Result<Vec<ParamHeader>, String> 
 /// `path` leads to `schema` through `properties` only; elsewhere no annotation is allowed.
 fn collect(
     schema: &Value,
-    mut path: Option<&mut Vec<String>>,
+    mut path: Option<&mut Vec<Arc<str>>>,
     found: &mut Vec<ParamHeader>,
 ) -> Result<(), String> {
     let object = match schema {
@@ -137,17 +145,20 @@ fn collect(
             .as_deref()
             .filter(|path| !path.is_empty())
             .ok_or_else(|| format!("`{ANNOTATION}` {annotation} is not on a plain property"))?;
+        if found.len() == MAX_PARAM_HEADERS {
+            return Err(format!("more than {MAX_PARAM_HEADERS} `{ANNOTATION}`"));
+        }
         found.push(param_header(object, annotation, path, found)?);
     }
     for (keyword, value) in object {
         match keyword.as_str() {
             // Data, not schemas.
             ANNOTATION | "const" | "enum" | "default" | "examples" => {}
-            "properties" => {
+            "properties" if value.is_object() => {
                 for (name, property) in value.as_object().into_iter().flatten() {
                     match path.as_deref_mut() {
                         Some(path) => {
-                            path.push(name.clone());
+                            path.push(Arc::from(name.as_str()));
                             collect(property, Some(path), found)?;
                             path.pop();
                         }
@@ -164,7 +175,7 @@ fn collect(
 fn param_header(
     property: &Map<String, Value>,
     annotation: &Value,
-    path: &[String],
+    path: &[Arc<str>],
     found: &[ParamHeader],
 ) -> Result<ParamHeader, String> {
     let header = annotation
@@ -200,7 +211,7 @@ impl ParamHeader {
     ) -> Result<Option<(HeaderName, String)>, RuntimeError> {
         let mut argument = arguments;
         for key in &self.path {
-            argument = argument.get(key).unwrap_or(&Value::Null);
+            argument = argument.get(&**key).unwrap_or(&Value::Null);
         }
         let text = match argument {
             Value::Null => return Ok(None),

@@ -27,17 +27,17 @@ The first request is `server/discover` with `2026-07-28`, on both transports, be
 | No common version, `-32020`, `-32021`, or `-32022` although the error names `2026-07-28` | refused; the server is skipped with the reason |
 | Anything else, or no answer | `initialize` |
 
-The version is a property of the server and kept until `wasmcp` ends. A failed connection or an oversized response ends discovery at once.
+The version is a property of the server and kept until `wasmcp` ends. If no connection can be made or a response is oversized, discovery ends at once; a connection that closes without an answer counts as no answer. A `server/discover` result that is not `complete` is refused.
 
 The detection may take half of `discovery_timeout_ms`, so `initialize` keeps the other half. A silent legacy server therefore starts later than before; a slow modern-only server needs a higher `discovery_timeout_ms`.
 
-Some legacy STDIO servers exit if the first message is not `initialize`. If the connection is lost before the server was found to be modern, the process is started once more and `initialize` is the first message. An oversized frame does not cause a restart (ADR 0011).
+Some legacy STDIO servers exit if the first message is not `initialize`. If the connection is lost before the server was found to be modern, the process is started once more and `initialize` is the first message. An oversized frame does not cause a restart (ADR 0011). A process is killed as soon as its client is dropped, so neither a restart nor a timeout leaves one behind.
 
 ## 2. Modern HTTP requests — AC-1, AC-3, AC-4
 
 Headers are built from the same values as the body. `Mcp-Session-Id` is neither sent nor stored. Values that are not plain visible ASCII, have outer blanks or look like `=?base64?…?=` are sent as Base64.
 
-At discovery, the annotations of each tool are read once and checked: a header token, unique without regard to case, on a `string`, `integer` or `boolean` (also combined with `null`), reachable only through `properties`. The data keywords `const`, `enum`, `default` and `examples` are not searched. A tool that breaks a rule is left out and reported as `remote_tool_rejected`.
+At discovery, the annotations of each tool are read once and checked: a header token, unique without regard to case, on a `string`, `integer` or `boolean` (also combined with `null`), reachable only through `properties`. The data keywords `const`, `enum`, `default` and `examples` are not searched. A tool may have at most 64 annotations; this bounds the work for a schema that we do not trust. A tool that breaks a rule is left out and reported as `remote_tool_rejected`.
 
 Integers are sent in their usual spelling (`42.0` becomes `42`). A value that does not fit its annotation or the range of ±(2^53−1) is refused before anything is sent.
 
