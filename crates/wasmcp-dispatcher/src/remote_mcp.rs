@@ -361,6 +361,7 @@ impl RemoteMcpClient {
                 match modern::param_headers(item.get("inputSchema").unwrap_or(&Value::Null)) {
                     Ok(found) => param_headers = found,
                     Err(reason) => {
+                        review.offered(remote_name);
                         discovery.rejected.push((remote_name.to_owned(), reason));
                         continue;
                     }

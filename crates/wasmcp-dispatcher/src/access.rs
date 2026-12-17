@@ -62,10 +62,15 @@ impl<'a> AccessReview<'a> {
         }
     }
 
+    /// Notes that the server offers `tool`, also if it is left out for another reason.
+    pub(crate) fn offered(&mut self, tool: &str) {
+        self.unmatched.remove(tool);
+    }
+
     /// The level of `tool`, for which the server claims `claimed`.
     pub(crate) fn level(&mut self, tool: &str, claimed: AccessLevel) -> AccessLevel {
+        self.offered(tool);
         if let Some(level) = self.rules.access_levels.get(tool) {
-            self.unmatched.remove(tool);
             *level
         } else if self.rules.trust_annotations || claimed > AccessLevel::ReadOnly {
             claimed

@@ -41,7 +41,15 @@ fn tools() -> Value {
 async fn mcp(Json(body): Json<Value>) -> Json<Value> {
     let result = match body["method"].as_str() {
         Some("server/discover") => json!({ "supportedVersions": ["2026-07-28"] }),
-        Some("tools/list") => json!({ "tools": tools() }),
+        Some("tools/list") => {
+            let mut tools = tools();
+            // Offered, but left out because of the invalid annotation.
+            let property = json!({ "type": "string", "x-mcp-header": "a b" });
+            let schema = json!({ "type": "object", "properties": { "x": property } });
+            let broken = json!({ "name": "broken", "inputSchema": schema });
+            tools.as_array_mut().expect("array").push(broken);
+            json!({ "tools": tools })
+        }
         _ => json!({ "content": [{ "type": "text", "text": "done" }] }),
     };
     Json(json!({ "jsonrpc": "2.0", "id": body["id"], "result": result }))
@@ -290,6 +298,10 @@ fn test_telemetry_at_startup() {
             let settings = format!(
                 "max_access_level = \"read_only\"\n[{kind}.up.access_levels]\nlook = \"read_only\"\ngone = \"read_only\""
             );
+            let settings = match kind {
+                "remote_mcp" => format!("{settings}\nbroken = \"read_only\""),
+                _ => settings,
+            };
             let fx = Fixture::start(&config(kind, &settings).await, None)
                 .await
                 .expect(kind);
@@ -298,7 +310,7 @@ fn test_telemetry_at_startup() {
             assert!(ignored.contains("`purge`"), "{ignored}");
             assert!(!ignored.contains("`look`") && !ignored.contains("`wipe`"));
             let unmatched = fx.warning("access_levels_unmatched").expect(kind);
-            assert!(unmatched.contains("`gone`") && !unmatched.contains("`look`"));
+            assert!(unmatched.ends_with(": `gone`"), "{unmatched}");
         }
     });
 }

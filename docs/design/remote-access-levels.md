@@ -31,6 +31,10 @@ The effective level is set during discovery, before `max_access_level` of the co
 
 A profile that names a tool above its `max_access_level` in `enabled_tools` does not load. This is the existing rule; the error names tool and level.
 
+`idempotentHint` and `openWorldHint` of other MCP servers are passed on as they are, also without trust. `wasmcp` bases no decision on them, and for our clients they are hints of an MCP server like any other.
+
+The rule covers tools that stand for one tool or skill of another server. `a2a_send_message` is our own `mutating` tool; its free message can cause anything at the agent, with or without the name of a skill. Whether it needs the level of the named skill or an approval is a separate decision.
+
 ## 3. Telemetry — AC-5
 
 Two `WARN` events per server, not per tool, so that a server with many tools does not flood the log: `access_claims_ignored` and `access_levels_unmatched`. The message lists the names.
