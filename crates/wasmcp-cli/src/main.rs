@@ -46,7 +46,7 @@ struct Cli {
     command: Commands,
 }
 
-/// MCP server transport selection (`stdio` default, `http` for Streamable HTTP 2025-11-25).
+/// MCP server transport selection (`stdio` default, `http` for Streamable HTTP).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum TransportMode {
     Stdio,
@@ -55,7 +55,7 @@ enum TransportMode {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Start the MCP JSON-RPC 2.0 server (STDIO default or Streamable HTTP 2025-11-25).
+    /// Start the MCP JSON-RPC 2.0 server (STDIO default or Streamable HTTP).
     Serve {
         /// Active Agent Profile name (resolved from <registry>/profiles/*.toml).
         #[arg(long)]

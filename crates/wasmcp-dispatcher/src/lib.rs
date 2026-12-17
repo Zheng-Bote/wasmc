@@ -997,6 +997,16 @@ impl Dispatcher {
         }
     }
 
+    /// The tool `name`, if `list_tools` would return it; without copying the catalog.
+    #[must_use]
+    pub fn find_tool(&self, name: &str) -> Option<&RegisteredTool> {
+        let read_only = self.is_read_only_mode();
+        self.visible_tools.iter().find(|entry| {
+            entry.metadata.name == name
+                && (!read_only || entry.metadata.access_level == AccessLevel::ReadOnly)
+        })
+    }
+
     /// Subscribes to catalog change notifications (used for MCP `notifications/tools/list_changed`).
     #[must_use]
     pub fn subscribe_tools_changed(&self) -> broadcast::Receiver<()> {

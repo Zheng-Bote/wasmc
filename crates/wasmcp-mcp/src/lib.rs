@@ -7,6 +7,7 @@ mod calls;
 pub mod exposure;
 pub mod http;
 pub mod limits;
+mod mirror;
 mod modern;
 
 use std::io;
@@ -373,8 +374,8 @@ impl McpServer {
                         }
 
                         let mut response = build_tool_call_response(req_id, outcome);
-                        if modern && let Some(result) = response.get_mut("result") {
-                            *result = modern::complete(result.take());
+                        if modern {
+                            response = modern::complete_response(response);
                         }
                         send(&response);
                     });

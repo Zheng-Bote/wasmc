@@ -8,9 +8,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **MCP `2026-07-28` over STDIO (`crates/wasmcp-mcp`, ADR 0016):**
+- **MCP `2026-07-28` over STDIO and Streamable HTTP (`2026-07-28` and `2025-11-25` side by side, `crates/wasmcp-mcp`, ADR 0016):**
   - `wasmcp serve` answers `server/discover` and serves requests that carry protocol version and client capabilities in `_meta`. Claude Code and OpenCode use the new version without configuration; clients that use `initialize` keep working as before.
-  - Streamable HTTP and connections to other MCP servers still use the versions up to `2025-11-25`.
+  - Over HTTP, the new version has no session: `Mcp-Session-Id` is ignored. Without `session_id`, the `memory` tools of such clients share the namespace `default`; before, each HTTP session had its own.
+  - `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` headers must match the body; otherwise the request is refused with HTTP 400 and `-32020`. GET and DELETE with the new version get HTTP 405.
+  - Connections to other MCP servers still use the versions up to `2025-11-25`.
 
 ### Security
 
@@ -21,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - `notifications/tools/list_changed` is sent over STDIO only after `initialize`.
+- MCP over HTTP, the A2A gateway and the Admin API refuse a request if any of several `Origin` headers is not allowed or not readable. MCP over HTTP reads the body only after authentication.
 - **Behaviour change:** over HTTP, `notifications/cancelled` without `Mcp-Session-Id` has no effect.
 - Remote MCP servers and A2A agents receive a request id that is unique per call instead of the id of the client.
 - `Dispatcher::cancel_request` is replaced by `Dispatcher::invoke_with_cancel`.

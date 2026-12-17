@@ -18,7 +18,7 @@ use wasmcp_policy::{
 use wasmcp_telemetry::{TelemetrySink, resource_limit_event};
 
 use crate::auth::bearer_matches;
-use crate::http::is_origin_allowed;
+use crate::http::has_untrusted_origin;
 use crate::{ERR_SESSION_INVALID, MAX_REQUEST_BODY_BYTES, jsonrpc_error};
 
 /// HTTP header carrying a short-TTL scoped session token issued by `AdminServer` (`POST /sessions`).
@@ -179,9 +179,7 @@ pub(crate) fn extract_and_validate_session(
 }
 
 fn check_admin_origin(headers: &HeaderMap, config: &AdminConfig) -> Option<Response> {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
-        && !is_origin_allowed(origin, &config.allowed_origins)
-    {
+    if has_untrusted_origin(headers, &config.allowed_origins) {
         return Some(
             (
                 StatusCode::FORBIDDEN,
