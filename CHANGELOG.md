@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-17
+
+Security fix: the host no longer opens files or URLs that a tool schema refers to. We recommend the update to everyone who uses remote MCP servers, Legacy STDIO bridges or components from others. Installed components do not need a reinstall.
+
 ### Security
 
 - **No External References in Tool Schemas (`Cargo.toml`, `crates/wasmcp-policy`, `crates/wasmcp-runtime`):**
