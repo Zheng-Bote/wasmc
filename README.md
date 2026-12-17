@@ -43,7 +43,7 @@ Local STDIO MCP servers often run as full-privilege Python, Node.js, Go, or shel
 - **Capability sandboxing:** Deny-by-default WASI Preview 2 permissions: workspace-scoped filesystem preopens, component-scoped `/state`, host-allowlisted outbound network via `wasmcp:http` with raw WASI sockets denied, host-enforced read-only-by-default SQLite and PostgreSQL with opt-in write modes, and no process execution.
 - **Portable components:** Language-independent WebAssembly Components (`*.wasm`, verified in Rust and TypeScript), pinned by SHA-256 and manifest digests and AOT-cached (`*.cwasm`), with optional Wasmtime Instance Pooling (`--pooling`).
 - **Runtime-enforced roles and guardrails:** Agent Profiles (`enabled_tools` / `disabled_tools`, `max_access_level`), the global read-only kill switch (`--read-only-mode`), per-tool circuit breakers and rate limiters, tool shadowing (`--shadow`), JSON Schema validation that rejects unknown parameters, `max_output_bytes` truncation, and out-of-band HITL approvals bound to the execution mode.
-- **Multi-backend federation:** Serve local WASM components, remote Streamable HTTP MCP servers (`[remote_mcp.*]`), host-authorized legacy Python/Node STDIO MCP servers (`[legacy_stdio.*]`), and remote A2A peers (`[remote_a2a.*]`) through one MCP STDIO or Streamable HTTP (`2025-11-25`) endpoint, plus the A2A gateway.
+- **Multi-backend federation:** Serve local WASM components, remote Streamable HTTP MCP servers (`[remote_mcp.*]`), host-authorized legacy Python/Node STDIO MCP servers (`[legacy_stdio.*]`), and remote A2A peers (`[remote_a2a.*]`) through one MCP STDIO or Streamable HTTP (`2026-07-28` and `2025-11-25`) endpoint, plus the A2A gateway.
 - **Observability:** Structured, trace/span-correlated JSON telemetry on `stderr` (leaving `stdout` for STDIO JSON-RPC 2.0 frames), with automatic redaction of registered secrets and credential patterns.
 
 ---
@@ -55,7 +55,7 @@ Each tool invocation flows downward through isolated layers. Local WASM componen
 ```mermaid
 flowchart TD
     Client["MCP Client / Peer A2A Agent / Admin Control Plane"]
-    MCP["crates/wasmcp-mcp<br/>MCP (STDIO & Streamable HTTP 2025-11-25) · A2A Gateway · Admin API (/sessions, /approvals)"]
+    MCP["crates/wasmcp-mcp<br/>MCP (STDIO & Streamable HTTP) · A2A Gateway · Admin API (/sessions, /approvals)"]
     Policy["crates/wasmcp-policy<br/>Profiles · Topologies · Sessions · Circuit Breaker · Rate Limit · Shadow · Schema · HITL · Resource limits"]
     Dispatch["crates/wasmcp-dispatcher<br/>Unified Catalog (Local Tool/Agent, Remote MCP, Legacy STDIO, Remote A2A + Lifecycle)"]
     Runtime["crates/wasmcp-runtime<br/>Wasmtime 51.0.1 (On-Demand/Pooling) · ABI 0.3.0/0.4.0 · SHA-256 + Ed25519 · Fresh Store · WASI Preview 2 · SQLite, PostgreSQL & HTTP"]
@@ -230,7 +230,7 @@ npm --prefix components/ref-ts ci && npm --prefix components/ref-ts run build
 ./target/release/wasmcp call git_status --input '{}' --workspace .
 ./target/release/wasmcp call save_memory --input '{"key":"k","value":"v"}' --session-id demo --shadow
 
-# 4. Launch MCP server over STDIO (default; MCP 2026-07-28 and older) or Streamable HTTP 2025-11-25
+# 4. Launch MCP server over STDIO (default) or Streamable HTTP (both MCP 2026-07-28 and older)
 ./target/release/wasmcp serve --workspace .
 ./target/release/wasmcp serve --transport http --host 127.0.0.1 --port 8080 --workspace . --pooling
 ```
@@ -477,7 +477,7 @@ The host runs components of `wasmcp:tool@0.4.0` (`wit/wasmcp-tool.wit`) and the 
 │   └── wasmcp-program.wit    # wasmcp:program@0.1.0 operator-configured programs host interface
 ├── crates/
 │   ├── wasmcp-cli/           # `wasmcp` CLI (serve, call, install, remove, list, info, validate, doctor, approvals, secrets, keygen, sign)
-│   ├── wasmcp-mcp/           # MCP STDIO & Streamable HTTP (2025-11-25), A2A Gateway, Admin & Session API, local approval IPC
+│   ├── wasmcp-mcp/           # MCP STDIO & Streamable HTTP, A2A Gateway, Admin & Session API, local approval IPC
 │   ├── wasmcp-policy/        # Profiles, topologies, sessions, circuit breakers, rate limits, shadowing, schema, HITL approvals, host resource limits
 │   ├── wasmcp-dispatcher/    # Unified catalog (local WASM tool/agent, remote MCP, legacy STDIO, remote A2A) and routing
 │   ├── wasmcp-runtime/       # Wasmtime 51.0.1 (on-demand & pooling), tool ABI 0.3.0/0.4.0, SHA-256 + Ed25519, WASI Preview 2, SQLite/PostgreSQL/HTTP, risk classes
@@ -585,7 +585,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Next
 
-- **MCP `2026-07-28` specification migration (issue #68, ADR 0016)** — the STDIO server supports `server/discover` and per-request metadata next to `initialize` (unreleased). Streamable HTTP and the connections to other MCP servers follow.
+- **MCP `2026-07-28` specification migration (issue #68, ADR 0016)** — the STDIO and HTTP servers support `server/discover` and per-request metadata next to `initialize` (unreleased). The connections to other MCP servers follow.
 
 ### Later
 

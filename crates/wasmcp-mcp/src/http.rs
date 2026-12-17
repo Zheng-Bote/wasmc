@@ -31,11 +31,11 @@ use crate::{
     ERR_METHOD_NOT_FOUND, ERR_PARSE, ERR_RESOURCE_LIMIT, ERR_SESSION_INVALID,
     MAX_REQUEST_BODY_BYTES, build_initialize_result, build_progress_notification,
     build_tool_call_response, build_tools_list_changed_notification, build_tools_list_result,
-    extract_progress_token, generate_session_id, jsonrpc_error, jsonrpc_result,
+    extract_progress_token, generate_session_id, jsonrpc_error, jsonrpc_result, modern,
     normalize_request_id, requested_session_id,
 };
 
-/// Configuration for the MCP `2025-11-25` Streamable HTTP server.
+/// Configuration for the MCP Streamable HTTP server.
 #[derive(Clone, Default)]
 pub struct StreamableHttpConfig {
     /// Additional allowed `Origin` headers beyond localhost (`localhost`, `127.0.0.1`, `[::1]`).
@@ -69,6 +69,24 @@ impl StreamableHttpConfig {
     }
 }
 
+/// The code of our session error in the era of the request, as far as the headers tell.
+fn session_error_code(headers: &HeaderMap) -> i64 {
+    if modern::has_modern_header(headers) {
+        modern::ERR_MODERN_SESSION_INVALID
+    } else {
+        ERR_SESSION_INVALID
+    }
+}
+
+/// The error for a message that was not read, so its id is unknown.
+fn unread_error(headers: &HeaderMap, code: i64, message: &str) -> Json<Value> {
+    Json(if modern::has_modern_header(headers) {
+        modern::error_without_id(code, message)
+    } else {
+        jsonrpc_error(Value::Null, code, message)
+    })
+}
+
 /// Bearer check (ADR 0003 decision 2): `401` + JSON-RPC error without echoing the token.
 fn check_mcp_bearer(headers: &HeaderMap, config: &StreamableHttpConfig) -> Option<Response> {
     let expected = config.configured_bearer()?;
@@ -78,11 +96,11 @@ fn check_mcp_bearer(headers: &HeaderMap, config: &StreamableHttpConfig) -> Optio
     Some(
         (
             StatusCode::UNAUTHORIZED,
-            Json(jsonrpc_error(
-                Value::Null,
-                ERR_SESSION_INVALID,
+            unread_error(
+                headers,
+                session_error_code(headers),
                 "Unauthorized: missing or invalid MCP Bearer token",
-            )),
+            ),
         )
             .into_response(),
     )
@@ -97,7 +115,19 @@ fn check_mcp_session(
     match &config.session_store {
         Some(store) => {
             let allow_bearer_fallback = config.configured_bearer().is_none();
-            extract_and_validate_session(headers, store, allow_bearer_fallback).map(Some)
+            extract_and_validate_session(headers, store, allow_bearer_fallback)
+                .map(Some)
+                .map_err(|legacy| {
+                    if !modern::has_modern_header(headers) {
+                        return legacy;
+                    }
+                    let error = unread_error(
+                        headers,
+                        session_error_code(headers),
+                        "SessionError: missing or invalid scoped session token",
+                    );
+                    (StatusCode::UNAUTHORIZED, error).into_response()
+                })
         }
         None => Ok(None),
     }
@@ -210,7 +240,7 @@ impl Sweep for HttpState {
     }
 }
 
-/// Async MCP `2025-11-25` Streamable HTTP server backed by `Dispatcher`.
+/// Async MCP Streamable HTTP server (`2026-07-28` and older versions) backed by `Dispatcher`.
 #[derive(Debug)]
 pub struct StreamableHttpServer {
     state: Arc<HttpState>,
@@ -377,11 +407,7 @@ async fn handle_post_mcp(
         Err(err) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(jsonrpc_error(
-                    Value::Null,
-                    ERR_PARSE,
-                    &format!("Parse error: {err}"),
-                )),
+                unread_error(&headers, ERR_PARSE, &format!("Parse error: {err}")),
             )
                 .into_response();
         }
@@ -390,11 +416,11 @@ async fn handle_post_mcp(
     let Some(obj) = parsed.as_object() else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(jsonrpc_error(
-                Value::Null,
+            unread_error(
+                &headers,
                 ERR_INVALID_REQUEST,
                 "Invalid Request: expected JSON object",
-            )),
+            ),
         )
             .into_response();
     };
@@ -425,6 +451,29 @@ async fn handle_post_mcp(
     }
 
     let params = obj.get("params").cloned().unwrap_or(Value::Null);
+
+    let modern = modern::has_modern_header(&headers) || modern::is_modern(method, &params);
+    if modern {
+        let Some(req_id) = &id else {
+            // This version defines no client notification over HTTP; a disconnect cancels.
+            return StatusCode::ACCEPTED.into_response();
+        };
+        let tool_schema = |tool: &str| {
+            let tools = state.dispatcher.list_tools();
+            let entry = tools.iter().find(|entry| entry.metadata.name == tool)?;
+            serde_json::from_str(&entry.metadata.input_schema).ok()
+        };
+        if let Err(error) =
+            modern::check_http_request(req_id, &headers, method, &params, tool_schema)
+        {
+            let status = if error["error"]["code"] == ERR_METHOD_NOT_FOUND {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return (status, Json(error)).into_response();
+        }
+    }
 
     // `initialize` allocates a fresh MCP HTTP session and returns `Mcp-Session-Id`.
     if method == "initialize" {
@@ -475,9 +524,10 @@ async fn handle_post_mcp(
             .into_response();
     }
 
-    // Validate `Mcp-Session-Id` if provided.
+    // Validate `Mcp-Session-Id` if provided; modern requests have no session.
     let session_hdr = headers
         .get(MCP_SESSION_ID_HEADER)
+        .filter(|_| !modern)
         .and_then(|v| v.to_str().ok());
     let session: Option<Arc<HttpSession>> = match session_hdr {
         Some(sid) => {
@@ -512,6 +562,13 @@ async fn handle_post_mcp(
     };
 
     match method {
+        "server/discover" => match id {
+            Some(req_id) => {
+                let result = modern::build_discover_result();
+                (StatusCode::OK, Json(jsonrpc_result(req_id, result))).into_response()
+            }
+            None => StatusCode::ACCEPTED.into_response(),
+        },
         "notifications/initialized" => {
             if let Some(sess) = session {
                 sess.initialized.store(true, Ordering::SeqCst);
@@ -534,14 +591,13 @@ async fn handle_post_mcp(
             None => StatusCode::ACCEPTED.into_response(),
         },
         "tools/list" => match id {
-            Some(req_id) => (
-                StatusCode::OK,
-                Json(jsonrpc_result(
-                    req_id,
-                    build_tools_list_result(&state.dispatcher),
-                )),
-            )
-                .into_response(),
+            Some(req_id) => {
+                let mut result = build_tools_list_result(&state.dispatcher);
+                if modern {
+                    result = modern::cacheable(result);
+                }
+                (StatusCode::OK, Json(jsonrpc_result(req_id, result))).into_response()
+            }
             None => StatusCode::ACCEPTED.into_response(),
         },
         "tools/call" => {
@@ -619,6 +675,16 @@ async fn handle_post_mcp(
             let disconnect = CancelOnDrop(cancel.clone());
             let dispatcher = Arc::clone(&state.dispatcher);
 
+            let aborted_id = req_id.clone();
+            let respond = move |outcome| {
+                let response = build_tool_call_response(req_id, outcome);
+                if modern {
+                    modern::complete_response(response)
+                } else {
+                    response
+                }
+            };
+
             let wants_sse = headers
                 .get(header::ACCEPT)
                 .and_then(|v| v.to_str().ok())
@@ -645,7 +711,7 @@ async fn handle_post_mcp(
                             &format!("completed {name}"),
                         ))
                         .await;
-                    let _ = ev_tx.send(build_tool_call_response(req_id, outcome)).await;
+                    let _ = ev_tx.send(respond(outcome)).await;
                 });
 
                 let sse_stream =
@@ -655,7 +721,14 @@ async fn handle_post_mcp(
                             (Ok::<Event, Infallible>(ev), (rx, disconnect))
                         })
                     });
-                return Sse::new(sse_stream).into_response();
+                let mut response = Sse::new(sse_stream).into_response();
+                if modern {
+                    // Proxies must pass on each event at once.
+                    response
+                        .headers_mut()
+                        .insert("x-accel-buffering", HeaderValue::from_static("no"));
+                }
+                return response;
             }
 
             if let (Some(token), Some(sess)) = (&progress_token, &session) {
@@ -684,8 +757,12 @@ async fn handle_post_mcp(
             }
 
             let body = match outcome {
-                Ok(outcome) => build_tool_call_response(req_id, outcome),
-                Err(_) => jsonrpc_error(req_id, ERR_INTERNAL, "Internal error: tool call aborted"),
+                Ok(outcome) => respond(outcome),
+                Err(_) => jsonrpc_error(
+                    aborted_id,
+                    ERR_INTERNAL,
+                    "Internal error: tool call aborted",
+                ),
             };
             (StatusCode::OK, Json(body)).into_response()
         }

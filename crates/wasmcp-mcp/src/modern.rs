@@ -1,14 +1,21 @@
 //! MCP `2026-07-28`: every request carries its protocol version and the client capabilities in
 //! `_meta`; there is no `initialize` and no session (ADR 0016).
 
+use axum::http::HeaderMap;
 use serde_json::{Value, json};
 
-use crate::{ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, jsonrpc_error};
+use crate::{
+    ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, SUPPORTED_PROTOCOL_VERSIONS,
+    jsonrpc_error, mirror,
+};
 
 /// Versions served with per-request metadata; legacy versions are negotiated by `initialize`.
 pub(crate) const MODERN_PROTOCOL_VERSIONS: &[&str] = &["2026-07-28"];
 
+const ERR_HEADER_MISMATCH: i64 = -32020;
 const ERR_UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
+/// Our session error for modern clients: `-32002` is reserved there (ADR 0016 decision 7).
+pub(crate) const ERR_MODERN_SESSION_INVALID: i64 = -31002;
 
 const META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
@@ -23,6 +30,54 @@ pub(crate) fn is_modern(method: &str, params: &Value) -> bool {
             .is_some_and(|meta| meta.get(META_PROTOCOL_VERSION).is_some())
 }
 
+/// Whether the HTTP headers alone make a request modern: they name a version that `initialize`
+/// does not negotiate.
+pub(crate) fn has_modern_header(headers: &HeaderMap) -> bool {
+    mirror::protocol_version(headers).is_some_and(|v| !SUPPORTED_PROTOCOL_VERSIONS.contains(&v))
+}
+
+/// An error for a message whose id is unknown; modern responses then have no `id`.
+pub(crate) fn error_without_id(code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "error": { "code": code, "message": message } })
+}
+
+/// Validates a modern HTTP request: the headers against the body, then the body.
+/// `tool_schema` returns the input schema of a tool.
+pub(crate) fn check_http_request(
+    id: &Value,
+    headers: &HeaderMap,
+    method: &str,
+    params: &Value,
+    tool_schema: impl Fn(&str) -> Option<Value>,
+) -> Result<(), Value> {
+    let mismatch = |reason: String| {
+        jsonrpc_error(
+            id.clone(),
+            ERR_HEADER_MISMATCH,
+            &format!("Header mismatch: {reason}"),
+        )
+    };
+    let version = params
+        .get("_meta")
+        .and_then(|meta| meta.get(META_PROTOCOL_VERSION))
+        .and_then(Value::as_str);
+    if let Some(version) = version {
+        mirror::check_protocol_version(headers, version).map_err(mismatch)?;
+    }
+    check_request(id, method, params)?;
+
+    let tool = match method {
+        "tools/call" => params.get("name").and_then(Value::as_str),
+        _ => None,
+    };
+    mirror::check_method(headers, method, tool).map_err(mismatch)?;
+    if let Some(schema) = tool.and_then(tool_schema) {
+        let arguments = params.get("arguments").unwrap_or(&Value::Null);
+        mirror::check_params(headers, &schema, arguments).map_err(mismatch)?;
+    }
+    Ok(())
+}
+
 /// Validates a modern request completely; `Err` is the JSON-RPC error response.
 pub(crate) fn check_request(id: &Value, method: &str, params: &Value) -> Result<(), Value> {
     let valid_id = match id {
@@ -31,8 +86,7 @@ pub(crate) fn check_request(id: &Value, method: &str, params: &Value) -> Result<
         _ => false,
     };
     if !valid_id {
-        return Err(jsonrpc_error(
-            Value::Null,
+        return Err(error_without_id(
             ERR_INVALID_REQUEST,
             "Invalid Request: `id` must be a string or an integer",
         ));
@@ -85,6 +139,14 @@ pub(crate) fn complete(mut result: Value) -> Value {
     result["resultType"] = json!("complete");
     result["_meta"][META_SERVER_INFO] = crate::server_info();
     result
+}
+
+/// [`complete`] for a whole response; an error stays as it is.
+pub(crate) fn complete_response(mut response: Value) -> Value {
+    if let Some(result) = response.get_mut("result") {
+        *result = complete(result.take());
+    }
+    response
 }
 
 /// Like [`complete`], for results that clients may cache: never reuse it without asking, because

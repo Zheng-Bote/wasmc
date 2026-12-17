@@ -69,7 +69,7 @@ Provide a production-quality local runtime capable of:
 
 Provide the architectural foundation for:
 
-- **Dual-Protocol Runtime (MCP + A2A):** Streamable HTTP MCP transport (`2025-11-25`) for structured tool/API calls alongside **A2A (JSON-RPC 2.0 + SSE)** for stateful, coarse-grained inter-agent delegation (`/.well-known/agent-card.json`)
+- **Dual-Protocol Runtime (MCP + A2A):** Streamable HTTP MCP transport (`2026-07-28` and `2025-11-25`) for structured tool/API calls alongside **A2A (JSON-RPC 2.0 + SSE)** for stateful, coarse-grained inter-agent delegation (`/.well-known/agent-card.json`)
 - **Unified Tool Abstraction:** Aggregating local WASM tools, remote MCP tools, local sub-agent components (`AgentTool`), and remote A2A agent skills (`A2ATool`) behind one catalog
 - **Composable Wasm Middleware:** Pluggable interceptor components for compliance/alignment guardrails, HITL approval workflows, circuit breakers, PII redaction, and runtime conflict/lock management
 - **Session Management & Durable State:** Short-TTL scoped sessions, Admin API, memory/checkpointing components, and idempotent workflow recovery
@@ -187,7 +187,7 @@ In multi-agent systems, **MCP** handles fine-grained, structured tool execution 
 Responsibilities:
 - Full MCP Data Layer over **JSON-RPC 2.0**:
   - `initialize` (with protocol version negotiation and server capability advertisement) for the versions up to `2025-11-25`
-  - MCP `2026-07-28` over STDIO (ADR 0016): `server/discover`, and protocol version and client capabilities in `_meta` of every request instead of `initialize`. The era is decided per request; an incomplete request is refused with `-32602`, an unsupported version with `-32022`. Approvals stay out-of-band: `inputResponses` never count as an approval
+  - MCP `2026-07-28` over STDIO and Streamable HTTP (ADR 0016): `server/discover`, and protocol version and client capabilities in `_meta` of every request instead of `initialize`. The era is decided per request; an incomplete request is refused with `-32602`, an unsupported version with `-32022`. Approvals stay out-of-band: `inputResponses` never count as an approval
   - `notifications/initialized` (one-way notification; no response emitted)
   - `notifications/cancelled` (cancels in-flight tool execution via Wasmtime Epoch Interruption and async host abort). It reaches only calls of the same STDIO connection or the same HTTP session; over HTTP without `Mcp-Session-Id` it has no effect. An HTTP client that disconnects cancels its running call (ADR 0016)
   - Session of a call: with a scoped session token always the session of the token, and another `_meta.session_id` is refused with `-32602`; otherwise `_meta.session_id`, then the session of the transport (ADR 0016)
@@ -198,7 +198,7 @@ Responsibilities:
   - `notifications/progress` for long-running tool invocations and A2A tasks
   - `notifications/tools/list_changed` for dynamic registry updates and hot-reload
 - Transport (MVP): **STDIO** using newline-delimited compact JSON (single-line framing; stderr reserved exclusively for structured diagnostics/logs).
-- Transport (Post-MVP): **Streamable HTTP** (MCP `2025-11-25`) for remote/networked servers.
+- Transport (Post-MVP): Streamable HTTP (`2026-07-28` and `2025-11-25`) for remote/networked servers. With `2026-07-28` there is no session and `Mcp-Session-Id` is ignored; `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and the `Mcp-Param-*` headers must match the body, otherwise the request is refused with HTTP 400 and `-32020` (ADR 0016).
 
 ### A2A Gateway & Admin API (Post-MVP)
 - **A2A Protocol Endpoint** (dedicated port, e.g. `:9999`): serves `GET /.well-known/agent-card.json` (discovery & health probe) and `POST /` (JSON-RPC 2.0 + SSE streaming + task lifecycle).
