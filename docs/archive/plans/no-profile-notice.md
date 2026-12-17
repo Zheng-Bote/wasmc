@@ -1,7 +1,8 @@
 ---
 feature: no-profile-notice
-status: active
+status: archived
 archive-after:
+release: v0.5.0
 ---
 
 # Plan — No-Profile Notice

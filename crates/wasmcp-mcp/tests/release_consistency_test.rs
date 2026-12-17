@@ -1,5 +1,5 @@
-//! Version, changelog, architecture documentation and component lockfiles name the same
-//! release (`docs/prd/release-v0-4-0.md`).
+//! Version, changelog, README, architecture documentation and component lockfiles name the
+//! same release (PRDs `release-v0-4-0` and `release-v0-5-0`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,20 @@ fn test_arc42_release_matches_version() {
         .find_map(|line| line.strip_prefix("release: "))
         .expect("docs/arc42.md has a release field");
     assert_eq!(release.trim(), format!("v{VERSION}"));
+}
+
+// release-v0-5-0 AC-1: the release status of the README names the workspace version
+#[test]
+fn test_readme_release_status_matches_version() {
+    let readme = fs::read_to_string(workspace_root().join("README.md")).expect("readme");
+    let status = readme
+        .lines()
+        .find(|line| line.starts_with("> **Release status:**"))
+        .expect("README.md has a release status");
+    assert!(
+        status.contains(&format!("**Ready now: `v{VERSION}`**")),
+        "README.md release status does not name v{VERSION}: {status}"
+    );
 }
 
 // release-v0-4-0 AC-3: component lockfiles pin the SDK crates to the workspace version

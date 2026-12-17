@@ -1,7 +1,8 @@
 ---
 feature: agy-cli-connect
-status: active
+status: archived
 archive-after:
+release: v0.5.0
 ---
 
 # Plan — agy-connect Through the agy CLI
