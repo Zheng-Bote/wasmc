@@ -4,7 +4,7 @@ status: active
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
-  - crates/wasmcp-mcp/tests/**
+  - docs/design/remote-access-levels.md
   - docs/requirements.md
   - docs/arc42.md
   - README.md
@@ -38,6 +38,10 @@ A connection with `max_access_level = "mutating"` does not refuse free text to a
 A named skill must be in the catalog for this agent, and the active profile must allow its tool. Otherwise the call ends with a permission error and a `denied` event, also in a dry run.
 
 If the Agent Card lists an id several times, the highest level counts for all of them, so a harmless entry cannot stand for a hidden one.
+
+An Agent Card with a blank or padded skill id counts as failed discovery: a blank id would be left out of the message and so send free text, and the agent may trim a padded one.
+
+The arguments are read only if the caller may use the tool at its catalog level. Otherwise the refusal names the tool and tells nothing about agents and skills.
 
 ## 3. Tests and documentation — AC-6
 

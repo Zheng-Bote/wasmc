@@ -195,6 +195,11 @@ fn test_named_skill() {
         let id = challenge.approval_id.clone();
         fx.approvals.confirm(&id).expect("confirm");
         let before = fx.messages.load(Ordering::SeqCst);
+        let other = message(Some("nuke"), Some("t1"));
+        fx.invoke("a2a_send_message", &other, false, Some(id.clone()))
+            .await
+            .expect_err("approved for another call");
+        assert_eq!(fx.messages.load(Ordering::SeqCst), before);
         fx.invoke("a2a_send_message", &arguments, false, Some(id))
             .await
             .expect("approved");
@@ -274,6 +279,11 @@ fn test_continued_tasks() {
         assert_eq!(fx.send(Some("fix"), Some("t1")).await, Sent);
         assert_eq!(fx.call("ops_fix", skill_call("t1"), false).await, Sent);
 
+        // A hidden skill counts as well.
+        let capped = "max_access_level = \"mutating\"";
+        let fx = Fixture::new(Some(MIXED), capped, None).await;
+        assert_eq!(fx.call("ops_fix", skill_call("t1"), false).await, Approval);
+
         // In read-only mode, a read-only skill cannot continue a task of another one.
         let fx = Fixture::new(Some(HARMLESS), "trust_annotations = true", None).await;
         fx.dispatcher.set_read_only_mode(true);
@@ -298,6 +308,10 @@ fn test_floor_and_dry_runs() {
             let outcome = fx.call("a2a_send_message", arguments, true).await;
             assert_eq!(outcome, Preview);
         }
+        let mutating = Some("max_access_level = \"mutating\"");
+        let fx = Fixture::new(Some(MIXED), "", mutating).await;
+        let dry_run = fx.call("a2a_send_message", message(Some("nuke"), None), true);
+        assert_eq!(dry_run.await, Denied);
     });
 }
 
@@ -355,6 +369,74 @@ fn test_raised_level_in_shadow_mode_and_profile() {
         assert_eq!(fx.call("ops_look", new_task, false).await, Sent);
         // Answered locally, as a recorded no-op.
         assert_eq!(fx.call("ops_look", continued, false).await, Preview);
+        let events = fx.telemetry.events();
+        let shadowed = events.iter().find(|e| e.status == "tool_shadowed");
+        let level = shadowed.and_then(|e| e.access_level.as_deref());
+        assert_eq!(level, Some("mutating"));
+    });
+}
+
+// a2a-send-message-level AC-3: a skill without a usable id would send free text, so the agent is not read
+#[test]
+fn test_blank_or_padded_skill_id() {
+    block_on(async {
+        for id in ["", " ", "\t", "nuke "] {
+            let skills: &[(&str, &str)] = &[("fix", "mutating"), (id, "read_only")];
+            let fx = Fixture::new(Some(skills), "trust_annotations = true", None).await;
+            assert!(
+                fx.dispatcher.find_tool(&format!("ops_{id}")).is_none(),
+                "{id:?}"
+            );
+            // Like any other agent that could not be read.
+            assert_eq!(fx.send(None, None).await, Approval, "{id:?}");
+            assert_eq!(fx.send(Some("fix"), None).await, Denied, "{id:?}");
+        }
+    });
+}
+
+// a2a-send-message-level AC-2: a refusal tells nothing about agents and hidden skills
+#[test]
+fn test_refusals_do_not_tell_more() {
+    block_on(async {
+        let refusal = async |fx: &Fixture, server: &str, skill: Option<&str>| {
+            let mut arguments = message(skill, None);
+            arguments["server"] = json!(server);
+            let result = fx.invoke("a2a_send_message", &arguments, false, None).await;
+            result.expect_err("refused").to_string()
+        };
+        let capped = "max_access_level = \"mutating\"";
+
+        // Who may not use the tool at all learns neither agents nor levels.
+        let disabled =
+            Some("disabled_tools = [\"a2a_send_message\"]\nmax_access_level = \"destructive\"");
+        let no_tool = Fixture::new(Some(MIXED), capped, disabled).await;
+        let read_only = Fixture::new(Some(MIXED), capped, None).await;
+        read_only.dispatcher.set_read_only_mode(true);
+        for fx in [no_tool, read_only] {
+            let expected = refusal(&fx, "unknown", None).await;
+            for skill in [None, Some("fix"), Some("nuke"), Some("unknown")] {
+                assert_eq!(refusal(&fx, "ops", skill).await, expected, "{skill:?}");
+            }
+        }
+
+        // Hidden and unknown skills get the same answer, and the event has a level.
+        let fx = Fixture::new(Some(MIXED), capped, None).await;
+        let hidden = refusal(&fx, "ops", Some("nuke")).await;
+        let unknown = refusal(&fx, "ops", Some("none")).await;
+        assert_eq!(hidden.replace("nuke", "none"), unknown);
+        let events = fx.telemetry.events();
+        let denied: Vec<_> = events.iter().filter(|e| e.status == "denied").collect();
+        assert_eq!(denied.len(), 2);
+        for event in denied {
+            assert_eq!(event.access_level.as_deref(), Some("mutating"));
+        }
+
+        // A profile that lists only the tool itself hides every skill.
+        let only =
+            Some("enabled_tools = [\"a2a_send_message\"]\nmax_access_level = \"destructive\"");
+        let fx = Fixture::new(Some(MIXED), "", only).await;
+        assert_eq!(fx.send(Some("fix"), None).await, Denied);
+        assert_eq!(fx.send(None, None).await, Approval);
     });
 }
 

@@ -1225,8 +1225,21 @@ impl Dispatcher {
         let Some(catalog_entry) = self.full_catalog.get(&req.tool_name) else {
             return Err(DispatcherError::UnknownTool(req.tool_name));
         };
+        // The arguments count only for callers that may use the tool at all: a refusal by its own
+        // level tells nothing about agents and their skills.
+        let metadata = &catalog_entry.registered.metadata;
+        let usable = (!self.is_read_only_mode() || metadata.access_level == AccessLevel::ReadOnly)
+            && self
+                .profile
+                .as_ref()
+                .is_none_or(|p| p.allows_tool(metadata));
+        let target = if usable {
+            self.for_a2a_target(&catalog_entry.registered, &req.arguments)
+        } else {
+            Ok(None)
+        };
         let raised;
-        let entry = match self.for_a2a_target(&catalog_entry.registered, &req.arguments) {
+        let entry = match target {
             Ok(None) => &catalog_entry.registered,
             Ok(Some(tool)) => {
                 raised = tool;
@@ -1245,6 +1258,7 @@ impl Dispatcher {
                 ev.session_id = req.session_id.clone();
                 ev.component = Some(entry.component_id.clone());
                 ev.tool = Some(entry.metadata.name.clone());
+                ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
                 ev.message = Some(reason.clone());
                 self.telemetry.emit(&ev);
                 return Err(DispatcherError::Policy(PolicyError::Permission(reason)));

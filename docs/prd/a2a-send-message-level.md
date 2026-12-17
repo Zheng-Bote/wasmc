@@ -4,7 +4,7 @@ status: active
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
-  - crates/wasmcp-mcp/tests/**
+  - docs/design/remote-access-levels.md
   - docs/requirements.md
   - docs/arc42.md
   - README.md

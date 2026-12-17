@@ -616,6 +616,20 @@ impl A2aClient {
         let mut highest = AccessLevel::ReadOnly;
         let mut review =
             AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
+        // A blank id would be left out of the message, which then is free text; a peer may trim a
+        // padded one and so reach another skill.
+        if let Some(skill) = card
+            .skills
+            .iter()
+            .find(|s| s.id.is_empty() || s.id.trim() != s.id)
+        {
+            let id: String = skill.id.chars().take(64).collect();
+            return Err(format!(
+                "A2A server `{}` offers a skill with a blank or padded id {id:?}",
+                self.name
+            ));
+        }
+
         // A message names only the id, so of several skills with the same id the highest level
         // counts for all of them.
         let mut levels: BTreeMap<String, AccessLevel> = BTreeMap::new();
@@ -1158,7 +1172,7 @@ pub fn a2a_lifecycle_tool_specs() -> Vec<ToolMetadata> {
                     "server": { "type": "string", "description": "Configured remote A2A server name" },
                     "message": { "type": "string", "description": "Natural-language task message or JSON payload" },
                     "skill": { "type": "string", "description": "Optional target skill ID on the remote agent" },
-                    "task_id": { "type": "string", "description": "Optional existing task ID to continue" },
+                    "task_id": { "type": "string", "description": "Optional existing task ID to continue; the call then needs the highest level among the skills of the agent" },
                     "arguments": { "type": "object", "additionalProperties": true, "description": "Optional structured JSON arguments attached as a DataPart" }
                 }
             }))
