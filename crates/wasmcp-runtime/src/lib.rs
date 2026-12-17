@@ -6,6 +6,7 @@ pub mod host;
 pub mod http;
 pub mod manifest;
 pub mod postgres;
+pub mod process;
 pub mod program;
 pub mod registry;
 pub mod risk;
