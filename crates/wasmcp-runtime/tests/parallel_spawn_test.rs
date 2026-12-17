@@ -63,33 +63,47 @@ fn test_shared_start_never_hangs() {
 #[test]
 fn test_no_start_bypasses_the_lock() {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    let mut folders: Vec<_> = std::fs::read_dir(crates)
-        .expect("crates")
-        .map(|entry| entry.expect("crate").path().join("src"))
-        .filter(|path| path.is_dir())
-        .collect();
+    let mut folders = vec![crates.clone()];
     let mut users = Vec::new();
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder).expect("folder") {
             let path = entry.expect("entry").path();
             if path.is_dir() {
-                folders.push(path);
+                // Tests start programs of their own, one after another.
+                if !path.ends_with("tests") && !path.ends_with("target") {
+                    folders.push(path);
+                }
+                continue;
+            }
+            let name = path
+                .strip_prefix(&crates)
+                .expect("prefix")
+                .to_string_lossy();
+            // The common start itself.
+            if path.extension().is_none_or(|e| e != "rs") || name == "wasmcp-runtime/src/process.rs"
+            {
                 continue;
             }
             let text = std::fs::read_to_string(&path).expect("source");
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            assert!(!text.contains("as_std_mut"), "{name}");
-            // `process.rs` is the common start itself.
-            if name != "process.rs" && text.contains("Command::new(") {
-                assert!(text.contains("use tokio::process::"), "{name}");
-                assert!(!text.contains("std::process::Command"), "{name}");
+            assert!(!text.contains("disallowed_methods"), "{name}");
+            for line in text.lines().filter(|line| line.contains("std::process")) {
+                let hidden = line.contains("Command") || line.contains(" as ");
+                assert!(!hidden, "{name}: {line}");
+            }
+            if text.contains("Command::new") {
                 assert!(text.contains("process::spawn(&mut "), "{name}");
                 users.push(name.into_owned());
             }
         }
     }
     users.sort();
-    assert_eq!(users, ["legacy_stdio.rs", "program.rs"]);
+    assert_eq!(
+        users,
+        [
+            "wasmcp-dispatcher/src/legacy_stdio.rs",
+            "wasmcp-runtime/src/program.rs"
+        ]
+    );
 }
 
 // parallel-spawn-hang AC-4: changelog and arc42 describe the fix

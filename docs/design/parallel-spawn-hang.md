@@ -24,9 +24,9 @@ Linux creates such pipes in one step.
 
 `wasmcp_runtime::process::spawn` holds a lock of the whole process while it starts a child. `legacy_stdio.rs` and `program.rs` use it. The lock guards no data. It is static because pipes are inherited across all parts of the process, so a lock per dispatcher would not be enough.
 
-The lock is asynchronous: whoever waits blocks no thread, and timeouts and cancellation apply. The start itself still blocks one thread, as before. If the operating system takes long for one start, for example on a network drive, the others wait.
+The lock is asynchronous: whoever waits blocks no thread, and timeouts and cancellation apply. The start itself still blocks one thread, as before, so on a machine with a single worker thread the timeouts apply only after it. If the operating system takes long for one start, for example on a network drive, the others wait.
 
-`clippy.toml` forbids `spawn`, `output` and `status` of `tokio::process::Command` everywhere else. The integration tests use `std::process::Command`, so a test and not Clippy checks that the sources of the host do not.
+`clippy.toml` forbids `spawn`, `output`, `status`, `as_std_mut` and `into_std` of `tokio::process::Command` everywhere else. The integration tests use `std::process::Command`, so a test and not Clippy checks that the sources of the host do not.
 
 Resolving the path of the command first would avoid the internal pipe, but other pipes could still be inherited, and it would change how commands are found.
 

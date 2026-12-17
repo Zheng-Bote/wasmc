@@ -3,4 +3,6 @@ disallowed-methods = [
     { path = "tokio::process::Command::spawn", reason = "use wasmcp_runtime::process::spawn" },
     { path = "tokio::process::Command::output", reason = "use wasmcp_runtime::process::spawn" },
     { path = "tokio::process::Command::status", reason = "use wasmcp_runtime::process::spawn" },
+    { path = "tokio::process::Command::as_std_mut", reason = "use wasmcp_runtime::process::spawn" },
+    { path = "tokio::process::Command::into_std", reason = "use wasmcp_runtime::process::spawn" },
 ]
