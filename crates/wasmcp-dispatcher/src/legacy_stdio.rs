@@ -18,7 +18,7 @@ use wasmcp_telemetry::{
     resource_limit_event,
 };
 
-use crate::access::{self, AccessNotices, AccessReview, AccessRules};
+use crate::access::{self, AccessNotices, AccessReview};
 use crate::frame::{FRAME_TOO_LARGE, LineRead, Overflow, read_bounded_line};
 use crate::modern::{self, Era};
 use crate::remote_mcp::REMOTE_MCP_PROTOCOL_VERSION;
@@ -46,6 +46,7 @@ fn default_enabled() -> bool {
 ///
 /// Parsed strictly from host-managed `~/.wasmcp/config.toml` (never project-local `.wasmcp.toml`).
 #[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LegacyStdioServerConfig {
     /// Executable path or binary name (spawned directly without shell interpolation).
     pub command: String,
@@ -79,9 +80,12 @@ pub struct LegacyStdioServerConfig {
     /// Optional ceiling filtering out discovered legacy tools above this access level.
     #[serde(default)]
     pub max_access_level: Option<AccessLevel>,
-    /// Whose statements about access levels count (ADR 0017).
-    #[serde(flatten)]
-    pub access: AccessRules,
+    /// Whether the access levels that the server states are used as they are (ADR 0017).
+    #[serde(default)]
+    pub trust_annotations: bool,
+    /// Levels by tool name of the server (A2A: skill id); they go before everything else.
+    #[serde(default)]
+    pub access_levels: BTreeMap<String, AccessLevel>,
     /// Enables or disables this bridge without removing its config block.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
@@ -106,7 +110,8 @@ impl fmt::Debug for LegacyStdioServerConfig {
             .field("call_timeout_ms", &self.call_timeout_ms)
             .field("max_output_bytes", &self.max_output_bytes)
             .field("max_access_level", &self.max_access_level)
-            .field("access", &self.access)
+            .field("trust_annotations", &self.trust_annotations)
+            .field("access_levels", &self.access_levels)
             .field("enabled", &self.enabled)
             .finish()
     }
@@ -645,7 +650,8 @@ impl LegacyStdioClient {
             })?;
 
         let mut discovered = Vec::with_capacity(tools_arr.len());
-        let mut review = AccessReview::new(&self.config.access);
+        let mut review =
+            AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
         for item in tools_arr {
             let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
                 continue;

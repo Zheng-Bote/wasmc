@@ -25,6 +25,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Behaviour change: access levels of tools of other servers (ADR 0017).** Tools of remote MCP servers, Legacy STDIO bridges and A2A agents are no longer read-only just because the server says so; they count as `mutating`. They disappear from `--read-only-mode` and from connections and profiles with `max_access_level = "read_only"`. A read-only profile that names such a tool in `enabled_tools` no longer loads. With `--shadow`, their calls are only recorded, and profiles with `require_approval_for = ["mutating"]` demand an approval for them. To restore the old behaviour for a server you know, set `trust_annotations = true` in its table in `~/.wasmcp/config.toml`, or set single tools in its table `access_levels`.
+  - A tool that `max_access_level` of its connection now hides is unknown to every profile that names it in `enabled_tools` or `disabled_tools`; such a profile no longer loads.
+  - For A2A skills with several level tags, the highest one counts, also with `trust_annotations`.
+  - The Agent Card of our A2A gateway and the hints in `tools/list` show the new levels.
+- **Behaviour change:** an unknown key in `[remote_mcp.<name>]`, `[legacy_stdio.<name>]` or `[remote_a2a.<name>]` stops the start. Until now it was ignored.
+- `wasmcp-dispatcher`: the configurations of the three server kinds and `RemoteDiscovery` have new public fields, and `A2aClient::discover` also returns `AccessNotices`.
 - `notifications/tools/list_changed` is sent over STDIO only after `initialize`.
 - MCP over HTTP, the A2A gateway and the Admin API refuse a request if any of several `Origin` headers is not allowed or not readable. MCP over HTTP reads the body only after authentication.
 - **Behaviour change:** over HTTP, `notifications/cancelled` without `Mcp-Session-Id` has no effect.

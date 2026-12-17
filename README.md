@@ -123,7 +123,7 @@ max_parallel = 1
 
 ### Access Levels of Tools of Other Servers (`~/.wasmcp/config.toml`)
 
-A remote MCP server, Legacy STDIO bridge or A2A agent can say that its tools are read-only. `wasmcp` does not rely on that: without further configuration, these tools count as `mutating`, or as `destructive` if the server says so (ADR 0017). They are therefore not available with `--read-only-mode` and in read-only profiles.
+A remote MCP server, Legacy STDIO bridge or A2A agent can say that its tools are read-only. `wasmcp` does not rely on that: without further configuration, these tools count as `mutating`, or as `destructive` if the server says so (ADR 0017). They are therefore not available with `--read-only-mode` and in connections and profiles with `max_access_level = "read_only"`.
 
 ```toml
 [remote_mcp.docs]
@@ -143,6 +143,7 @@ purge = "destructive"
 - If a profile names such a tool in `enabled_tools` but allows only `read_only`, `wasmcp` does not start, and the error names the tool. One of the two settings solves this.
 - With `--shadow`, calls of these tools are only recorded, and `require_approval_for = ["mutating"]` covers them.
 - The level of a skill applies to its own tool. `a2a_send_message` can address every skill and is always `mutating`; leave it out of profiles that must not do that.
+- An unknown key in a server table, for example a misspelled setting, stops the start.
 - `wasmcp` does not check what a tool of another server really does. Trust only servers you know.
 
 ### Project-Local Configuration (`.wasmcp.toml`)

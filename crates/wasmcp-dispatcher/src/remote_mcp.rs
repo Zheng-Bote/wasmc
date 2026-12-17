@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use wasmcp_policy::{HostLimits, PolicyError};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata};
 use wasmcp_telemetry::{Redactor, SecretString};
 
-use crate::access::{self, AccessNotices, AccessReview, AccessRules};
+use crate::access::{self, AccessNotices, AccessReview};
 use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body_until};
 use crate::modern::{self, Era, MODERN_PROTOCOL_VERSION, ParamHeader};
 
@@ -37,6 +37,7 @@ fn default_max_output_bytes() -> usize {
 
 /// Declarative configuration for a remote Streamable HTTP MCP server (`[remote_mcp.<name>]`).
 #[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RemoteMcpServerConfig {
     /// Streamable HTTP MCP endpoint URL (e.g. `http://127.0.0.1:9001/mcp`).
     pub url: String,
@@ -58,9 +59,12 @@ pub struct RemoteMcpServerConfig {
     /// Optional ceiling filtering out discovered remote tools above this access level.
     #[serde(default)]
     pub max_access_level: Option<AccessLevel>,
-    /// Whose statements about access levels count (ADR 0017).
-    #[serde(flatten)]
-    pub access: AccessRules,
+    /// Whether the access levels that the server states are used as they are (ADR 0017).
+    #[serde(default)]
+    pub trust_annotations: bool,
+    /// Levels by tool name of the server (A2A: skill id); they go before everything else.
+    #[serde(default)]
+    pub access_levels: BTreeMap<String, AccessLevel>,
 }
 
 impl fmt::Debug for RemoteMcpServerConfig {
@@ -76,7 +80,8 @@ impl fmt::Debug for RemoteMcpServerConfig {
             .field("call_timeout_ms", &self.call_timeout_ms)
             .field("max_output_bytes", &self.max_output_bytes)
             .field("max_access_level", &self.max_access_level)
-            .field("access", &self.access)
+            .field("trust_annotations", &self.trust_annotations)
+            .field("access_levels", &self.access_levels)
             .finish()
     }
 }
@@ -351,7 +356,8 @@ impl RemoteMcpClient {
 
         let mut discovery = RemoteDiscovery::default();
         let mut headers = HashMap::new();
-        let mut review = AccessReview::new(&self.config.access);
+        let mut review =
+            AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
         for item in tools_arr {
             let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
                 continue;

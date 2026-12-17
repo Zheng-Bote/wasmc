@@ -244,6 +244,10 @@ fn test_levels_set_by_the_operator() {
                     ("wipe", Mutating),
                 ];
                 assert_eq!(fx.levels(), named(&expected), "{kind} {trust}");
+                // Lowered by the operator, so no approval is asked for any more.
+                let refused =
+                    matches!(fx.call(kind, "wipe").await, Err(DispatcherError::Policy(_)));
+                assert!(!refused, "{kind} {trust}");
             }
         }
     });
@@ -307,12 +311,70 @@ fn test_telemetry_at_startup() {
                 .expect(kind);
             let ignored = fx.warning("access_claims_ignored").expect(kind);
             // `wipe` is destructive by its own claim, `look` was set by the operator.
-            assert!(ignored.contains("`purge`"), "{ignored}");
-            assert!(!ignored.contains("`look`") && !ignored.contains("`wipe`"));
+            assert!(ignored.contains("\"purge\""), "{ignored}");
+            assert!(!ignored.contains("\"look\"") && !ignored.contains("\"wipe\""));
             let unmatched = fx.warning("access_levels_unmatched").expect(kind);
-            assert!(unmatched.ends_with(": `gone`"), "{unmatched}");
+            assert!(unmatched.ends_with(": \"gone\""), "{unmatched}");
         }
     });
+}
+
+// remote-access-levels AC-5: names of an untrusted server cannot flood or forge the log
+#[test]
+fn test_names_in_the_log_are_bounded() {
+    block_on(async {
+        let name = |i: usize| format!("{i}`\u{1b}[31m{}", "x".repeat(5000));
+        let tools: Vec<Value> = (0..500)
+            .map(|i| json!({ "name": name(i), "annotations": { "readOnlyHint": true } }))
+            .collect();
+        let app = Router::new().route(
+            "/mcp",
+            post(move |Json(body): Json<Value>| async move {
+                let result = match body["method"].as_str() {
+                    Some("server/discover") => json!({ "supportedVersions": ["2026-07-28"] }),
+                    _ => json!({ "tools": tools }),
+                };
+                Json(json!({ "jsonrpc": "2.0", "id": body["id"], "result": result }))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let config = format!("[remote_mcp.up]\nurl = \"http://{addr}/mcp\"");
+        let fx = Fixture::start(&config, None).await.expect("start");
+        let message = fx.warning("access_claims_ignored").expect("warning");
+        assert!(message.len() < 10_000, "{}", message.len());
+        assert!(!message.contains('\u{1b}'));
+        assert!(message.ends_with("and 400 more"), "{message}");
+    });
+}
+
+// remote-access-levels AC-3: a misspelled or invalid setting stops the start, without its value
+#[test]
+fn test_invalid_settings_are_refused() {
+    for kind in KINDS {
+        let server = if kind == "legacy_stdio" {
+            "command = \"x\""
+        } else {
+            "url = \"http://127.0.0.1:1\""
+        };
+        for setting in [
+            "trust_annotation = true",
+            "trust_annotations = \"hidden-value\"",
+            "access_level = { purge = \"destructive\" }",
+            "access = { purge = \"destructive\" }",
+            "access_levels = \"hidden-value\"",
+            "access_levels = { purge = \"hidden-value\" }",
+            "access_levels = { purge = \"secret:name\" }",
+        ] {
+            let text = format!("[{kind}.up]\n{server}\n{setting}");
+            let refused = HostConfigFile::parse_toml(&text).err();
+            let message = refused.expect(&text).to_string();
+            assert!(!message.contains("hidden-value"), "{message}");
+        }
+    }
 }
 
 // remote-access-levels AC-6: a project cannot set either of them

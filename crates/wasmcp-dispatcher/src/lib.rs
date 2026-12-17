@@ -38,7 +38,7 @@ pub use a2a::{
     A2aTaskRecord, A2aTaskTracker, AGENT_CARD_PATH, AgentCapabilities, AgentCard, AgentSkill,
     DiscoveredA2aSkill, RemoteA2aServerConfig, TERMINAL_TASK_STATES, a2a_lifecycle_tool_specs,
 };
-pub use access::{AccessNotices, AccessRules};
+pub use access::AccessNotices;
 pub use legacy_stdio::{
     DiscoveredLegacyTool, LegacyCallResult, LegacyStdioClient, LegacyStdioServerConfig,
 };

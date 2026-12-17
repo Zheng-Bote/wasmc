@@ -235,7 +235,8 @@ discovery_timeout_ms = 0
                 call_timeout_ms: 1_000,
                 max_output_bytes: 4096,
                 max_access_level: None,
-                access: Default::default(),
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
         remote_a2a.insert(
@@ -248,7 +249,8 @@ discovery_timeout_ms = 0
                 call_timeout_ms: 5_000,
                 max_output_bytes: 4096,
                 max_access_level: Some(AccessLevel::Mutating),
-                access: Default::default(),
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
 
@@ -326,7 +328,8 @@ fn test_a2a_bridge_guardrails_circuit_breaker_and_redaction() {
                 call_timeout_ms: 5_000,
                 max_output_bytes: 256,
                 max_access_level: None,
-                access: Default::default(),
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
 

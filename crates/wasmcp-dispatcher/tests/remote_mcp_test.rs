@@ -270,7 +270,8 @@ fn test_remote_mcp_discovery_timeout_resilience() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
-                access: Default::default(),
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
         remote_mcp.insert(
@@ -283,7 +284,8 @@ fn test_remote_mcp_discovery_timeout_resilience() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
-                access: Default::default(),
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
         remote_mcp.insert(
@@ -296,7 +298,8 @@ fn test_remote_mcp_discovery_timeout_resilience() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
-                access: Default::default(),
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
 
@@ -380,7 +383,8 @@ fn test_remote_mcp_unified_guardrails_and_redaction() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 20,
                 max_access_level: None,
-                access: Default::default(),
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
 
@@ -487,7 +491,8 @@ fn test_remote_mcp_unified_guardrails_and_redaction() {
                 call_timeout_ms: 2000,
                 max_output_bytes: 1024,
                 max_access_level: None,
-                access: Default::default(),
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         )
         .expect("build flaky client");
@@ -515,7 +520,8 @@ fn test_remote_mcp_unified_guardrails_and_redaction() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
-                access: Default::default(),
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
         let cb_disp = Dispatcher::new_async(DispatcherConfig {

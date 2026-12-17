@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasmcp_policy::{HostLimits, PolicyError, Sweep};
 
-use crate::access::{self, AccessNotices, AccessReview, AccessRules};
+use crate::access::{self, AccessNotices, AccessReview};
 use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, ToolMetadata};
 use wasmcp_telemetry::{Redactor, SecretString};
@@ -30,6 +30,7 @@ fn default_max_output_bytes() -> usize {
 
 /// Declarative configuration for a remote A2A peer agent (`[remote_a2a.<name>]` in `~/.wasmcp/config.toml`).
 #[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RemoteA2aServerConfig {
     /// Base URL of the remote A2A server (e.g. `http://127.0.0.1:9999`).
     pub url: String,
@@ -51,9 +52,12 @@ pub struct RemoteA2aServerConfig {
     /// Optional access-level ceiling filtering out discovered skills above this level.
     #[serde(default)]
     pub max_access_level: Option<AccessLevel>,
-    /// Whose statements about access levels count (ADR 0017).
-    #[serde(flatten)]
-    pub access: AccessRules,
+    /// Whether the access levels that the server states are used as they are (ADR 0017).
+    #[serde(default)]
+    pub trust_annotations: bool,
+    /// Levels by tool name of the server (A2A: skill id); they go before everything else.
+    #[serde(default)]
+    pub access_levels: BTreeMap<String, AccessLevel>,
 }
 
 impl fmt::Debug for RemoteA2aServerConfig {
@@ -69,7 +73,8 @@ impl fmt::Debug for RemoteA2aServerConfig {
             .field("call_timeout_ms", &self.call_timeout_ms)
             .field("max_output_bytes", &self.max_output_bytes)
             .field("max_access_level", &self.max_access_level)
-            .field("access", &self.access)
+            .field("trust_annotations", &self.trust_annotations)
+            .field("access_levels", &self.access_levels)
             .finish()
     }
 }
@@ -599,7 +604,8 @@ impl A2aClient {
             .unwrap_or(&self.name);
 
         let mut tools = Vec::new();
-        let mut review = AccessReview::new(&self.config.access);
+        let mut review =
+            AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
         for skill in card.skills {
             let access_level = review.level(&skill.id, access::claimed_by_tags(&skill.tags));
             if let Some(ceiling) = self.config.max_access_level

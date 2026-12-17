@@ -18,7 +18,7 @@ Implements `docs/prd/remote-access-levels.md` and ADR 0017. No new dependency.
 
 ## 1. Rule — AC-1, AC-2, AC-3
 
-`crates/wasmcp-dispatcher/src/access.rs` holds the rule for all three kinds of servers. `AccessRules` has the two settings and is part of each server configuration. What the server says is its claim:
+`crates/wasmcp-dispatcher/src/access.rs` holds the rule for all three kinds of servers. The two settings are part of each server configuration. What the server says is its claim:
 
 - MCP: `destructiveHint: true` is `destructive`, otherwise `readOnlyHint: true` is `read_only`, otherwise `mutating`.
 - A2A: the highest level among the tags, `mutating` without such a tag. Until now the first tag decided, so `["read_only", "destructive"]` was read-only.
@@ -37,11 +37,11 @@ The rule covers tools that stand for one tool or skill of another server. `a2a_s
 
 ## 3. Telemetry — AC-5
 
-Two `WARN` events per server, not per tool, so that a server with many tools does not flood the log: `access_claims_ignored` and `access_levels_unmatched`. The message lists the names.
+Two `WARN` events per server, not per tool, so that a server with many tools does not flood the log: `access_claims_ignored` and `access_levels_unmatched`. The message lists up to 100 names, each cut after 64 characters and with control characters escaped, because they come from a server that is not trusted.
 
 ## 4. Configuration — AC-6
 
-`[remote_mcp.<name>]`, `[legacy_stdio.<name>]` and `[remote_a2a.<name>]` in `~/.wasmcp/config.toml` accept `trust_annotations` and the table `access_levels`. `.wasmcp.toml` refuses server tables as a whole already (requirements §7.5).
+`[remote_mcp.<name>]`, `[legacy_stdio.<name>]` and `[remote_a2a.<name>]` in `~/.wasmcp/config.toml` accept `trust_annotations` and the table `access_levels`. An unknown key in one of these tables stops the start. Otherwise a misspelled `access_levels` would leave a tool without the approval that the operator wanted. `.wasmcp.toml` refuses server tables as a whole already (requirements §7.5).
 
 ## 5. Tests and documentation — AC-7
 
