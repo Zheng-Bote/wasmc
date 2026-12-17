@@ -233,7 +233,7 @@ Adapted from multi-agent least-privilege and guardrail patterns to replace unrel
 Responsibilities:
 - Unified multi-source tool discovery and flat namespace resolution (adapted from a 5-stage discovery pipeline):
   1. **Local WASM Components** from `~/.wasmcp/` (serving cached metadata extracted from `get-tools()` at install time) *(MVP)*
-  2. **Remote MCP Servers** via Streamable HTTP & optional **Legacy STDIO MCP Wrapper Bridge** (wrapping existing Python/Node MCP servers behind `wasmcp` profiles, schema checks, and observability for incremental adoption) *(v0.2)*
+  2. **Remote MCP Servers** via Streamable HTTP & optional **Legacy STDIO MCP Wrapper Bridge** (wrapping existing Python/Node MCP servers behind `wasmcp` profiles, schema checks, and observability for incremental adoption) *(v0.2)*. `wasmcp` asks other MCP servers with `server/discover` first and uses `2026-07-28` if they speak it, otherwise `initialize` (ADR 0016).
   3. **Remote A2A Agents** wrapped as one tool per Agent Card skill (`A2ATool`) *(v0.3)*
   4. **Local Sub-Agent WASM Components** (`AgentTool`) *(v0.3)*
   5. **Profile Filtering & Conflict Validation** (`enabled_tools` / `disabled_tools`, namespace collision checks) *(MVP)*

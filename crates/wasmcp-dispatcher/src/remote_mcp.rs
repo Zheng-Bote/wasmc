@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+use reqwest::StatusCode;
+use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use wasmcp_policy::{HostLimits, PolicyError};
@@ -10,11 +12,14 @@ use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata
 use wasmcp_telemetry::{Redactor, SecretString};
 
 use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body};
+use crate::modern::{self, Era, MODERN_PROTOCOL_VERSION, ParamHeader};
+
+const CLIENT_NAME: &str = "wasmcp-proxy";
 
 /// Header name defined by MCP `2025-11-25` Streamable HTTP transport for session correlation.
 pub const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
 
-/// Protocol version advertised when connecting to remote Streamable HTTP MCP servers.
+/// Protocol version sent with `initialize` to servers that do not speak `2026-07-28`.
 pub const REMOTE_MCP_PROTOCOL_VERSION: &str = "2025-11-25";
 
 fn default_discovery_timeout_ms() -> u64 {
@@ -40,7 +45,7 @@ pub struct RemoteMcpServerConfig {
     /// Optional namespace prefix prepended as `<prefix>_<tool>` to discovered remote tools.
     #[serde(default)]
     pub tool_prefix: Option<String>,
-    /// Strict timeout for startup discovery (`initialize` + `tools/list`).
+    /// Strict timeout for startup discovery; finding the protocol version may take half of it.
     #[serde(default = "default_discovery_timeout_ms")]
     pub discovery_timeout_ms: u64,
     /// Wall-clock timeout for proxied `tools/call` invocations.
@@ -113,6 +118,14 @@ pub struct DiscoveredRemoteTool {
     pub metadata: ToolMetadata,
 }
 
+/// What [`RemoteMcpClient::discover`] found.
+#[derive(Debug, Clone, Default)]
+pub struct RemoteDiscovery {
+    pub tools: Vec<DiscoveredRemoteTool>,
+    /// Tools left out because of an invalid `x-mcp-header` annotation: name and reason.
+    pub rejected: Vec<(String, String)>,
+}
+
 /// Result returned by a proxied remote Streamable HTTP `tools/call`.
 #[derive(Debug, Clone)]
 pub struct RemoteCallResult {
@@ -120,11 +133,13 @@ pub struct RemoteCallResult {
     pub duration_ms: u64,
 }
 
-/// Streamable HTTP (`2025-11-25`) client for discovering and invoking tools on a remote MCP server.
+/// Streamable HTTP client (`2026-07-28`, or `initialize` for older servers) for discovering and invoking tools on a remote MCP server.
 pub struct RemoteMcpClient {
     name: String,
     config: RemoteMcpServerConfig,
     http: reqwest::Client,
+    /// Set if the server speaks `2026-07-28`: the argument headers of its tools.
+    modern: OnceLock<HashMap<String, Vec<ParamHeader>>>,
     session_id: Mutex<Option<String>>,
     max_frame_bytes: usize,
 }
@@ -133,6 +148,10 @@ pub struct RemoteMcpClient {
 #[derive(Debug)]
 enum PostError {
     Transport(String),
+    /// An HTTP error status; the text names status and body.
+    Status(String),
+    /// A response that is no JSON-RPC message.
+    Body(String),
     /// The response body exceeded `max_frame_bytes` (ADR 0011 decision 4).
     FrameTooLarge(usize),
 }
@@ -140,7 +159,7 @@ enum PostError {
 impl fmt::Display for PostError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Transport(msg) => f.write_str(msg),
+            Self::Transport(msg) | Self::Status(msg) | Self::Body(msg) => f.write_str(msg),
             Self::FrameTooLarge(max) => write!(
                 f,
                 "remote MCP response larger than max_frame_bytes ({max}); the response was dropped"
@@ -183,6 +202,7 @@ impl RemoteMcpClient {
             name,
             config,
             http,
+            modern: OnceLock::new(),
             session_id: Mutex::new(None),
             max_frame_bytes: HostLimits::default().max_frame_bytes,
         })
@@ -217,13 +237,36 @@ impl RemoteMcpClient {
         redactor
     }
 
-    /// Runs `initialize`, `notifications/initialized`, and `tools/list` under
+    /// Asks with `server/discover` which version the server speaks.
+    async fn detect_era(&self) -> Result<Era, String> {
+        let probe = self.post_modern("discover-probe", "server/discover", json!({}), &[]);
+        let budget = Duration::from_millis(self.config.discovery_timeout_ms / 2);
+        match tokio::time::timeout(budget, probe).await {
+            Ok(Ok(response)) => Ok(modern::detect_era(&response)),
+            // An answer that is no JSON-RPC, or none in time.
+            Ok(Err(PostError::Status(_) | PostError::Body(_))) | Err(_) => Ok(Era::Legacy),
+            Ok(Err(err)) => Err(err.to_string()),
+        }
+    }
+
+    /// Finds the protocol version of the server and reads its tools under
     /// `config.discovery_timeout_ms`.
-    pub async fn discover(&self) -> Result<Vec<DiscoveredRemoteTool>, String> {
+    pub async fn discover(&self) -> Result<RemoteDiscovery, String> {
         let timeout = Duration::from_millis(self.config.discovery_timeout_ms);
         let redactor = self.redactor();
 
         let fut = async {
+            match self.detect_era().await? {
+                Era::Modern => {
+                    let list = self
+                        .post_modern("discover-tools", "tools/list", json!({}), &[])
+                        .await?;
+                    return self.read_tools(&list, true);
+                }
+                Era::Legacy => {}
+                Era::Refused(reason) => return Err(reason),
+            }
+
             // 1. initialize
             let init_payload = json!({
                 "jsonrpc": "2.0",
@@ -233,7 +276,7 @@ impl RemoteMcpClient {
                     "protocolVersion": REMOTE_MCP_PROTOCOL_VERSION,
                     "capabilities": {},
                     "clientInfo": {
-                        "name": "wasmcp-proxy",
+                        "name": CLIENT_NAME,
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }
@@ -264,101 +307,126 @@ impl RemoteMcpClient {
                 "params": {}
             });
             let (list_resp, _) = self.post_jsonrpc(&list_payload).await?;
-            if let Some(err) = list_resp.get("error") {
-                return Err(format!("remote tools/list error: {err}"));
-            }
-
-            let tools_arr = list_resp
-                .get("result")
-                .and_then(|r| r.get("tools"))
-                .and_then(Value::as_array)
-                .ok_or_else(|| "remote tools/list missing `result.tools` array".to_owned())?;
-
-            let mut discovered = Vec::with_capacity(tools_arr.len());
-            for item in tools_arr {
-                let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let description = item
-                    .get("description")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_owned();
-                let input_schema = item
-                    .get("inputSchema")
-                    .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_owned()))
-                    .unwrap_or_else(|| r#"{"type":"object"}"#.to_owned());
-                let output_schema = item
-                    .get("outputSchema")
-                    .and_then(|v| serde_json::to_string(v).ok());
-
-                let annotations = item.get("annotations");
-                let destructive = annotations
-                    .and_then(|a| a.get("destructiveHint"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let read_only = annotations
-                    .and_then(|a| a.get("readOnlyHint"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let idempotent = annotations
-                    .and_then(|a| a.get("idempotentHint"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
-                let open_world = annotations
-                    .and_then(|a| a.get("openWorldHint"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(true);
-
-                // Conservative default: absent annotations treat remote tools as mutating.
-                let access_level = if destructive {
-                    AccessLevel::Destructive
-                } else if read_only {
-                    AccessLevel::ReadOnly
-                } else {
-                    AccessLevel::Mutating
-                };
-
-                if let Some(cap) = self.config.max_access_level
-                    && access_level > cap
-                {
-                    continue;
-                }
-
-                let catalog_name = match &self.config.tool_prefix {
-                    Some(prefix) if !prefix.trim().is_empty() => {
-                        format!("{}_{}", prefix.trim(), remote_name)
-                    }
-                    _ => remote_name.to_owned(),
-                };
-
-                discovered.push(DiscoveredRemoteTool {
-                    remote_tool_name: remote_name.to_owned(),
-                    metadata: ToolMetadata {
-                        name: catalog_name,
-                        description,
-                        input_schema,
-                        output_schema,
-                        access_level,
-                        idempotent,
-                        open_world,
-                        supports_dry_run: false,
-                        requires_approval: access_level == AccessLevel::Destructive,
-                    },
-                });
-            }
-
-            Ok(discovered)
+            self.read_tools(&list_resp, false)
         };
 
         match tokio::time::timeout(timeout, fut).await {
-            Ok(Ok(tools)) => Ok(tools),
+            Ok(Ok(discovery)) => Ok(discovery),
             Ok(Err(msg)) => Err(redactor.redact_str(&msg)),
             Err(_) => Err(format!(
                 "remote MCP server `{}` discovery timed out after {}ms",
                 self.name, self.config.discovery_timeout_ms
             )),
         }
+    }
+
+    /// Maps a `tools/list` response to catalog entries. For a modern server, this also reads the
+    /// `x-mcp-header` annotations.
+    fn read_tools(&self, list_resp: &Value, is_modern: bool) -> Result<RemoteDiscovery, String> {
+        if let Some(err) = list_resp.get("error") {
+            return Err(format!("remote tools/list error: {err}"));
+        }
+        if is_modern && let Some(result) = list_resp.get("result") {
+            modern::check_result_type(result, "REMOTE_PROTOCOL_ERROR")
+                .map_err(|err| format!("remote tools/list: {err}"))?;
+        }
+
+        let tools_arr = list_resp
+            .get("result")
+            .and_then(|r| r.get("tools"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| "remote tools/list missing `result.tools` array".to_owned())?;
+
+        let mut discovery = RemoteDiscovery::default();
+        let mut headers = HashMap::new();
+        for item in tools_arr {
+            let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            if is_modern {
+                match modern::param_headers(item.get("inputSchema").unwrap_or(&Value::Null)) {
+                    Ok(found) => {
+                        headers.insert(remote_name.to_owned(), found);
+                    }
+                    Err(reason) => {
+                        discovery.rejected.push((remote_name.to_owned(), reason));
+                        continue;
+                    }
+                }
+            }
+            let description = item
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let input_schema = item
+                .get("inputSchema")
+                .map(|v| serde_json::to_string(v).unwrap_or_else(|_| "{}".to_owned()))
+                .unwrap_or_else(|| r#"{"type":"object"}"#.to_owned());
+            let output_schema = item
+                .get("outputSchema")
+                .and_then(|v| serde_json::to_string(v).ok());
+
+            let annotations = item.get("annotations");
+            let destructive = annotations
+                .and_then(|a| a.get("destructiveHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let read_only = annotations
+                .and_then(|a| a.get("readOnlyHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let idempotent = annotations
+                .and_then(|a| a.get("idempotentHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let open_world = annotations
+                .and_then(|a| a.get("openWorldHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+
+            // Conservative default: absent annotations treat remote tools as mutating.
+            let access_level = if destructive {
+                AccessLevel::Destructive
+            } else if read_only {
+                AccessLevel::ReadOnly
+            } else {
+                AccessLevel::Mutating
+            };
+
+            if let Some(cap) = self.config.max_access_level
+                && access_level > cap
+            {
+                continue;
+            }
+
+            let catalog_name = match &self.config.tool_prefix {
+                Some(prefix) if !prefix.trim().is_empty() => {
+                    format!("{}_{}", prefix.trim(), remote_name)
+                }
+                _ => remote_name.to_owned(),
+            };
+
+            discovery.tools.push(DiscoveredRemoteTool {
+                remote_tool_name: remote_name.to_owned(),
+                metadata: ToolMetadata {
+                    name: catalog_name,
+                    description,
+                    input_schema,
+                    output_schema,
+                    access_level,
+                    idempotent,
+                    open_world,
+                    supports_dry_run: false,
+                    requires_approval: access_level == AccessLevel::Destructive,
+                },
+            });
+        }
+
+        if is_modern {
+            let _ = self.modern.set(headers);
+        }
+        Ok(discovery)
     }
 
     /// Invokes a remote tool via Streamable HTTP `tools/call` with wall-clock timeout and
@@ -379,36 +447,61 @@ impl RemoteMcpClient {
             ));
         }
 
-        let call_payload = json!({
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": "tools/call",
-            "params": {
-                "name": remote_tool_name,
-                "arguments": arguments
+        let params = json!({ "name": remote_tool_name, "arguments": arguments });
+        let modern_headers = match self.modern.get() {
+            Some(tools) => Some(
+                tools
+                    .get(remote_tool_name)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|header| header.of(arguments).transpose())
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            None => None,
+        };
+        let send = async {
+            match &modern_headers {
+                Some(headers) => {
+                    self.post_modern(request_id, "tools/call", params, headers)
+                        .await
+                }
+                None => {
+                    let payload = json!({
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "method": "tools/call",
+                        "params": params
+                    });
+                    self.post_jsonrpc(&payload)
+                        .await
+                        .map(|(response, _)| response)
+                }
             }
-        });
+        };
 
         let timeout = Duration::from_millis(self.config.call_timeout_ms);
         let response_res = tokio::select! {
             biased;
             () = cancel.cancelled() => {
-                // Best-effort cancel propagation to remote server.
-                let _ = tokio::time::timeout(
-                    Duration::from_millis(500),
-                    self.post_notification(&json!({
-                        "jsonrpc": "2.0",
-                        "method": "notifications/cancelled",
-                        "params": { "requestId": request_id }
-                    })),
-                ).await;
+                // Best-effort cancel propagation; for a modern server, dropping the request
+                // closes the connection, which is the cancellation.
+                if modern_headers.is_none() {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(500),
+                        self.post_notification(&json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/cancelled",
+                            "params": { "requestId": request_id }
+                        })),
+                    ).await;
+                }
                 return Err(RuntimeError::Cancelled(
                     "remote MCP invocation cancelled by client".to_owned(),
                 ));
             }
-            timed = tokio::time::timeout(timeout, self.post_jsonrpc(&call_payload)) => {
+            timed = tokio::time::timeout(timeout, send) => {
                 match timed {
-                    Ok(Ok((resp, _))) => resp,
+                    Ok(Ok(resp)) => resp,
                     Ok(Err(err @ PostError::FrameTooLarge(_))) => {
                         return Err(RuntimeError::Invocation {
                             code: FRAME_TOO_LARGE.to_owned(),
@@ -416,10 +509,10 @@ impl RemoteMcpClient {
                             retryable: false,
                         });
                     }
-                    Ok(Err(PostError::Transport(msg))) => {
+                    Ok(Err(err)) => {
                         return Err(RuntimeError::Invocation {
                             code: "REMOTE_TRANSPORT_ERROR".to_owned(),
-                            message: redactor.redact_str(&msg),
+                            message: redactor.redact_str(&err.to_string()),
                             retryable: true,
                         });
                     }
@@ -451,6 +544,10 @@ impl RemoteMcpClient {
                 retryable: true,
             });
         };
+
+        if modern_headers.is_some() {
+            modern::check_result_type(result, "REMOTE_PROTOCOL_ERROR")?;
+        }
 
         let is_error = result
             .get("isError")
@@ -515,8 +612,54 @@ impl RemoteMcpClient {
         Ok(())
     }
 
+    /// Sends a modern request. A JSON-RPC error is a response, whatever the HTTP status is.
+    async fn post_modern(
+        &self,
+        id: &str,
+        method: &str,
+        params: Value,
+        param_headers: &[(HeaderName, String)],
+    ) -> Result<Value, PostError> {
+        let value = |text: &str| {
+            HeaderValue::from_str(text).map_err(|_| format!("invalid header value for {method}"))
+        };
+        let mut headers = self.build_headers()?;
+        headers.insert(
+            "mcp-protocol-version",
+            HeaderValue::from_static(MODERN_PROTOCOL_VERSION),
+        );
+        headers.insert("mcp-method", value(method)?);
+        if let Some(name) = params.get("name").and_then(Value::as_str) {
+            headers.insert("mcp-name", value(&modern::encode_header(name))?);
+        }
+        for (name, text) in param_headers {
+            headers.insert(name.clone(), value(text)?);
+        }
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": modern::with_meta(params, CLIENT_NAME)
+        });
+        let reply = self.post(headers, &payload).await?;
+        match (reply.status.is_success(), reply.message()) {
+            (true, message) => message,
+            (false, Ok(message)) if message.get("error").is_some_and(Value::is_object) => {
+                Ok(message)
+            }
+            (false, _) => Err(reply.status_error()),
+        }
+    }
+
     async fn post_jsonrpc(&self, payload: &Value) -> Result<(Value, Option<String>), PostError> {
-        let headers = self.build_headers()?;
+        let reply = self.post(self.build_headers()?, payload).await?;
+        if !reply.status.is_success() {
+            return Err(reply.status_error());
+        }
+        Ok((reply.message()?, reply.session))
+    }
+
+    async fn post(&self, headers: HeaderMap, payload: &Value) -> Result<Reply, PostError> {
         let resp = self
             .http
             .post(&self.config.url)
@@ -527,7 +670,7 @@ impl RemoteMcpClient {
             .map_err(|e| format!("HTTP request failed: {e}"))?;
 
         let status = resp.status();
-        let session_hdr = resp
+        let session = resp
             .headers()
             .get(MCP_SESSION_ID_HEADER)
             .and_then(|v| v.to_str().ok())
@@ -549,21 +692,36 @@ impl RemoteMcpClient {
             }
         };
 
-        if !status.is_success() {
-            return Err(PostError::Transport(format!(
-                "remote HTTP {status}: {body_text}"
-            )));
-        }
+        Ok(Reply {
+            status,
+            session,
+            is_sse: content_type.starts_with("text/event-stream"),
+            body: body_text,
+        })
+    }
+}
 
-        if content_type.starts_with("text/event-stream") {
-            let parsed = parse_last_sse_jsonrpc_response(&body_text)
-                .ok_or_else(|| "SSE stream contained no JSON-RPC response".to_owned())?;
-            return Ok((parsed, session_hdr));
-        }
+/// An HTTP response that was read completely.
+struct Reply {
+    status: StatusCode,
+    session: Option<String>,
+    is_sse: bool,
+    body: String,
+}
 
-        let parsed: Value = serde_json::from_str(&body_text)
-            .map_err(|e| format!("invalid JSON-RPC response body: {e}"))?;
-        Ok((parsed, session_hdr))
+impl Reply {
+    fn message(&self) -> Result<Value, PostError> {
+        if self.is_sse {
+            return parse_last_sse_jsonrpc_response(&self.body).ok_or_else(|| {
+                PostError::Body("SSE stream contained no JSON-RPC response".to_owned())
+            });
+        }
+        serde_json::from_str(&self.body)
+            .map_err(|e| PostError::Body(format!("invalid JSON-RPC response body: {e}")))
+    }
+
+    fn status_error(&self) -> PostError {
+        PostError::Status(format!("remote HTTP {}: {}", self.status, self.body))
     }
 }
 

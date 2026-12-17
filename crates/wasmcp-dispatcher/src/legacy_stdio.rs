@@ -19,8 +19,11 @@ use wasmcp_telemetry::{
 };
 
 use crate::frame::{FRAME_TOO_LARGE, LineRead, Overflow, read_bounded_line};
+use crate::modern::{self, Era};
 use crate::remote_mcp::REMOTE_MCP_PROTOCOL_VERSION;
 use crate::secret_refs::SECRETS_KEY_ENV;
+
+const CLIENT_NAME: &str = "wasmcp-legacy-bridge";
 
 fn default_discovery_timeout_ms() -> u64 {
     5_000
@@ -63,7 +66,7 @@ pub struct LegacyStdioServerConfig {
     /// Optional namespace prefix prepended as `<prefix>_<tool>` to discovered legacy tools.
     #[serde(default)]
     pub tool_prefix: Option<String>,
-    /// Strict timeout for startup discovery (`initialize` + `tools/list`).
+    /// Strict timeout for startup discovery; finding the protocol version may take half of it.
     #[serde(default = "default_discovery_timeout_ms")]
     pub discovery_timeout_ms: u64,
     /// Wall-clock timeout for proxied `tools/call` invocations.
@@ -170,6 +173,23 @@ pub struct LegacyStdioClient {
     pending: PendingMap,
     next_id: AtomicU64,
     exited: Arc<AtomicBool>,
+    /// Whether the server speaks `2026-07-28`; otherwise it was started with `initialize`.
+    modern: AtomicBool,
+}
+
+/// Why discovery failed.
+enum DiscoveryError {
+    /// The process ended or closed a pipe.
+    ConnectionLost(String),
+    Failed(String),
+}
+
+impl From<DiscoveryError> for String {
+    fn from(err: DiscoveryError) -> Self {
+        match err {
+            DiscoveryError::ConnectionLost(msg) | DiscoveryError::Failed(msg) => msg,
+        }
+    }
 }
 
 impl fmt::Debug for LegacyStdioClient {
@@ -184,8 +204,8 @@ impl fmt::Debug for LegacyStdioClient {
 
 impl LegacyStdioClient {
     /// Spawns the legacy STDIO MCP subprocess with scoped environment, attaches redacted `stderr`
-    /// telemetry draining and `stdout` JSON-RPC multiplexing, and runs `initialize` + `tools/list`
-    /// under `config.discovery_timeout_ms`.
+    /// telemetry draining and `stdout` JSON-RPC multiplexing, finds the protocol version and
+    /// reads the tools under `config.discovery_timeout_ms`.
     pub async fn spawn_and_discover(
         name: String,
         config: LegacyStdioServerConfig,
@@ -210,6 +230,41 @@ impl LegacyStdioClient {
     ) -> Result<(Arc<Self>, Vec<DiscoveredLegacyTool>), String> {
         config.validate(&name).map_err(|e| e.to_string())?;
         let redactor = build_redactor(&config);
+        let timeout_ms = config.discovery_timeout_ms;
+
+        let discovery = async {
+            let spawn = || Self::spawn(&name, &config, &telemetry, max_frame_bytes);
+            let client = spawn()?;
+            match client.run_discovery().await {
+                Ok(tools) => Ok((client, tools)),
+                // Some legacy servers exit if the first message is not `initialize`.
+                Err(DiscoveryError::ConnectionLost(_))
+                    if !client.is_modern() && client.terminated_error().is_none() =>
+                {
+                    drop(client);
+                    let client = spawn()?;
+                    let tools = client.run_legacy_discovery().await?;
+                    Ok((client, tools))
+                }
+                Err(err) => Err(String::from(err)),
+            }
+        };
+        match tokio::time::timeout(Duration::from_millis(timeout_ms), discovery).await {
+            Ok(result) => result.map_err(|msg| redactor.redact_str(&msg)),
+            Err(_) => Err(format!(
+                "legacy STDIO bridge `{name}` discovery timed out after {timeout_ms}ms"
+            )),
+        }
+    }
+
+    /// Starts the process and the tasks that read its output.
+    fn spawn(
+        name: &str,
+        config: &LegacyStdioServerConfig,
+        telemetry: &Arc<dyn TelemetrySink>,
+        max_frame_bytes: usize,
+    ) -> Result<Arc<Self>, String> {
+        let redactor = build_redactor(config);
 
         let mut cmd = Command::new(&config.command);
         cmd.args(&config.args)
@@ -266,7 +321,7 @@ impl LegacyStdioClient {
         // Background stderr drain -> structured redacted `guest.log` telemetry.
         {
             let bridge_comp = format!("legacy:{name}");
-            let telemetry_stderr = Arc::clone(&telemetry);
+            let telemetry_stderr = Arc::clone(telemetry);
             let redactor_stderr = redactor.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr);
@@ -312,11 +367,11 @@ impl LegacyStdioClient {
             let bridge_comp = format!("legacy:{name}");
             let pending_out = Arc::clone(&pending);
             let exited_out = Arc::clone(&exited);
-            let telemetry_out = Arc::clone(&telemetry);
+            let telemetry_out = Arc::clone(telemetry);
             let redactor_out = redactor.clone();
             let child_out = Arc::clone(&child);
             let terminated_out = Arc::clone(&terminated);
-            let bridge_name = name.clone();
+            let bridge_name = name.to_owned();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout);
                 let mut exit_reason = "legacy STDIO process exited unexpectedly".to_owned();
@@ -389,27 +444,29 @@ impl LegacyStdioClient {
             });
         }
 
-        let client = Arc::new(Self {
-            name: name.clone(),
-            config,
+        Ok(Arc::new(Self {
+            name: name.to_owned(),
+            config: config.clone(),
             _child: child,
             terminated,
             stdin: tokio::sync::Mutex::new(stdin),
             pending,
             next_id: AtomicU64::new(1),
             exited,
-        });
+            modern: AtomicBool::new(false),
+        }))
+    }
 
-        let discovery_timeout = Duration::from_millis(client.config.discovery_timeout_ms);
-        let discover_res = tokio::time::timeout(discovery_timeout, client.run_discovery()).await;
+    fn is_modern(&self) -> bool {
+        self.modern.load(Ordering::SeqCst)
+    }
 
-        match discover_res {
-            Ok(Ok(tools)) => Ok((client, tools)),
-            Ok(Err(err_msg)) => Err(redactor.redact_str(&err_msg)),
-            Err(_) => Err(format!(
-                "legacy STDIO bridge `{name}` discovery timed out after {}ms",
-                client.config.discovery_timeout_ms
-            )),
+    /// `params` with the metadata that a modern server needs.
+    fn params(&self, params: Value) -> Value {
+        if self.is_modern() {
+            modern::with_meta(params, CLIENT_NAME)
+        } else {
+            params
         }
     }
 
@@ -475,7 +532,26 @@ impl LegacyStdioClient {
             })
     }
 
-    async fn run_discovery(&self) -> Result<Vec<DiscoveredLegacyTool>, String> {
+    /// Asks with `server/discover` which version the server speaks, then reads its tools.
+    async fn run_discovery(&self) -> Result<Vec<DiscoveredLegacyTool>, DiscoveryError> {
+        let probe = self.send_request("server/discover", modern::with_meta(json!({}), CLIENT_NAME));
+        let budget = Duration::from_millis(self.config.discovery_timeout_ms / 2);
+        let era = match tokio::time::timeout(budget, probe).await {
+            Ok(Ok(response)) => modern::detect_era(&response),
+            Ok(Err(msg)) => return Err(DiscoveryError::ConnectionLost(msg)),
+            Err(_) => Era::Legacy,
+        };
+        match era {
+            Era::Modern => {
+                self.modern.store(true, Ordering::SeqCst);
+                self.read_tools().await
+            }
+            Era::Legacy => self.run_legacy_discovery().await,
+            Era::Refused(reason) => Err(DiscoveryError::Failed(reason)),
+        }
+    }
+
+    async fn run_legacy_discovery(&self) -> Result<Vec<DiscoveredLegacyTool>, DiscoveryError> {
         // 1. initialize
         let init_resp = self
             .send_request(
@@ -484,31 +560,52 @@ impl LegacyStdioClient {
                     "protocolVersion": REMOTE_MCP_PROTOCOL_VERSION,
                     "capabilities": {},
                     "clientInfo": {
-                        "name": "wasmcp-legacy-bridge",
+                        "name": CLIENT_NAME,
                         "version": env!("CARGO_PKG_VERSION")
                     }
                 }),
             )
-            .await?;
+            .await
+            .map_err(DiscoveryError::ConnectionLost)?;
         if let Some(err) = init_resp.get("error") {
-            return Err(format!("legacy initialize error: {err}"));
+            return Err(DiscoveryError::Failed(format!(
+                "legacy initialize error: {err}"
+            )));
         }
 
         // 2. notifications/initialized
         self.send_notification("notifications/initialized", None)
-            .await?;
+            .await
+            .map_err(DiscoveryError::ConnectionLost)?;
 
         // 3. tools/list
-        let list_resp = self.send_request("tools/list", json!({})).await?;
+        self.read_tools().await
+    }
+
+    async fn read_tools(&self) -> Result<Vec<DiscoveredLegacyTool>, DiscoveryError> {
+        let list_resp = self
+            .send_request("tools/list", self.params(json!({})))
+            .await
+            .map_err(DiscoveryError::ConnectionLost)?;
         if let Some(err) = list_resp.get("error") {
-            return Err(format!("legacy tools/list error: {err}"));
+            return Err(DiscoveryError::Failed(format!(
+                "legacy tools/list error: {err}"
+            )));
+        }
+        if self.is_modern()
+            && let Some(result) = list_resp.get("result")
+        {
+            modern::check_result_type(result, "LEGACY_PROTOCOL_ERROR")
+                .map_err(|err| DiscoveryError::Failed(format!("legacy tools/list: {err}")))?;
         }
 
         let tools_arr = list_resp
             .get("result")
             .and_then(|r| r.get("tools"))
             .and_then(Value::as_array)
-            .ok_or_else(|| "legacy tools/list missing `result.tools` array".to_owned())?;
+            .ok_or_else(|| {
+                DiscoveryError::Failed("legacy tools/list missing `result.tools` array".to_owned())
+            })?;
 
         let mut discovered = Vec::with_capacity(tools_arr.len());
         for item in tools_arr {
@@ -631,10 +728,10 @@ impl LegacyStdioClient {
             "jsonrpc": "2.0",
             "id": req_id_num,
             "method": "tools/call",
-            "params": {
+            "params": self.params(json!({
                 "name": remote_tool_name,
                 "arguments": arguments
-            }
+            }))
         });
         if let Err(err) = self.write_json_line(&payload).await {
             self.pending
@@ -727,6 +824,10 @@ impl LegacyStdioClient {
                 retryable: true,
             });
         };
+
+        if self.is_modern() {
+            modern::check_result_type(result, "LEGACY_PROTOCOL_ERROR")?;
+        }
 
         let is_error = result
             .get("isError")

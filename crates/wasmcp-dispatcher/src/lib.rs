@@ -1,6 +1,7 @@
 pub mod a2a;
 pub mod frame;
 pub mod legacy_stdio;
+mod modern;
 pub mod remote_mcp;
 mod secret_refs;
 
@@ -41,7 +42,7 @@ pub use legacy_stdio::{
 };
 pub use remote_mcp::{
     DiscoveredRemoteTool, MCP_SESSION_ID_HEADER, REMOTE_MCP_PROTOCOL_VERSION, RemoteCallResult,
-    RemoteMcpClient, RemoteMcpServerConfig,
+    RemoteDiscovery, RemoteMcpClient, RemoteMcpServerConfig,
 };
 pub use secret_refs::SECRETS_KEY_ENV;
 
@@ -519,13 +520,32 @@ impl Dispatcher {
         for (server_name, server_cfg) in &cfg.host_config.remote_mcp {
             let name_clone = server_name.clone();
             let cfg_clone = server_cfg.clone();
+            let telemetry = Arc::clone(&cfg.telemetry);
             remote_set.spawn(async move {
                 let client = match RemoteMcpClient::new(name_clone.clone(), cfg_clone) {
                     Ok(c) => Arc::new(c.with_max_frame_bytes(max_frame_bytes)),
                     Err(e) => return Err((name_clone, e.to_string())),
                 };
                 match client.discover().await {
-                    Ok(tools) => Ok(DiscoveredRemoteBatch { client, tools }),
+                    Ok(discovery) => {
+                        for (tool, reason) in discovery.rejected {
+                            let mut ev = TelemetryEvent::new(
+                                LogLevel::Warn,
+                                EventType::ErrorOccurred,
+                                random_hex(16),
+                                random_hex(8),
+                                "remote_tool_rejected",
+                            );
+                            ev.component = Some(format!("remote:{name_clone}"));
+                            ev.tool = Some(tool);
+                            ev.message = Some(reason);
+                            telemetry.emit_with_redactor(&ev, &client.redactor());
+                        }
+                        Ok(DiscoveredRemoteBatch {
+                            client,
+                            tools: discovery.tools,
+                        })
+                    }
                     Err(err_msg) => Err((name_clone, err_msg)),
                 }
             });
