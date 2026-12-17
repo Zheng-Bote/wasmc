@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- **No External References in Tool Schemas (`Cargo.toml`, `crates/wasmcp-policy`, `crates/wasmcp-runtime`):**
+  - A `$ref` to an `http(s)://` or `file://` address in a tool schema is no longer resolved. Before, a component or a configured remote MCP or Legacy STDIO server could make the host open a local file as a schema; an HTTP address crashed the tool call, so the client got no answer.
+  - Such a tool call now fails with a `ValidationError`, and `wasmcp install` refuses a component with such a schema. Local references (`#/$defs/...`) keep working.
+
 ## [0.5.0] - 2026-12-17
 
 Operator-configured programs: a component can have the host run a program that the operator has mapped in `~/.wasmcp/config.toml`. `agy-connect` uses this to work through the `agy` CLI and replaces the HTTP connector. `wasmcp serve` and `wasmcp doctor` now say when no agent profile is active, which closes the known gap of 0.4.0.
