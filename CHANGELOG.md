@@ -12,7 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - `wasmcp serve` answers `server/discover` and serves requests that carry protocol version and client capabilities in `_meta`. Claude Code and OpenCode use the new version without configuration; clients that use `initialize` keep working as before.
   - Over HTTP, the new version has no session: `Mcp-Session-Id` is ignored. Without `session_id`, the `memory` tools of such clients share the namespace `default`; before, each HTTP session had its own.
   - `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` and `Mcp-Param-*` headers must match the body; otherwise the request is refused with HTTP 400 and `-32020`. GET and DELETE with the new version get HTTP 405.
-  - Connections to other MCP servers still use the versions up to `2025-11-25`.
+  - `wasmcp` asks other MCP servers with `server/discover` first and uses `2026-07-28` if they speak it, otherwise `initialize`. This applies to `[remote_mcp.*]` and `[legacy_stdio.*]`, without a configuration change. The detection may take half of `discovery_timeout_ms`; a STDIO server that exits because of it is started once more.
+  - Arguments with `x-mcp-header` are sent as `Mcp-Param-*` headers. A tool of a `2026-07-28` HTTP server with an invalid annotation is left out (`remote_tool_rejected` in the telemetry). A server that asks for input (`input_required`) gets no answer; the call fails.
 
 ### Security
 
