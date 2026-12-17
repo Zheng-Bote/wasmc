@@ -764,7 +764,7 @@ Adapted from the multi-agent security spectrum and production hardening guidelin
    - Prefer narrow, structured tools (`read_file`, `git_status`) over unrestricted shell wrappers.
    - Enforce read-only vs. mutating boundaries (e.g., *Analyzer* vs. *Fixer*) at the runtime profile and WASI linking layer rather than relying on LLM system prompts.
 3. **Runtime Input, Output & Resource Guardrails (MVP):**
-   - Strict JSON Schema validation and unknown-parameter rejection.
+   - Strict JSON Schema validation and unknown-parameter rejection. External `$ref` addresses (`http`, `https`, `file`) in tool schemas are never resolved; such a schema is refused.
    - Fuel, memory, Epoch-Interrupted wall-clock timeout, and `max_output_bytes` caps mitigate self-DoS, blocking hangs, infinite loops, and context-window overflow.
 4. **Credential Isolation, Secret Handles & Redaction (MVP / v0.4, ADR 0007, ADR 0013):**
    - Secrets (API keys, DB credentials, OAuth tokens) come strictly from host-managed `~/.wasmcp/config.toml` (`0600`) and `<registry>/secrets.wcfg` (`secret:<name>` references)—never placed in LLM prompts or tool input parameters, and never resolved, selected, or redirected by a project-local `.wasmcp.toml` (see §7.5).
