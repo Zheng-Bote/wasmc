@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,13 +14,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use wasmcp_dispatcher::{
     DispatchRequest, Dispatcher, DispatcherConfig, DispatcherError, GuardrailConfig,
     HostConfigFile, LegacyStdioServerConfig, RemoteMcpServerConfig,
 };
 use wasmcp_policy::ApprovalStore;
-use wasmcp_runtime::{CancellationHandle, Registry, RuntimeEngine, RuntimeError};
+use wasmcp_runtime::{AccessLevel, CancellationHandle, Registry, RuntimeEngine, RuntimeError};
 use wasmcp_telemetry::BufferSink;
 
 const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
@@ -53,19 +55,27 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": true }
         })
     };
+    // Here `x-mcp-header` is the name of a property, not an annotation.
+    let mut echo = tool(
+        "echo",
+        json!({
+            "mode": { "type": "string" },
+            "region": { "type": ["string", "null"], "x-mcp-header": "Region" },
+            "nested": { "type": "object", "properties": {
+                "count": { "type": "integer", "x-mcp-header": "Count" },
+                "flag": { "type": "boolean", "x-mcp-header": "Flag" }
+            }},
+            "x-mcp-header": { "type": "string", "default": { "x-mcp-header": "data" } }
+        }),
+    );
+    for keyword in ["$defs", "patternProperties", "dependentSchemas"] {
+        echo["inputSchema"][keyword] = json!({ "x-mcp-header": {} });
+    }
+    echo["inputSchema"]["dependentRequired"] = json!({ "x-mcp-header": ["mode"] });
     json!([
-        tool(
-            "echo",
-            json!({
-                "mode": { "type": "string" },
-                "region": { "type": ["string", "null"], "x-mcp-header": "Region" },
-                "nested": { "type": "object", "properties": {
-                    "count": { "type": "integer", "x-mcp-header": "Count" },
-                    "flag": { "type": "boolean", "x-mcp-header": "Flag" }
-                }},
-                "x-mcp-header": { "type": "string", "default": { "x-mcp-header": "data" } }
-            })
-        ),
+        echo,
+        // Above `max_access_level`, so it must not replace the first one.
+        { "name": "echo", "inputSchema": {}, "annotations": { "destructiveHint": true } },
         tool(
             "bad_empty",
             json!({ "a": { "type": "string", "x-mcp-header": "" } })
@@ -128,6 +138,16 @@ struct Request {
 struct Server {
     kind: Kind,
     seen: Arc<Mutex<Vec<Request>>>,
+    /// Set when a slow call ends early because the client closed the connection.
+    closed: Arc<AtomicBool>,
+}
+
+struct SetOnDrop(Arc<AtomicBool>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Server {
@@ -135,6 +155,7 @@ impl Server {
         let server = Self {
             kind,
             seen: Arc::default(),
+            closed: Arc::default(),
         };
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
@@ -151,7 +172,7 @@ impl Server {
             discovery_timeout_ms: 2000,
             call_timeout_ms: 20_000,
             max_output_bytes: 4096,
-            max_access_level: None,
+            max_access_level: Some(AccessLevel::ReadOnly),
         };
         let host = HostConfigFile {
             remote_mcp: BTreeMap::from([("up".to_owned(), config)]),
@@ -204,6 +225,7 @@ async fn answer(State(server): State<Server>, headers: HeaderMap, body: String) 
         }
         "tools/call" => match params["arguments"]["mode"].as_str() {
             Some("slow") => {
+                let _guard = SetOnDrop(Arc::clone(&server.closed));
                 tokio::time::sleep(Duration::from_secs(30)).await;
                 json!({})
             }
@@ -222,6 +244,10 @@ async fn answer(State(server): State<Server>, headers: HeaderMap, body: String) 
                     ": comment\n\ndata:{{\"method\":\"notifications/progress\"}}\n\nevent: message\ndata: {data}\n\n"
                 );
                 return ([("content-type", "text/event-stream")], text).into_response();
+            }
+            Some("overloaded") => {
+                let body = json!({ "error": { "type": "server_error", "message": "busy" } });
+                return (StatusCode::SERVICE_UNAVAILABLE, body.to_string()).into_response();
             }
             Some("unknown") => {
                 let error = json!({ "code": -32601, "message": "unknown" });
@@ -357,6 +383,53 @@ fn test_modern_http_server() {
     });
 }
 
+/// Answers every request with an event stream that stays open after the response.
+async fn serve_open_streams(listener: TcpListener) {
+    while let Ok((stream, _)) = listener.accept().await {
+        tokio::spawn(async move {
+            let mut stream = BufReader::new(stream);
+            let (mut line, mut length) = (String::new(), 0);
+            while line != "\r\n" {
+                line.clear();
+                stream.read_line(&mut line).await.expect("header");
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().expect("length");
+                }
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).await.expect("body");
+            let request: Value = serde_json::from_slice(&body).expect("json");
+            let result = match request["method"].as_str() {
+                Some("server/discover") => json!({ "supportedVersions": ["2026-07-28"] }),
+                Some("tools/list") => json!({ "tools": tools() }),
+                _ => json!({ "content": [{ "type": "text", "text": "done" }] }),
+            };
+            let body = json!({ "jsonrpc": "2.0", "id": request["id"], "result": result });
+            let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n";
+            let text = format!("{head}data: {body}\r\n\r\n");
+            stream.write_all(text.as_bytes()).await.expect("response");
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+    }
+}
+
+// mcp-modern-clients AC-1: a response counts as soon as it arrives, also in an open stream
+#[test]
+fn test_open_event_streams() {
+    block_on(async {
+        let (_server, mut host) = Server::start(Kind::Modern).await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        if let Some(config) = host.remote_mcp.get_mut("up") {
+            config.url = format!("http://{}/mcp", listener.local_addr().expect("addr"));
+            config.call_timeout_ms = 2000;
+        }
+        tokio::spawn(serve_open_streams(listener));
+        let fx = Fixture::new(host).await;
+        assert_eq!(fx.tool_names(), ["echo"]);
+        assert_eq!(fx.echo(json!({})).await, Ok("done".to_owned()));
+    });
+}
+
 // mcp-modern-clients AC-2: legacy HTTP servers are found, modern errors do not lead to initialize
 #[test]
 fn test_http_fallback() {
@@ -404,8 +477,16 @@ fn test_http_fallback() {
         const FUTURE: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"v","data":{"supported":["2099-01-01"]}}}"#;
         const MISMATCH: &str =
             r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32020,"message":"headers"}}"#;
-        const ASKS: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","supportedVersions":["2026-07-28"]}}"#;
-        for (status, text) in [(400, FUTURE), (400, MISMATCH), (200, ASKS)] {
+        const ASKS: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"input_required","inputRequests":{}}}"#;
+        const LATER: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"later"}}"#;
+        const ODD: &str = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32022,"message":"v","data":{"supported":["2099-01-01","1.0",""]}}}"#;
+        for (status, text) in [
+            (400, FUTURE),
+            (400, MISMATCH),
+            (200, ASKS),
+            (200, LATER),
+            (400, ODD),
+        ] {
             let (server, host) = Server::start(Kind::Answer(status, text)).await;
             let fx = Fixture::new(host).await;
             assert!(fx.tool_names().is_empty());
@@ -488,7 +569,8 @@ fn test_parameter_headers() {
 
         let before = server.methods().len();
         let too_large = json!({ "nested": { "count": 9_007_199_254_740_992_i64 } });
-        assert!(fx.echo(too_large).await.is_err());
+        let refused = Err(("INVALID_HEADER_ARGUMENT".to_owned(), false));
+        assert_eq!(fx.echo(too_large).await, refused);
         assert_eq!(server.methods().len(), before, "nothing was sent");
     });
 }
@@ -537,6 +619,11 @@ for line in sys.stdin:
             reply(error={"code": -32022, "message": "v", "data": {"supported": ["2099-01-01"]}})
         elif mode == "flood":
             print("x" * 5_000_000, flush=True)
+        elif mode == "late_flood":
+            os.close(0)
+            reply(error={"code": -32601, "message": "unknown"})
+            print("x" * 5_000_000, flush=True)
+            os._exit(1)
         elif mode == "exit":
             sys.exit(1)
         elif mode == "error_exit":
@@ -547,9 +634,12 @@ for line in sys.stdin:
     elif method == "tools/list":
         reply(result={"tools": [{"name": "echo", "inputSchema": {"type": "object", "properties": {"mode": {"type": "string"}}}, "annotations": {"readOnlyHint": True}}]})
     elif method == "tools/call":
+        print(json.dumps({"jsonrpc": "2.0", "id": rid, "method": "ping"}), flush=True)
         kind = req["params"]["arguments"].get("mode")
         if kind == "ask":
             reply(result={"resultType": "input_required", "requestState": "x"})
+        elif kind == "strange":
+            reply(result={"resultType": "later", "content": []})
         elif kind != "slow":
             reply(result={"content": [{"type": "text", "text": "done"}]})
 "#;
@@ -667,7 +757,13 @@ fn is_running(pid: &str) -> bool {
 #[test]
 fn test_stdio_processes_end() {
     block_on(async {
-        for (mode, starts) in [("deaf", 2), ("hang", 1), ("flood", 1), ("exit", 2)] {
+        for (mode, starts) in [
+            ("deaf", 2),
+            ("hang", 1),
+            ("flood", 1),
+            ("late_flood", 1),
+            ("exit", 2),
+        ] {
             let (server, mut host) = Stdio::new(mode);
             if let Some(config) = host.legacy_stdio.get_mut("up") {
                 config.discovery_timeout_ms = 3000;
@@ -690,6 +786,10 @@ fn test_cancellation() {
         let fx = Fixture::new(host).await;
         let called = || server.methods().iter().any(|m| m == "tools/call");
         fx.cancel_slow_call(called).await;
+        wait_for("the closed connection", || {
+            server.closed.load(Ordering::SeqCst)
+        })
+        .await;
         assert_eq!(server.methods().last().expect("last"), "tools/call");
 
         let (server, host) = Stdio::new("modern");
@@ -722,12 +822,19 @@ fn test_results_and_errors() {
             let result = fx.echo(json!({ "mode": mode })).await;
             assert_eq!(result, Err((code.to_owned(), false)), "{mode}");
         }
+        // An error of a proxy is no JSON-RPC error, so the call may be repeated.
+        let result = fx.echo(json!({ "mode": "overloaded" })).await;
+        assert_eq!(result, Err(("REMOTE_TRANSPORT_ERROR".to_owned(), true)));
 
         let (_server, host) = Stdio::new("modern");
         let fx = Fixture::new(host).await;
-        let result = fx.echo(json!({ "mode": "ask" })).await;
-        let expected = ("INPUT_REQUIRED_UNSUPPORTED".to_owned(), false);
-        assert_eq!(result, Err(expected));
+        for (mode, code) in [
+            ("ask", "INPUT_REQUIRED_UNSUPPORTED"),
+            ("strange", "LEGACY_PROTOCOL_ERROR"),
+        ] {
+            let result = fx.echo(json!({ "mode": mode })).await;
+            assert_eq!(result, Err((code.to_owned(), false)), "{mode}");
+        }
     });
 }
 

@@ -112,9 +112,18 @@ pub enum BodyError {
 /// # Errors
 /// [`BodyError::TooLarge`] as soon as `Content-Length` or the running total exceeds `max`;
 /// [`BodyError::Read`] on transport errors.
-pub async fn read_bounded_body(
+pub async fn read_bounded_body(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, BodyError> {
+    read_bounded_body_until(resp, max, |_| false).await
+}
+
+/// Like [`read_bounded_body`], but ends as soon as `is_done` returns `true` for a chunk.
+///
+/// # Errors
+/// As [`read_bounded_body`].
+pub(crate) async fn read_bounded_body_until(
     mut resp: reqwest::Response,
     max: usize,
+    mut is_done: impl FnMut(&[u8]) -> bool,
 ) -> Result<Vec<u8>, BodyError> {
     if resp
         .content_length()
@@ -132,6 +141,9 @@ pub async fn read_bounded_body(
             return Err(BodyError::TooLarge { max });
         }
         body.extend_from_slice(&chunk);
+        if is_done(&chunk) {
+            break;
+        }
     }
     Ok(body)
 }

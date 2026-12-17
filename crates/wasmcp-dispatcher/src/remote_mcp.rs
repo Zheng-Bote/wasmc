@@ -11,7 +11,7 @@ use wasmcp_policy::{HostLimits, PolicyError};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata};
 use wasmcp_telemetry::{Redactor, SecretString};
 
-use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body};
+use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body_until};
 use crate::modern::{self, Era, MODERN_PROTOCOL_VERSION, ParamHeader};
 
 const CLIENT_NAME: &str = "wasmcp-proxy";
@@ -349,11 +349,10 @@ impl RemoteMcpClient {
             let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
                 continue;
             };
+            let mut param_headers = Vec::new();
             if is_modern {
                 match modern::param_headers(item.get("inputSchema").unwrap_or(&Value::Null)) {
-                    Ok(found) => {
-                        headers.insert(remote_name.to_owned(), found);
-                    }
+                    Ok(found) => param_headers = found,
                     Err(reason) => {
                         discovery.rejected.push((remote_name.to_owned(), reason));
                         continue;
@@ -406,6 +405,7 @@ impl RemoteMcpClient {
                 continue;
             }
 
+            headers.insert(remote_name.to_owned(), param_headers);
             let catalog_name = match &self.config.tool_prefix {
                 Some(prefix) if !prefix.trim().is_empty() => {
                     format!("{}_{}", prefix.trim(), remote_name)
@@ -654,12 +654,12 @@ impl RemoteMcpClient {
             "params": modern::with_meta(params, CLIENT_NAME)
         });
         let reply = self.post(headers, &payload).await?;
-        match (reply.status.is_success(), reply.message()) {
-            (true, message) => message,
-            (false, Ok(message)) if message.get("error").is_some_and(Value::is_object) => {
-                Ok(message)
+        match &reply.message {
+            Ok(message) if !reply.status.is_success() && !is_jsonrpc_error(message) => {
+                Err(reply.status_error())
             }
-            (false, _) => Err(reply.status_error()),
+            Err(_) if !reply.status.is_success() => Err(reply.status_error()),
+            _ => reply.message,
         }
     }
 
@@ -668,7 +668,7 @@ impl RemoteMcpClient {
         if !reply.status.is_success() {
             return Err(reply.status_error());
         }
-        Ok((reply.message()?, reply.session))
+        Ok((reply.message?, reply.session))
     }
 
     async fn post(&self, headers: HeaderMap, payload: &Value) -> Result<Reply, PostError> {
@@ -701,7 +701,12 @@ impl RemoteMcpClient {
             .unwrap_or("")
             .to_ascii_lowercase();
 
-        let body_text = match read_bounded_body(resp, self.max_frame_bytes).await {
+        // A server may keep an event stream open after the response.
+        let mut events = content_type
+            .starts_with("text/event-stream")
+            .then(SseReader::default);
+        let is_done = |chunk: &[u8]| events.as_mut().is_some_and(|events| events.feed(chunk));
+        let body = match read_bounded_body_until(resp, self.max_frame_bytes, is_done).await {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
             Err(BodyError::TooLarge { max }) => return Err(PostError::FrameTooLarge(max)),
             Err(BodyError::Read(e)) => {
@@ -711,57 +716,83 @@ impl RemoteMcpClient {
             }
         };
 
+        let message = match events {
+            Some(events) => events.finish().ok_or_else(|| {
+                PostError::Body("SSE stream contained no JSON-RPC response".to_owned())
+            }),
+            None => serde_json::from_str(&body)
+                .map_err(|e| PostError::Body(format!("invalid JSON-RPC response body: {e}"))),
+        };
         Ok(Reply {
             status,
             session,
-            is_sse: content_type.starts_with("text/event-stream"),
-            body: body_text,
+            body,
+            message,
         })
     }
 }
 
-/// An HTTP response that was read completely.
+/// An HTTP response; an event stream is read up to the JSON-RPC response.
 struct Reply {
     status: StatusCode,
     session: Option<String>,
-    is_sse: bool,
     body: String,
+    message: Result<Value, PostError>,
 }
 
 impl Reply {
-    fn message(&self) -> Result<Value, PostError> {
-        if self.is_sse {
-            return parse_last_sse_jsonrpc_response(&self.body).ok_or_else(|| {
-                PostError::Body("SSE stream contained no JSON-RPC response".to_owned())
-            });
-        }
-        serde_json::from_str(&self.body)
-            .map_err(|e| PostError::Body(format!("invalid JSON-RPC response body: {e}")))
-    }
-
     fn status_error(&self) -> PostError {
         PostError::Status(format!("remote HTTP {}: {}", self.status, self.body))
     }
 }
 
-/// The last JSON-RPC response in an SSE stream. The `data` lines of one event belong together.
-fn parse_last_sse_jsonrpc_response(sse_body: &str) -> Option<Value> {
-    let mut last_response = None;
-    let mut data = String::new();
-    for line in sse_body.lines().chain([""]) {
-        if let Some(text) = line.strip_prefix("data:") {
-            data.push_str(text);
-            data.push('\n');
-        } else if line.is_empty() {
-            if let Ok(val) = serde_json::from_str::<Value>(&data)
-                && (val.get("result").is_some() || val.get("error").is_some())
-            {
-                last_response = Some(val);
+/// Tells an error of the MCP server from the JSON error page of a proxy.
+fn is_jsonrpc_error(message: &Value) -> bool {
+    message["jsonrpc"] == "2.0" && message["error"]["code"].is_i64()
+}
+
+/// Finds the JSON-RPC response in an SSE stream. The `data` lines of one event belong together.
+#[derive(Default)]
+struct SseReader {
+    line: Vec<u8>,
+    data: Vec<u8>,
+    response: Option<Value>,
+}
+
+impl SseReader {
+    /// Returns `true` once the response has been read.
+    fn feed(&mut self, chunk: &[u8]) -> bool {
+        for part in chunk.split_inclusive(|b| *b == b'\n') {
+            if self.response.is_some() {
+                break;
             }
-            data.clear();
+            self.line.extend_from_slice(part);
+            if part.ends_with(b"\n") {
+                self.end_line();
+            }
+        }
+        self.response.is_some()
+    }
+
+    fn end_line(&mut self) {
+        let line = std::mem::take(&mut self.line);
+        let line = line.trim_ascii_end();
+        if let Some(text) = line.strip_prefix(b"data:") {
+            self.data.extend_from_slice(text);
+            self.data.push(b'\n');
+        } else if line.is_empty() {
+            self.response = serde_json::from_slice::<Value>(&self.data)
+                .ok()
+                .filter(|val| val.get("result").is_some() || val.get("error").is_some());
+            self.data.clear();
         }
     }
-    last_response
+
+    /// The response; the last event may lack its blank line.
+    fn finish(mut self) -> Option<Value> {
+        self.feed(b"\n\n");
+        self.response
+    }
 }
 
 fn extract_mcp_result_text(result: &Value) -> String {

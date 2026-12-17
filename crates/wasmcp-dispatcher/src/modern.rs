@@ -7,9 +7,11 @@ use reqwest::header::HeaderName;
 use serde_json::{Map, Value, json};
 use wasmcp_runtime::RuntimeError;
 
-use crate::remote_mcp::REMOTE_MCP_PROTOCOL_VERSION;
-
 pub(crate) const MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// The versions that start with `initialize`.
+const LEGACY_PROTOCOL_VERSIONS: [&str; 4] =
+    ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"];
 
 const ERR_HEADER_MISMATCH: i64 = -32020;
 const ERR_MISSING_CAPABILITY: i64 = -32021;
@@ -31,10 +33,12 @@ pub(crate) enum Era {
 }
 
 pub(crate) fn detect_era(response: &Value) -> Era {
+    if let Some(result) = response.get("result")
+        && let Err(err) = check_result_type(result, "PROTOCOL_ERROR")
+    {
+        return Era::Refused(format!("server/discover: {err}"));
+    }
     if let Some(versions) = response.pointer("/result/supportedVersions") {
-        if let Err(err) = check_result_type(&response["result"], "PROTOCOL_ERROR") {
-            return Era::Refused(format!("server/discover: {err}"));
-        }
         return match common_era(versions) {
             Some(era) => era,
             None => Era::Refused(format!("no common MCP version; the server has {versions}")),
@@ -66,7 +70,10 @@ fn common_era(versions: &Value) -> Option<Era> {
         .collect();
     if versions.contains(&MODERN_PROTOCOL_VERSION) {
         Some(Era::Modern)
-    } else if versions.iter().any(|v| *v <= REMOTE_MCP_PROTOCOL_VERSION) {
+    } else if versions
+        .iter()
+        .any(|v| LEGACY_PROTOCOL_VERSIONS.contains(v))
+    {
         Some(Era::Legacy)
     } else {
         None
@@ -153,7 +160,15 @@ fn collect(
     for (keyword, value) in object {
         match keyword.as_str() {
             // Data, not schemas.
-            ANNOTATION | "const" | "enum" | "default" | "examples" => {}
+            ANNOTATION | "const" | "enum" | "default" | "examples" | "dependentRequired" => {}
+            // The keys are names, not keywords.
+            "$defs" | "definitions" | "patternProperties" | "dependentSchemas"
+                if value.is_object() =>
+            {
+                for schema in value.as_object().into_iter().flatten().map(|(_, v)| v) {
+                    collect(schema, None, found)?;
+                }
+            }
             "properties" if value.is_object() => {
                 for (name, property) in value.as_object().into_iter().flatten() {
                     match path.as_deref_mut() {

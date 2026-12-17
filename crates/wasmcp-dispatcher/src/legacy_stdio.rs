@@ -160,6 +160,9 @@ pub struct LegacyCallResult {
 
 type PendingMap = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>;
 
+/// How long to wait for the rest of stdout before a process is replaced.
+const STDOUT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// Managed async JSON-RPC 2.0 client wrapping a legacy STDIO MCP server subprocess.
 pub struct LegacyStdioClient {
     name: String,
@@ -172,6 +175,7 @@ pub struct LegacyStdioClient {
     pending: PendingMap,
     next_id: AtomicU64,
     exited: Arc<AtomicBool>,
+    stdout_reader: tokio::sync::Mutex<tokio::task::JoinHandle<()>>,
     /// Whether the server speaks `2026-07-28`; otherwise it was started with `initialize`.
     modern: AtomicBool,
 }
@@ -248,9 +252,11 @@ impl LegacyStdioClient {
             match client.run_discovery().await {
                 Ok(tools) => Ok((client, tools)),
                 // Some legacy servers exit if the first message is not `initialize`.
-                Err(DiscoveryError::ConnectionLost(_))
-                    if !client.is_modern() && client.terminated_error().is_none() =>
-                {
+                Err(DiscoveryError::ConnectionLost(msg)) if !client.is_modern() => {
+                    client.drain_stdout().await;
+                    if client.terminated_error().is_some() {
+                        return Err(msg);
+                    }
                     drop(client);
                     let client = spawn()?;
                     let tools = client.run_legacy_discovery().await?;
@@ -373,7 +379,7 @@ impl LegacyStdioClient {
         }
 
         // Background stdout JSON-RPC 2.0 response multiplexer.
-        {
+        let stdout_reader = {
             let bridge_comp = format!("legacy:{name}");
             let pending_out = Arc::clone(&pending);
             let exited_out = Arc::clone(&exited);
@@ -429,7 +435,9 @@ impl LegacyStdioClient {
                         }
                     };
 
-                    if let Some(id_key) = parsed.get("id").and_then(normalize_json_id)
+                    // A request of the server may use the same id as one of ours.
+                    if parsed.get("method").is_none()
+                        && let Some(id_key) = parsed.get("id").and_then(normalize_json_id)
                         && let Some(tx) = pending_out
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -451,8 +459,8 @@ impl LegacyStdioClient {
                 for (_, tx) in drained {
                     let _ = tx.send(Err(exit_reason.clone()));
                 }
-            });
-        }
+            })
+        };
 
         Ok(Arc::new(Self {
             name: name.to_owned(),
@@ -463,8 +471,16 @@ impl LegacyStdioClient {
             pending,
             next_id: AtomicU64::new(1),
             exited,
+            stdout_reader: tokio::sync::Mutex::new(stdout_reader),
             modern: AtomicBool::new(false),
         }))
+    }
+
+    /// Waits until the reader has seen the rest of stdout, so an oversized frame is noticed. A
+    /// process that keeps stdout open is not waited for.
+    async fn drain_stdout(&self) {
+        let mut reader = self.stdout_reader.lock().await;
+        let _ = tokio::time::timeout(STDOUT_DRAIN_TIMEOUT, &mut *reader).await;
     }
 
     fn is_modern(&self) -> bool {
