@@ -12,6 +12,7 @@ use axum::{Json, Router};
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Value, json};
 use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use wasmcp_dispatcher::{
     Dispatcher, DispatcherConfig, GuardrailConfig, HostConfigFile, RemoteMcpServerConfig,
@@ -232,6 +233,10 @@ fn test_headers_must_match_the_body() {
             &[V, N],
             &[V, M],
             &[("mcp-protocol-version", "2025-11-25"), M, N],
+            &[V, V, M, N],
+            &[V, ("mcp-protocol-version", "2025-11-25"), M, N],
+            &[("mcp-protocol-version", "2026-07-28\u{e9}"), M, N],
+            &[V, M, N, N],
             &[V, ("mcp-method", "tools/list"), N],
             &[V, ("mcp-method", "TOOLS/CALL"), N],
             &[V, M, ("mcp-name", "other")],
@@ -243,7 +248,30 @@ fn test_headers_must_match_the_body() {
         ] {
             assert_eq!(outcome(with(headers)).await, (400, -32020), "{headers:?}");
         }
+
+        // Without `_meta`, a repeated or unreadable version must not turn the request into a
+        // legacy one.
+        let legacy = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call(json!({}))
+        });
+        for versions in [
+            ["2026-07-28", "2026-07-28"],
+            ["2025-11-25", "2026-07-28"],
+            ["2025-11-25", "\u{e9}"],
+        ] {
+            let request = versions.iter().fold(fx.raw(&legacy), |r, version| {
+                r.header("mcp-protocol-version", version.as_bytes())
+            });
+            assert_eq!(outcome(request).await, (400, -32020), "{versions:?}");
+        }
         assert_eq!(fx.count("tools/call"), 0, "no refused call ran");
+
+        // `Mcp-Name` is required for every call, also if the body names no tool.
+        for name in [Value::Null, json!(7)] {
+            let request = fx.request("tools/call", json!({ "name": name }));
+            assert_eq!(outcome(request).await, (400, -32020), "{name}");
+        }
+
         for name in ["slow", "=?base64?c2xvdw==?="] {
             let headers = [V, M, ("mcp-name", name)];
             assert_eq!(outcome(with(&headers)).await, (200, 0), "{name}");
@@ -288,11 +316,30 @@ fn test_invalid_requests() {
             assert_eq!(outcome(request).await, (404, -32601), "{method}");
         }
 
-        let request = Client::new()
-            .post(&fx.url)
-            .header("mcp-protocol-version", "2026-07-28")
-            .body("{");
-        assert_eq!(outcome(request).await, (400, -32700));
+        // If the id is unknown or invalid, the error has none.
+        let post = |text: &str| {
+            Client::new()
+                .post(&fx.url)
+                .header("mcp-protocol-version", "2026-07-28")
+                .body(text.to_owned())
+        };
+        for (text, code) in [
+            ("{", -32700),
+            ("[]", -32600),
+            (r#"{"jsonrpc":"2.0"}"#, -32600),
+            (r#"{"jsonrpc":"1.0","method":"tools/list"}"#, -32600),
+            (r#"{"jsonrpc":"2.0","id":{},"method":"tools/list"}"#, -32600),
+            (
+                r#"{"jsonrpc":"2.0","id":null,"method":"tools/list"}"#,
+                -32600,
+            ),
+        ] {
+            let response = send(post(text)).await;
+            assert_eq!(response.status(), 400, "{text}");
+            let body: Value = response.json().await.expect("json");
+            assert_eq!(body["error"]["code"], code, "{text}");
+            assert!(body.get("id").is_none(), "{text}");
+        }
     });
 }
 
@@ -332,6 +379,16 @@ fn test_parameter_headers() {
                 false,
             ),
             (&json!({}), &[("mcp-param-region", "us")], false),
+            (
+                &json!({ "nested": { "count": 42 } }),
+                &[("mcp-param-count", "42.0000000000000001")],
+                false,
+            ),
+            (
+                &json!({ "nested": { "count": 0 } }),
+                &[("mcp-param-count", "1e-999999")],
+                false,
+            ),
             (
                 &full,
                 &[("mcp-param-region", "us"), ("mcp-param-count", "42")],
@@ -382,6 +439,34 @@ fn test_authentication() {
             .request("tools/list", json!({}))
             .header("origin", "https://example.com");
         assert_eq!(send(foreign_origin).await.status(), 403);
+        for origins in [
+            ["http://localhost", "https://example.com"],
+            ["\u{e9}", "\u{e9}"],
+        ] {
+            let request = origins.iter().fold(fx.raw(&legacy), |r, origin| {
+                r.header("origin", origin.as_bytes())
+            });
+            assert_eq!(send(request).await.status(), 403, "{origins:?}");
+        }
+
+        // The answer comes before the body is read: this body never arrives.
+        let address = fx
+            .url
+            .trim_start_matches("http://")
+            .trim_end_matches("/mcp");
+        let mut stream = tokio::net::TcpStream::connect(address)
+            .await
+            .expect("connect");
+        stream
+            .write_all(b"POST /mcp HTTP/1.1\r\nhost: localhost\r\ncontent-length: 1000\r\n\r\n")
+            .await
+            .expect("write");
+        let mut status = [0; 12];
+        tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut status))
+            .await
+            .expect("no answer without the body")
+            .expect("read");
+        assert_eq!(&status, b"HTTP/1.1 401");
 
         let authenticated = |meta: Value| {
             let mut params = call(json!({}));
@@ -429,8 +514,12 @@ fn test_progress_stream_and_disconnect() {
 
         let mut response = send(streamed(10_000)).await;
         response.chunk().await.expect("first event");
-        drop(response);
         let deadline = Instant::now() + Duration::from_secs(5);
+        while fx.count("tools/call") < 2 {
+            assert!(Instant::now() < deadline, "the call did not start");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        drop(response);
         while fx.count("notifications/cancelled") == 0 {
             assert!(Instant::now() < deadline, "the call was not cancelled");
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -457,6 +546,8 @@ fn test_legacy_next_to_modern() {
         assert_eq!(outcome(request).await, (200, 0));
         assert_eq!(outcome(legacy("unknown")).await, (200, -32601));
 
+        // A modern notification has no effect over HTTP; legacy cancellation is covered by
+        // `call_ownership_test`.
         let mut cancel = body_without_id("notifications/cancelled");
         cancel["params"]["requestId"] = json!(1);
         assert_eq!(send(fx.raw(&cancel)).await.status(), 202);

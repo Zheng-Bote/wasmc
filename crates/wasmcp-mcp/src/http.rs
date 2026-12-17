@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockWriteGuard, Weak};
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, FromRequest, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -356,10 +356,17 @@ pub fn is_origin_allowed(origin: &str, extra_allowed: &[String]) -> bool {
     false
 }
 
+/// Whether any `Origin` header is not allowed; an unreadable one never is.
+pub(crate) fn has_untrusted_origin(headers: &HeaderMap, extra_allowed: &[String]) -> bool {
+    headers.get_all(header::ORIGIN).iter().any(|value| {
+        !value
+            .to_str()
+            .is_ok_and(|origin| is_origin_allowed(origin, extra_allowed))
+    })
+}
+
 fn check_origin(headers: &HeaderMap, config: &StreamableHttpConfig) -> Option<Response> {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
-        && !is_origin_allowed(origin, &config.allowed_origins)
-    {
+    if has_untrusted_origin(headers, &config.allowed_origins) {
         return Some(
             (
                 StatusCode::FORBIDDEN,
@@ -389,7 +396,7 @@ async fn handle_healthz(State(state): State<Arc<HttpState>>) -> impl IntoRespons
 async fn handle_post_mcp(
     State(state): State<Arc<HttpState>>,
     headers: HeaderMap,
-    body: Bytes,
+    request: Request,
 ) -> Response {
     if let Some(resp) = check_origin(&headers, &state.config) {
         return resp;
@@ -402,6 +409,11 @@ async fn handle_post_mcp(
         Err(resp) => return resp,
     };
 
+    // Only now is the body read (ADR 0016 decision 3).
+    let body = match Bytes::from_request(request, &state).await {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(err) => {
@@ -426,33 +438,27 @@ async fn handle_post_mcp(
     };
 
     let id = obj.get("id").cloned();
-    let is_valid_version = obj.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
-    let Some(method) = obj.get("method").and_then(Value::as_str) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(jsonrpc_error(
-                id.unwrap_or(Value::Null),
-                ERR_INVALID_REQUEST,
-                "Invalid Request: missing `method`",
-            )),
-        )
-            .into_response();
+    let params = obj.get("params").cloned().unwrap_or(Value::Null);
+    let method = obj.get("method").and_then(Value::as_str);
+    let modern = modern::has_modern_header(&headers)
+        || modern::is_modern(method.unwrap_or_default(), &params);
+    let malformed = |message: &str| {
+        let error = match &id {
+            Some(id) if !modern || modern::is_valid_id(id) => {
+                jsonrpc_error(id.clone(), ERR_INVALID_REQUEST, message)
+            }
+            None if !modern => jsonrpc_error(Value::Null, ERR_INVALID_REQUEST, message),
+            _ => modern::error_without_id(ERR_INVALID_REQUEST, message),
+        };
+        (StatusCode::BAD_REQUEST, Json(error)).into_response()
     };
-    if !is_valid_version {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(jsonrpc_error(
-                id.unwrap_or(Value::Null),
-                ERR_INVALID_REQUEST,
-                "Invalid Request: missing `jsonrpc: \"2.0\"`",
-            )),
-        )
-            .into_response();
+    let Some(method) = method else {
+        return malformed("Invalid Request: missing `method`");
+    };
+    if obj.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return malformed("Invalid Request: missing `jsonrpc: \"2.0\"`");
     }
 
-    let params = obj.get("params").cloned().unwrap_or(Value::Null);
-
-    let modern = modern::has_modern_header(&headers) || modern::is_modern(method, &params);
     if modern {
         let Some(req_id) = &id else {
             // This version defines no client notification over HTTP; a disconnect cancels.

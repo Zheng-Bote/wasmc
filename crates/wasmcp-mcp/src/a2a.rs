@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -29,7 +29,7 @@ use wasmcp_telemetry::resource_limit_event;
 use crate::admin::extract_and_validate_session;
 use crate::auth::bearer_matches;
 use crate::calls::RunningCalls;
-use crate::http::is_origin_allowed;
+use crate::http::has_untrusted_origin;
 use crate::{
     ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND, ERR_PARSE, ERR_RESOURCE_LIMIT,
     MAX_REQUEST_BODY_BYTES, jsonrpc_error, jsonrpc_result, normalize_request_id,
@@ -260,9 +260,7 @@ impl A2aGateway {
 }
 
 fn check_origin(headers: &HeaderMap, config: &A2aGatewayConfig) -> Option<Response> {
-    if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok())
-        && !is_origin_allowed(origin, &config.allowed_origins)
-    {
+    if has_untrusted_origin(headers, &config.allowed_origins) {
         return Some(
             (
                 StatusCode::FORBIDDEN,

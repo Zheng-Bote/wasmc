@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - `notifications/tools/list_changed` is sent over STDIO only after `initialize`.
+- MCP over HTTP, the A2A gateway and the Admin API refuse a request if any of several `Origin` headers is not allowed or not readable. MCP over HTTP reads the body only after authentication.
 - **Behaviour change:** over HTTP, `notifications/cancelled` without `Mcp-Session-Id` has no effect.
 - Remote MCP servers and A2A agents receive a request id that is unique per call instead of the id of the client.
 - `Dispatcher::cancel_request` is replaced by `Dispatcher::invoke_with_cancel`.

@@ -33,12 +33,30 @@ pub(crate) fn is_modern(method: &str, params: &Value) -> bool {
 /// Whether the HTTP headers alone make a request modern: they name a version that `initialize`
 /// does not negotiate.
 pub(crate) fn has_modern_header(headers: &HeaderMap) -> bool {
-    mirror::protocol_version(headers).is_some_and(|v| !SUPPORTED_PROTOCOL_VERSIONS.contains(&v))
+    mirror::names_other_version(headers, SUPPORTED_PROTOCOL_VERSIONS)
 }
 
 /// An error for a message whose id is unknown; modern responses then have no `id`.
 pub(crate) fn error_without_id(code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "error": { "code": code, "message": message } })
+}
+
+pub(crate) fn is_valid_id(id: &Value) -> bool {
+    match id {
+        Value::String(_) => true,
+        Value::Number(n) => n.is_i64() || n.is_u64(),
+        _ => false,
+    }
+}
+
+fn check_id(id: &Value) -> Result<(), Value> {
+    if is_valid_id(id) {
+        return Ok(());
+    }
+    Err(error_without_id(
+        ERR_INVALID_REQUEST,
+        "Invalid Request: `id` must be a string or an integer",
+    ))
 }
 
 /// Validates a modern HTTP request: the headers against the body, then the body.
@@ -50,6 +68,7 @@ pub(crate) fn check_http_request(
     params: &Value,
     tool_schema: impl Fn(&str) -> Option<Value>,
 ) -> Result<(), Value> {
+    check_id(id)?;
     let mismatch = |reason: String| {
         jsonrpc_error(
             id.clone(),
@@ -61,16 +80,15 @@ pub(crate) fn check_http_request(
         .get("_meta")
         .and_then(|meta| meta.get(META_PROTOCOL_VERSION))
         .and_then(Value::as_str);
-    if let Some(version) = version {
-        mirror::check_protocol_version(headers, version).map_err(mismatch)?;
-    }
+    mirror::check_protocol_version(headers, version).map_err(mismatch)?;
     check_request(id, method, params)?;
 
-    let tool = match method {
-        "tools/call" => params.get("name").and_then(Value::as_str),
-        _ => None,
-    };
-    mirror::check_method(headers, method, tool).map_err(mismatch)?;
+    mirror::check_method(headers, method).map_err(mismatch)?;
+    if method != "tools/call" {
+        return Ok(());
+    }
+    let tool = params.get("name").and_then(Value::as_str);
+    mirror::check_name(headers, tool).map_err(mismatch)?;
     if let Some(schema) = tool.and_then(tool_schema) {
         let arguments = params.get("arguments").unwrap_or(&Value::Null);
         mirror::check_params(headers, &schema, arguments).map_err(mismatch)?;
@@ -80,18 +98,7 @@ pub(crate) fn check_http_request(
 
 /// Validates a modern request completely; `Err` is the JSON-RPC error response.
 pub(crate) fn check_request(id: &Value, method: &str, params: &Value) -> Result<(), Value> {
-    let valid_id = match id {
-        Value::String(_) => true,
-        Value::Number(n) => n.is_i64() || n.is_u64(),
-        _ => false,
-    };
-    if !valid_id {
-        return Err(error_without_id(
-            ERR_INVALID_REQUEST,
-            "Invalid Request: `id` must be a string or an integer",
-        ));
-    }
-
+    check_id(id)?;
     let meta = |key: &str| params.get("_meta").and_then(|meta| meta.get(key));
     let invalid = |key: &str, expected: &str| {
         jsonrpc_error(

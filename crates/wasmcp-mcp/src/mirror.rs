@@ -22,35 +22,39 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Str
     }
 }
 
-/// The protocol version that the headers name, if it is readable.
-pub(crate) fn protocol_version(headers: &HeaderMap) -> Option<&str> {
-    single(headers, PROTOCOL_VERSION).ok().flatten()
+/// Whether any protocol version header is something else than one of `versions`. A repeated or
+/// unreadable header counts too, so it cannot hide a version.
+pub(crate) fn names_other_version(headers: &HeaderMap, versions: &[&str]) -> bool {
+    headers
+        .get_all(PROTOCOL_VERSION)
+        .iter()
+        .any(|value| !value.to_str().is_ok_and(|v| versions.contains(&v)))
 }
 
-pub(crate) fn check_protocol_version(headers: &HeaderMap, version: &str) -> Result<(), String> {
-    expect(
-        PROTOCOL_VERSION,
-        single(headers, PROTOCOL_VERSION)?,
-        version,
-    )
-}
-
-/// Compares `Mcp-Method` and, for `tools/call`, `Mcp-Name` with the body.
-pub(crate) fn check_method(
+/// Checks the form of the version header and, if the body names a version, that both agree.
+pub(crate) fn check_protocol_version(
     headers: &HeaderMap,
-    method: &str,
-    tool: Option<&str>,
+    version: Option<&str>,
 ) -> Result<(), String> {
-    expect(METHOD, single(headers, METHOD)?, method)?;
-    match tool {
-        Some(tool) => expect(NAME, decoded(headers, NAME)?.as_deref(), tool),
+    let header = single(headers, PROTOCOL_VERSION)?;
+    match version {
+        Some(_) => expect(PROTOCOL_VERSION, header, version),
         None => Ok(()),
     }
 }
 
-fn expect(name: &str, header: Option<&str>, body: &str) -> Result<(), String> {
+pub(crate) fn check_method(headers: &HeaderMap, method: &str) -> Result<(), String> {
+    expect(METHOD, single(headers, METHOD)?, Some(method))
+}
+
+/// Compares `Mcp-Name` with the tool of the body; `None` never matches.
+pub(crate) fn check_name(headers: &HeaderMap, tool: Option<&str>) -> Result<(), String> {
+    expect(NAME, decoded(headers, NAME)?.as_deref(), tool)
+}
+
+fn expect(name: &str, header: Option<&str>, body: Option<&str>) -> Result<(), String> {
     match header {
-        Some(value) if value == body => Ok(()),
+        Some(_) if header == body => Ok(()),
         Some(_) => Err(format!("`{name}` does not match the body")),
         None => Err(format!("`{name}` is missing")),
     }
@@ -91,10 +95,8 @@ fn check_param(name: &str, header: Option<&str>, argument: &Value) -> Result<(),
         Value::String(text) => header == text,
         Value::Bool(flag) => header == if *flag { "true" } else { "false" },
         Value::Number(number) => {
-            header == number.to_string()
-                || header
-                    .parse::<f64>()
-                    .is_ok_and(|value| number.as_f64() == Some(value) && is_safe_integer(value))
+            let number = number.to_string();
+            header == number || integer(header).is_some_and(|value| integer(&number) == Some(value))
         }
         _ => false,
     };
@@ -105,9 +107,14 @@ fn check_param(name: &str, header: Option<&str>, argument: &Value) -> Result<(),
     }
 }
 
-/// Within this range `f64` represents every integer exactly.
-fn is_safe_integer(value: f64) -> bool {
-    value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0
+/// The exact value of `42` or `42.0`; without `f64`, which would round other values to it.
+fn integer(text: &str) -> Option<i128> {
+    let digits = match text.split_once('.') {
+        Some((digits, zeros)) if !zeros.is_empty() && zeros.bytes().all(|b| b == b'0') => digits,
+        Some(_) => return None,
+        None => text,
+    };
+    digits.parse().ok()
 }
 
 /// A header value, decoded if it has the form `=?base64?…?=`.
