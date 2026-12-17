@@ -7,6 +7,7 @@ mod calls;
 pub mod exposure;
 pub mod http;
 pub mod limits;
+mod modern;
 
 use std::io;
 use std::sync::Arc;
@@ -34,7 +35,7 @@ pub use limits::spawn_sweeper;
 /// Maximum request body accepted by every HTTP listener (requirements §10.3, ADR 0003).
 pub const MAX_REQUEST_BODY_BYTES: usize = 1024 * 1024;
 
-/// Latest supported MCP protocol version advertised during negotiation.
+/// Latest legacy MCP protocol version, offered by `initialize`; see [`modern`] for `2026-07-28`.
 pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-11-25";
 
 pub(crate) const SUPPORTED_PROTOCOL_VERSIONS: &[&str] =
@@ -119,6 +120,9 @@ impl McpServer {
         let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
         let mut tools_changed_rx = self.dispatcher.subscribe_tools_changed();
         let tx_notify = tx.clone();
+        // Modern clients get no notification that they did not subscribe to (ADR 0016).
+        let legacy_client = Arc::new(AtomicBool::new(false));
+        let notify_allowed = Arc::clone(&legacy_client);
         let notify_task = tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -126,9 +130,13 @@ impl McpServer {
                     _ = &mut shutdown_rx => break,
                     evt = tools_changed_rx.recv() => {
                         match evt {
-                            Ok(()) => send_frame(&tx_notify, &build_tools_list_changed_notification()),
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                                send_frame(&tx_notify, &build_tools_list_changed_notification());
+                            Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                                if notify_allowed.load(Ordering::SeqCst) {
+                                    send_frame(
+                                        &tx_notify,
+                                        &build_tools_list_changed_notification(),
+                                    );
+                                }
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                         }
@@ -215,7 +223,24 @@ impl McpServer {
             let method = method.expect("checked above");
             let params = obj.get("params").cloned().unwrap_or(Value::Null);
 
+            let modern = modern::is_modern(method, &params);
+            if modern
+                && let Some(req_id) = &id
+                && let Err(error) = modern::check_request(req_id, method, &params)
+            {
+                send_frame(&tx, &error);
+                continue;
+            }
+
             match method {
+                "server/discover" => {
+                    if let Some(req_id) = id {
+                        send_frame(
+                            &tx,
+                            &jsonrpc_result(req_id, modern::build_discover_result()),
+                        );
+                    }
+                }
                 "notifications/initialized" => {
                     self.initialized.store(true, Ordering::SeqCst);
                 }
@@ -230,6 +255,7 @@ impl McpServer {
                             .get("protocolVersion")
                             .and_then(Value::as_str)
                             .unwrap_or(DEFAULT_PROTOCOL_VERSION);
+                        legacy_client.store(true, Ordering::SeqCst);
                         send_frame(
                             &tx,
                             &jsonrpc_result(req_id, build_initialize_result(requested)),
@@ -243,10 +269,11 @@ impl McpServer {
                 }
                 "tools/list" => {
                     if let Some(req_id) = id {
-                        send_frame(
-                            &tx,
-                            &jsonrpc_result(req_id, build_tools_list_result(&self.dispatcher)),
-                        );
+                        let mut result = build_tools_list_result(&self.dispatcher);
+                        if modern {
+                            result = modern::cacheable(result);
+                        }
+                        send_frame(&tx, &jsonrpc_result(req_id, result));
                     }
                 }
                 "tools/call" => {
@@ -297,6 +324,14 @@ impl McpServer {
 
                     let dispatcher = Arc::clone(&self.dispatcher);
                     let tx_clone = tx.clone();
+                    let cancelled = cancel.clone();
+                    // A modern client gets nothing more for a call that it cancelled; a legacy
+                    // client still gets the `CancelledError` result.
+                    let send = move |frame: &Value| {
+                        if !(modern && cancelled.is_cancelled()) {
+                            send_frame(&tx_clone, frame);
+                        }
+                    };
 
                     // Reap finished calls so the set holds only running ones (ADR 0011).
                     while in_flight_tasks.try_join_next().is_some() {}
@@ -304,15 +339,12 @@ impl McpServer {
                     in_flight_tasks.spawn(async move {
                         let _running = running;
                         if let Some(token) = &progress_token {
-                            send_frame(
-                                &tx_clone,
-                                &build_progress_notification(
-                                    token,
-                                    0,
-                                    100,
-                                    &format!("invoking {name}"),
-                                ),
-                            );
+                            send(&build_progress_notification(
+                                token,
+                                0,
+                                100,
+                                &format!("invoking {name}"),
+                            ));
                         }
 
                         let outcome = dispatcher
@@ -332,19 +364,19 @@ impl McpServer {
                             .await;
 
                         if let Some(token) = &progress_token {
-                            send_frame(
-                                &tx_clone,
-                                &build_progress_notification(
-                                    token,
-                                    100,
-                                    100,
-                                    &format!("completed {name}"),
-                                ),
-                            );
+                            send(&build_progress_notification(
+                                token,
+                                100,
+                                100,
+                                &format!("completed {name}"),
+                            ));
                         }
 
-                        let response = build_tool_call_response(req_id, outcome);
-                        send_frame(&tx_clone, &response);
+                        let mut response = build_tool_call_response(req_id, outcome);
+                        if modern && let Some(result) = response.get_mut("result") {
+                            *result = modern::complete(result.take());
+                        }
+                        send(&response);
                     });
                 }
                 other => {
@@ -385,11 +417,12 @@ pub(crate) fn build_initialize_result(requested: &str) -> Value {
                 "listChanged": true
             }
         },
-        "serverInfo": {
-            "name": "wasmcp",
-            "version": env!("CARGO_PKG_VERSION")
-        }
+        "serverInfo": server_info()
     })
+}
+
+pub(crate) fn server_info() -> Value {
+    json!({ "name": "wasmcp", "version": env!("CARGO_PKG_VERSION") })
 }
 
 pub(crate) fn build_tools_list_result(dispatcher: &Dispatcher) -> Value {

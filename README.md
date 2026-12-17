@@ -230,7 +230,7 @@ npm --prefix components/ref-ts ci && npm --prefix components/ref-ts run build
 ./target/release/wasmcp call git_status --input '{}' --workspace .
 ./target/release/wasmcp call save_memory --input '{"key":"k","value":"v"}' --session-id demo --shadow
 
-# 4. Launch MCP server over STDIO (default) or Streamable HTTP 2025-11-25
+# 4. Launch MCP server over STDIO (default; MCP 2026-07-28 and older) or Streamable HTTP 2025-11-25
 ./target/release/wasmcp serve --workspace .
 ./target/release/wasmcp serve --transport http --host 127.0.0.1 --port 8080 --workspace . --pooling
 ```
@@ -585,7 +585,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Next
 
-- **MCP `2026-07-28` specification migration (issue #68)** — research first, then an ADR.
+- **MCP `2026-07-28` specification migration (issue #68, ADR 0016)** — the STDIO server supports `server/discover` and per-request metadata next to `initialize` (unreleased). Streamable HTTP and the connections to other MCP servers follow.
 
 ### Later
 

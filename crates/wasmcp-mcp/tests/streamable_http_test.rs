@@ -358,6 +358,15 @@ fn test_notifications_tools_list_changed_stdio_and_http_sse() {
                 .expect("stdio serve");
         });
 
+        // Only a client that used `initialize` gets the notification (ADR 0016 decision 8).
+        client_in
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n")
+            .await
+            .expect("write initialize");
+        let mut reader = BufReader::new(client_out).lines();
+        let answer = reader.next_line().await.expect("read ok").expect("answer");
+        assert!(answer.contains("protocolVersion"), "{answer}");
+
         // Give subscriber task a moment to attach, then toggle kill switch.
         tokio::time::sleep(Duration::from_millis(50)).await;
         dispatcher.set_read_only_mode(true);
@@ -365,7 +374,6 @@ fn test_notifications_tools_list_changed_stdio_and_http_sse() {
         client_in.shutdown().await.expect("close stdin");
         drop(client_in);
 
-        let mut reader = BufReader::new(client_out).lines();
         let line = tokio::time::timeout(Duration::from_secs(2), reader.next_line())
             .await
             .expect("timeout waiting for stdio notification")
