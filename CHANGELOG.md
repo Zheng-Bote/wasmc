@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **MCP `2026-07-28` over STDIO (`crates/wasmcp-mcp`, ADR 0016):**
+  - `wasmcp serve` answers `server/discover` and serves requests that carry protocol version and client capabilities in `_meta`. Claude Code and OpenCode use the new version without configuration; clients that use `initialize` keep working as before.
+  - Streamable HTTP and connections to other MCP servers still use the versions up to `2025-11-25`.
+
 ### Security
 
 - **Calls Belong to One Client (`crates/wasmcp-mcp`, `crates/wasmcp-dispatcher`, `crates/wasmcp-runtime`, ADR 0016):**
@@ -14,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- `notifications/tools/list_changed` is sent over STDIO only after `initialize`.
 - **Behaviour change:** over HTTP, `notifications/cancelled` without `Mcp-Session-Id` has no effect.
 - Remote MCP servers and A2A agents receive a request id that is unique per call instead of the id of the client.
 - `Dispatcher::cancel_request` is replaced by `Dispatcher::invoke_with_cancel`.

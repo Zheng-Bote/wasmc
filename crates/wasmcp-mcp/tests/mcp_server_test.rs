@@ -520,3 +520,247 @@ fn test_stdio_hitl_round_trip_through_local_channel() {
         ipc_task.abort();
     });
 }
+
+/// A request of protocol `2026-07-28`: version and capabilities travel in `_meta`.
+fn modern(id: i64, method: &str, mut params: Value) -> String {
+    params["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2026-07-28");
+    params["_meta"]["io.modelcontextprotocol/clientCapabilities"] = json!({});
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
+}
+
+fn exchange(dispatcher: &Arc<Dispatcher>, requests: &[String]) -> Vec<Value> {
+    let lines: Vec<&str> = requests.iter().map(String::as_str).collect();
+    let server = Arc::new(McpServer::new(Arc::clone(dispatcher)));
+    let mut responses = block_on(exchange_lines(server, &lines));
+    responses.sort_by_key(|r| r["id"].as_i64());
+    responses
+}
+
+// mcp-modern-stdio AC-1: server/discover names version, capabilities and server
+#[test]
+fn test_modern_discover() {
+    let (_dir, dispatcher) = setup_dispatcher(None);
+    let responses = exchange(&dispatcher, &[modern(1, "server/discover", json!({}))]);
+    assert_eq!(
+        responses[0]["result"],
+        json!({
+            "resultType": "complete",
+            "supportedVersions": ["2026-07-28"],
+            "capabilities": { "tools": { "listChanged": false } },
+            "ttlMs": 0,
+            "cacheScope": "private",
+            "_meta": { "io.modelcontextprotocol/serverInfo": {
+                "name": "wasmcp", "version": env!("CARGO_PKG_VERSION")
+            }}
+        })
+    );
+}
+
+// mcp-modern-stdio AC-2: a contradictory modern request is refused, never handled as legacy
+#[test]
+fn test_modern_requests_are_validated() {
+    let (_dir, dispatcher) = setup_dispatcher(None);
+    let raw = |id: i64, method: &str, meta: Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": { "_meta": meta } })
+            .to_string()
+    };
+    const VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+    const CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+    let responses = exchange(
+        &dispatcher,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"server/discover"}"#.to_owned(),
+            raw(2, "tools/list", json!({ VERSION: "2026-07-28" })),
+            raw(3, "tools/list", json!({ VERSION: 7, CAPABILITIES: {} })),
+            raw(
+                4,
+                "tools/list",
+                json!({ VERSION: "2026-07-28", CAPABILITIES: [] }),
+            ),
+            raw(
+                5,
+                "tools/list",
+                json!({ VERSION: "2025-11-25", CAPABILITIES: {} }),
+            ),
+            raw(
+                6,
+                "server/discover",
+                json!({ VERSION: "2099-01-01", CAPABILITIES: {} }),
+            ),
+            modern(7, "initialize", json!({ "protocolVersion": "2025-11-25" })),
+            modern(8, "ping", json!({})),
+            modern(9, "subscriptions/listen", json!({})),
+            modern(10, "tools/call", json!({})),
+        ],
+    );
+    let codes: Vec<i64> = responses
+        .iter()
+        .map(|r| r["error"]["code"].as_i64().unwrap_or(0))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            -32602, -32602, -32602, -32602, -32022, -32022, -32601, -32601, -32601, -32602
+        ]
+    );
+    assert_eq!(
+        responses[4]["error"]["data"],
+        json!({ "supported": ["2026-07-28"], "requested": "2025-11-25" })
+    );
+
+    let null_id = modern(1, "tools/list", json!({})).replace("\"id\":1", "\"id\":null");
+    assert_eq!(
+        exchange(&dispatcher, &[null_id])[0]["error"]["code"],
+        -32600
+    );
+}
+
+// mcp-modern-stdio AC-3: both eras on one connection; only modern results carry the new fields
+#[test]
+fn test_modern_and_legacy_results_side_by_side() {
+    let (_dir, dispatcher) = setup_dispatcher(None);
+    let call = json!({ "name": "bump_counter", "arguments": {} });
+    let legacy = |id: i64, method: &str, params: &Value| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
+    };
+    let responses = exchange(
+        &dispatcher,
+        &[
+            legacy(1, "initialize", &json!({ "protocolVersion": "2025-11-25" })),
+            legacy(2, "tools/list", &json!({})),
+            modern(3, "tools/list", json!({})),
+            legacy(4, "tools/call", &call),
+            modern(5, "tools/call", call.clone()),
+            modern(6, "tools/call", json!({ "name": "does_not_exist" })),
+        ],
+    );
+    let result = |i: usize| &responses[i]["result"];
+    assert_eq!(result(0)["protocolVersion"], "2025-11-25");
+    for legacy in [1, 3] {
+        for field in ["resultType", "ttlMs", "cacheScope", "_meta"] {
+            assert!(result(legacy).get(field).is_none(), "{field}");
+        }
+    }
+    for modern in [2, 4] {
+        assert_eq!(result(modern)["resultType"], "complete");
+        let info = &result(modern)["_meta"]["io.modelcontextprotocol/serverInfo"];
+        assert_eq!(info["name"], "wasmcp");
+    }
+    assert_eq!(result(2)["tools"], result(1)["tools"]);
+    assert_eq!(result(2)["ttlMs"], 0);
+    assert_eq!(result(2)["cacheScope"], "private");
+    assert!(result(4).get("ttlMs").is_none(), "a call is not cacheable");
+    assert_eq!(result(4)["isError"], false);
+    assert!(result(4)["structuredContent"]["count"].is_number());
+    assert_eq!(responses[5]["error"]["code"], -32602);
+}
+
+// mcp-modern-stdio AC-4: inputResponses and requestState never count as an approval
+#[test]
+fn test_modern_input_responses_are_no_approval() {
+    let (_dir, dispatcher) = setup_dispatcher(None);
+    let call = |extra: Value| {
+        let mut params = json!({ "name": "fail_domain", "arguments": { "retryable": true } });
+        for (key, value) in extra.as_object().expect("object") {
+            params[key] = value.clone();
+        }
+        let response = &exchange(&dispatcher, &[modern(1, "tools/call", params)])[0];
+        assert_eq!(response["result"]["resultType"], "complete");
+        assert_eq!(response["result"]["isError"], true);
+        tool_body(response)
+    };
+    let first = call(json!({}));
+    assert_eq!(first["error_category"], "ApprovalRequiredError");
+    let approval_id = &first["approval"]["approval_id"];
+    let second = call(json!({
+        "requestState": approval_id,
+        "inputResponses": { "approval": { "action": "accept", "content": { "approved": true } } }
+    }));
+    assert_eq!(second["error_category"], "ApprovalRequiredError");
+}
+
+// mcp-modern-stdio AC-5: after a cancellation nothing more is sent for a modern request
+#[test]
+fn test_modern_cancelled_call_is_silent() {
+    let (_dir, dispatcher) = setup_dispatcher(None);
+    let spin = json!({
+        "name": "spin_forever", "arguments": {}, "_meta": { "progressToken": "p" }
+    });
+    let responses = exchange(
+        &dispatcher,
+        &[
+            modern(1, "tools/call", spin),
+            r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":1}}"#
+                .to_owned(),
+            modern(2, "tools/list", json!({})),
+        ],
+    );
+    let ids: Vec<&Value> = responses
+        .iter()
+        .filter(|r| r.get("id").is_some())
+        .map(|r| &r["id"])
+        .collect();
+    assert_eq!(ids, [&json!(2)]);
+    assert!(
+        responses.iter().all(|r| r["params"]["progress"] != 100),
+        "no progress after the cancellation"
+    );
+}
+
+// mcp-modern-stdio AC-6: tools/list_changed goes only to a client that used initialize
+#[test]
+fn test_list_changed_only_after_legacy_initialize() {
+    for (first, notified) in [
+        (modern(1, "server/discover", json!({})), false),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_owned(),
+            true,
+        ),
+    ] {
+        let (_dir, dispatcher) = setup_dispatcher(None);
+        let lines = block_on(async {
+            let (mut input, server_in) = tokio::io::duplex(16 * 1024);
+            let (output, server_out) = tokio::io::duplex(64 * 1024);
+            let server = McpServer::new(Arc::clone(&dispatcher));
+            let serve =
+                tokio::spawn(
+                    async move { server.serve(BufReader::new(server_in), server_out).await },
+                );
+            let mut output = BufReader::new(output).lines();
+            input
+                .write_all(format!("{first}\n").as_bytes())
+                .await
+                .expect("write");
+            output.next_line().await.expect("read").expect("answer");
+            dispatcher.set_read_only_mode(true);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(input);
+            let mut lines = Vec::new();
+            while let Some(line) = output.next_line().await.expect("read") {
+                lines.push(line);
+            }
+            serve.await.expect("join").expect("serve");
+            lines
+        });
+        assert_eq!(
+            lines.iter().any(|l| l.contains("tools/list_changed")),
+            notified,
+            "{lines:?}"
+        );
+    }
+}
+
+// mcp-modern-stdio AC-7: requirements, arc42, README and CHANGELOG describe the new version
+#[test]
+fn test_docs_describe_modern_stdio() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in [
+        "docs/requirements.md",
+        "docs/arc42.md",
+        "README.md",
+        "CHANGELOG.md",
+    ] {
+        let content = std::fs::read_to_string(root.join(file)).expect(file);
+        assert!(content.contains("server/discover"), "{file}");
+    }
+}

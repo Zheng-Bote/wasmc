@@ -186,7 +186,8 @@ In multi-agent systems, **MCP** handles fine-grained, structured tool execution 
 ### MCP Frontend (MVP)
 Responsibilities:
 - Full MCP Data Layer over **JSON-RPC 2.0**:
-  - `initialize` (with protocol version negotiation and server capability advertisement)
+  - `initialize` (with protocol version negotiation and server capability advertisement) for the versions up to `2025-11-25`
+  - MCP `2026-07-28` over STDIO (ADR 0016): `server/discover`, and protocol version and client capabilities in `_meta` of every request instead of `initialize`. The era is decided per request; an incomplete request is refused with `-32602`, an unsupported version with `-32022`. Approvals stay out-of-band: `inputResponses` never count as an approval
   - `notifications/initialized` (one-way notification; no response emitted)
   - `notifications/cancelled` (cancels in-flight tool execution via Wasmtime Epoch Interruption and async host abort). It reaches only calls of the same STDIO connection or the same HTTP session; over HTTP without `Mcp-Session-Id` it has no effect. An HTTP client that disconnects cancels its running call (ADR 0016)
   - Session of a call: with a scoped session token always the session of the token, and another `_meta.session_id` is refused with `-32602`; otherwise `_meta.session_id`, then the session of the transport (ADR 0016)
