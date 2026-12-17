@@ -453,6 +453,15 @@ impl fmt::Debug for A2aClient {
     }
 }
 
+/// Result of [`A2aClient::discover`].
+#[derive(Debug, Clone)]
+pub struct A2aDiscovery {
+    pub skills: Vec<DiscoveredA2aSkill>,
+    /// Highest level among all skills, also those that `max_access_level` removed.
+    pub highest: AccessLevel,
+    pub access: AccessNotices,
+}
+
 /// Parameters for `A2aClient::send_message`.
 #[derive(Debug, Clone, Copy)]
 pub struct A2aSendRequest<'a> {
@@ -552,7 +561,7 @@ impl A2aClient {
 
     /// Discovers the remote Agent Card (`GET /.well-known/agent-card.json`) under `discovery_timeout_ms`
     /// and maps each permitted skill into a unified `A2ATool` entry.
-    pub async fn discover(&self) -> Result<(Vec<DiscoveredA2aSkill>, AccessNotices), String> {
+    pub async fn discover(&self) -> Result<A2aDiscovery, String> {
         let redactor = self.redactor();
         let url = format!("{}{AGENT_CARD_PATH}", self.base_url());
         let headers = self
@@ -604,10 +613,36 @@ impl A2aClient {
             .unwrap_or(&self.name);
 
         let mut tools = Vec::new();
+        let mut highest = AccessLevel::ReadOnly;
         let mut review =
             AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
+        // A blank id would be left out of the message, which then is free text; a peer may trim a
+        // padded one and so reach another skill.
+        if let Some(skill) = card
+            .skills
+            .iter()
+            .find(|s| s.id.is_empty() || s.id.trim() != s.id)
+        {
+            let id: String = skill.id.chars().take(64).collect();
+            return Err(format!(
+                "A2A server `{}` offers a skill with a blank or padded id {id:?}",
+                self.name
+            ));
+        }
+
+        // A message names only the id, so of several skills with the same id the highest level
+        // counts for all of them.
+        let mut levels: BTreeMap<String, AccessLevel> = BTreeMap::new();
+        for skill in &card.skills {
+            let level = review.level(&skill.id, access::claimed_by_tags(&skill.tags));
+            highest = highest.max(level);
+            levels
+                .entry(skill.id.clone())
+                .and_modify(|known| *known = level.max(*known))
+                .or_insert(level);
+        }
         for skill in card.skills {
-            let access_level = review.level(&skill.id, access::claimed_by_tags(&skill.tags));
+            let access_level = levels.get(&skill.id).copied().unwrap_or(highest);
             if let Some(ceiling) = self.config.max_access_level
                 && access_level > ceiling
             {
@@ -635,7 +670,11 @@ impl A2aClient {
                 metadata,
             });
         }
-        Ok((tools, review.finish()))
+        Ok(A2aDiscovery {
+            skills: tools,
+            highest,
+            access: review.finish(),
+        })
     }
 
     /// Sends an A2A JSON-RPC 2.0 request to `POST <url>/` with timeout, cancellation, and redaction.
@@ -1123,7 +1162,7 @@ pub fn a2a_lifecycle_tool_specs() -> Vec<ToolMetadata> {
         ToolMetadata {
             name: "a2a_send_message".to_owned(),
             description:
-                "Send a message to a remote A2A agent (message/send, supports optional skill & dry-run)"
+                "Send a message to a remote A2A agent (message/send, supports optional skill & dry-run). Needs the access level of the named skill; without skill or with task_id, the highest level among the skills of the agent"
                     .to_owned(),
             input_schema: serde_json::to_string(&json!({
                 "type": "object",
@@ -1133,7 +1172,7 @@ pub fn a2a_lifecycle_tool_specs() -> Vec<ToolMetadata> {
                     "server": { "type": "string", "description": "Configured remote A2A server name" },
                     "message": { "type": "string", "description": "Natural-language task message or JSON payload" },
                     "skill": { "type": "string", "description": "Optional target skill ID on the remote agent" },
-                    "task_id": { "type": "string", "description": "Optional existing task ID to continue" },
+                    "task_id": { "type": "string", "description": "Optional existing task ID to continue; the call then needs the highest level among the skills of the agent" },
                     "arguments": { "type": "object", "additionalProperties": true, "description": "Optional structured JSON arguments attached as a DataPart" }
                 }
             }))
@@ -1176,7 +1215,7 @@ fn a2a_skill_input_schema() -> String {
         "required": ["message"],
         "properties": {
             "message": { "type": "string", "description": "Task prompt or instruction for the remote A2A skill" },
-            "task_id": { "type": "string", "description": "Optional existing A2A task identifier to continue" },
+            "task_id": { "type": "string", "description": "Optional existing A2A task identifier to continue; the call then needs the highest level among the skills of the agent" },
             "arguments": { "type": "object", "additionalProperties": true, "description": "Optional structured JSON arguments sent as an A2A DataPart" }
         }
     }))

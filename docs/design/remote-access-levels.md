@@ -33,7 +33,7 @@ A profile that names a tool above its `max_access_level` in `enabled_tools` does
 
 `idempotentHint` and `openWorldHint` of other MCP servers are passed on as they are, also without trust. `wasmcp` bases no decision on them, and for our clients they are hints of an MCP server like any other.
 
-The rule covers tools that stand for one tool or skill of another server. `a2a_send_message` is our own `mutating` tool; its free message can cause anything at the agent, with or without the name of a skill. Whether it needs the level of the named skill or an approval is a separate decision.
+The rule covers tools that stand for one tool or skill of another server. `a2a_send_message` is our own `mutating` tool; its free message can cause anything at the agent, with or without the name of a skill. Its level is described in `docs/design/a2a-send-message-level.md`.
 
 ## 3. Telemetry — AC-5
 

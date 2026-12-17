@@ -142,7 +142,10 @@ purge = "destructive"
 - At startup, the warning `access_claims_ignored` names the tools whose claim did not count. `access_levels_unmatched` names entries that match no tool.
 - If a profile names such a tool in `enabled_tools` but allows only `read_only`, `wasmcp` does not start, and the error names the tool. One of the two settings solves this.
 - With `--shadow`, calls of these tools are only recorded, and `require_approval_for = ["mutating"]` covers them.
-- The level of a skill applies to its own tool. `a2a_send_message` can address every skill and is always `mutating`; leave it out of profiles that must not do that.
+- `a2a_send_message` needs the level of the skill it names. Without `skill`, it needs the highest level among the skills of the agent, because free text can reach all of them, also those that `max_access_level` of the connection hides. The same applies to every call that continues a task with `task_id`. This level counts everywhere: read-only mode and a profile with a lower `max_access_level` refuse the call, `--shadow` only records it, and it needs an approval if it is `destructive` or listed in `require_approval_for`.
+- `wasmcp call` cannot take an approval. Calls that need one work only through `wasmcp serve`.
+- A skill that `max_access_level` or the profile hides cannot be named in `a2a_send_message` either, not even in a dry run. If a profile uses `enabled_tools`, list the tool of the skill as well.
+- If `wasmcp` could not read the skills of an agent at startup, messages to it are `destructive`, and no skill can be named until the next start. This also happens if a skill has a blank id or an id with surrounding spaces.
 - An unknown key in a server table, for example a misspelled setting, stops the start.
 - `wasmcp` does not check what a tool of another server really does. Trust only servers you know.
 
