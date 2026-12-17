@@ -41,7 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- On macOS, `wasmcp` could hang forever at startup if several Legacy STDIO servers were configured with a command without a path, such as `python3` or `npx`. Child processes now start one after another (`crates/wasmcp-runtime`, issue #125).
+- On macOS, `wasmcp` could hang forever at startup if several Legacy STDIO servers were configured with a command without a path, such as `python3` or `npx`, or with a relative path and `working_dir`. Child processes now start one after another (`crates/wasmcp-runtime`, issue #125).
 - A tool call ends when its HTTP client disconnects, and the cancellation is forwarded to remote servers.
 - On STDIO, a cancellation directly after the call is no longer lost.
 

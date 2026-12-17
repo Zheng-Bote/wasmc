@@ -16,7 +16,7 @@ Implements `docs/prd/parallel-spawn-hang.md`. No new dependency, no ADR needed.
 
 ## 1. Cause
 
-For a command without a path and with its own `PATH`, the Rust standard library uses `fork` and `exec`. The host then waits on an internal pipe that closes when `exec` succeeds. macOS cannot create a pipe and mark it close-on-exec in one step. A process that starts in between inherits the write end, and the host waits until that process exits. A server never does, because it waits for the host. The wait blocks the thread, so no timeout of Tokio applies.
+For a command without a path and with its own `PATH`, and for a relative path with `working_dir`, the Rust standard library uses `fork` and `exec`. The host then waits on an internal pipe that closes when `exec` succeeds. macOS cannot create a pipe and mark it close-on-exec in one step. A process that starts in between inherits the write end, and the host waits until that process exits. A server never does, because it waits for the host. The wait blocks the thread, so no timeout of Tokio applies.
 
 Linux creates such pipes in one step.
 
@@ -24,9 +24,13 @@ Linux creates such pipes in one step.
 
 `wasmcp_runtime::process::spawn` holds a lock of the whole process while it starts a child. `legacy_stdio.rs` and `program.rs` use it. The lock guards no data. It is static because pipes are inherited across all parts of the process, so a lock per dispatcher would not be enough.
 
-`clippy.toml` forbids `spawn`, `output` and `status` of `tokio::process::Command` everywhere else.
+The lock is asynchronous: whoever waits blocks no thread, and timeouts and cancellation apply. The start itself still blocks one thread, as before. If the operating system takes long for one start, for example on a network drive, the others wait.
+
+`clippy.toml` forbids `spawn`, `output` and `status` of `tokio::process::Command` everywhere else. The integration tests use `std::process::Command`, so a test and not Clippy checks that the sources of the host do not.
 
 Resolving the path of the command first would avoid the internal pipe, but other pipes could still be inherited, and it would change how commands are found.
+
+Limit: the lock keeps starts apart, not a start and any other part of the host that opens a socket at that moment. A child could inherit such a socket on macOS. This cannot block a start and is not changed here.
 
 ## 3. Parallel discovery — AC-3
 

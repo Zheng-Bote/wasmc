@@ -645,6 +645,7 @@ mod unix {
             }
         }
         let mut child = crate::process::spawn(&mut command)
+            .await
             .map_err(|e| ProgramError::Failed(format!("the program could not be started: {e}")))?;
         // The process is the leader of its group, so both have the same number.
         let mut group = GroupGuard(

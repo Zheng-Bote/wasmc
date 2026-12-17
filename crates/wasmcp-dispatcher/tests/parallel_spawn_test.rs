@@ -77,10 +77,11 @@ fn test_many_servers_start_at_once() {
 // parallel-spawn-hang AC-3: only the start is serialized, not the discovery
 #[test]
 fn test_discovery_stays_parallel() {
-    let (report, _rounds) = mpsc::channel();
+    let (report, rounds) = mpsc::channel();
     let begin = Instant::now();
-    start(8, 1, "1", &report);
-    // One after another would take at least 8 seconds.
+    std::thread::spawn(move || start(8, 1, "3", &report));
+    assert_eq!(rounds.recv_timeout(Duration::from_secs(60)), Ok(0));
+    // One after another would take at least 24 seconds.
     let elapsed = begin.elapsed();
-    assert!(elapsed < Duration::from_secs(6), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
 }

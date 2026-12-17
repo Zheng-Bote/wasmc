@@ -260,7 +260,7 @@ impl LegacyStdioClient {
 
         let discovery = async {
             let spawn = || Self::spawn(&name, &config, &telemetry, max_frame_bytes);
-            let client = spawn()?;
+            let client = spawn().await?;
             match client.run_discovery().await {
                 Ok(tools) => Ok((client, tools)),
                 // Some legacy servers exit if the first message is not `initialize`.
@@ -270,7 +270,7 @@ impl LegacyStdioClient {
                         return Err(msg);
                     }
                     drop(client);
-                    let client = spawn()?;
+                    let client = spawn().await?;
                     let tools = client.run_legacy_discovery().await?;
                     Ok((client, tools))
                 }
@@ -290,7 +290,7 @@ impl LegacyStdioClient {
     }
 
     /// Starts the process and the tasks that read its output.
-    fn spawn(
+    async fn spawn(
         name: &str,
         config: &LegacyStdioServerConfig,
         telemetry: &Arc<dyn TelemetrySink>,
@@ -325,12 +325,14 @@ impl LegacyStdioClient {
             cmd.current_dir(dir);
         }
 
-        let mut child = wasmcp_runtime::process::spawn(&mut cmd).map_err(|e| {
-            redactor.redact_str(&format!(
-                "failed to spawn legacy STDIO bridge `{name}` (`{}`): {e}",
-                config.command
-            ))
-        })?;
+        let mut child = wasmcp_runtime::process::spawn(&mut cmd)
+            .await
+            .map_err(|e| {
+                redactor.redact_str(&format!(
+                    "failed to spawn legacy STDIO bridge `{name}` (`{}`): {e}",
+                    config.command
+                ))
+            })?;
 
         let stdin = child
             .stdin

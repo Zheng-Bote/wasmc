@@ -22,7 +22,6 @@ fn test_shared_start_never_hangs() {
         let (barrier, report) = (Arc::clone(&barrier), report.clone());
         let handle = runtime.handle().clone();
         std::thread::spawn(move || {
-            let _runtime = handle.enter();
             for _ in 0..ROUNDS {
                 // Half like an STDIO server without a path, half like a program of a component.
                 let mut command = if thread % 2 == 0 {
@@ -40,10 +39,16 @@ fn test_shared_start_never_hangs() {
                     .stderr(Stdio::piped())
                     .kill_on_drop(true);
                 barrier.wait();
-                let child = process::spawn(&mut command).expect("start");
+                let child = handle
+                    .block_on(process::spawn(&mut command))
+                    .expect("start");
                 // Every process lives until all of this round have started.
                 barrier.wait();
-                drop(child);
+                {
+                    // Ending a process needs the runtime.
+                    let _runtime = handle.enter();
+                    drop(child);
+                }
                 report.send(()).expect("report");
             }
         });
@@ -52,6 +57,39 @@ fn test_shared_start_never_hangs() {
         let result = rounds.recv_timeout(Duration::from_secs(30));
         assert_eq!(result, Ok(()), "hangs after {done} starts");
     }
+}
+
+// parallel-spawn-hang AC-2: no other place of the host starts a process; Clippy knows only the functions of Tokio
+#[test]
+fn test_no_start_bypasses_the_lock() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut folders: Vec<_> = std::fs::read_dir(crates)
+        .expect("crates")
+        .map(|entry| entry.expect("crate").path().join("src"))
+        .filter(|path| path.is_dir())
+        .collect();
+    let mut users = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).expect("folder") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).expect("source");
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            assert!(!text.contains("as_std_mut"), "{name}");
+            // `process.rs` is the common start itself.
+            if name != "process.rs" && text.contains("Command::new(") {
+                assert!(text.contains("use tokio::process::"), "{name}");
+                assert!(!text.contains("std::process::Command"), "{name}");
+                assert!(text.contains("process::spawn(&mut "), "{name}");
+                users.push(name.into_owned());
+            }
+        }
+    }
+    users.sort();
+    assert_eq!(users, ["legacy_stdio.rs", "program.rs"]);
 }
 
 // parallel-spawn-hang AC-4: changelog and arc42 describe the fix
