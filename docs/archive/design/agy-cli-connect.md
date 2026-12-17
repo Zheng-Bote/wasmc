@@ -1,6 +1,6 @@
 ---
 feature: agy-cli-connect
-status: active
+status: archived
 archive-after:
 touches:
   - wit/**
@@ -20,6 +20,7 @@ touches:
   - docs/arc42.md
   - README.md
   - CHANGELOG.md
+release: v0.5.0
 ---
 
 # Tech Spec — agy-connect Through the agy CLI

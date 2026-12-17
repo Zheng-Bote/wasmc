@@ -12,9 +12,7 @@
 `wasmcp` (`wasmc`) runs MCP tools and local sub-agents as portable `*.wasm` components (WASI Preview 2) in one shared Wasmtime host. It is for developers and operators who run MCP clients or multi-agent setups locally and want capability sandboxing, agent profiles, guardrails, and out-of-band HITL approvals instead of full-privilege OS subprocesses.
 
 > [!NOTE]
-> **Release status:** **Ready now: `v0.4.0`** (2026-12-16) — security hardening: least-privilege `.wasmcp.toml`, fail-closed network listeners, manifest-bound signatures, a local approval channel, an encrypted host secret store with secret handles, host-enforced dry runs, host resource limits and component risk classes. New are the oMLX connector and Git tools that work in cloned and packed repositories.
->
-> **Unreleased:** operator-configured programs (`wasmcp:program@0.1.0`, `[programs.<name>]`, `program.run` telemetry, ADR 0014 and ADR 0015) and `agy-connect` 0.3.0 through the `agy` CLI. Details: [`CHANGELOG.md`](CHANGELOG.md).
+> **Release status:** **Ready now: `v0.5.0`** (2026-12-17) — operator-configured programs (`wasmcp:program@0.1.0`, `[programs.<name>]`, ADR 0014 and ADR 0015), `agy-connect` 0.3.0 through the `agy` CLI, and a notice at startup and in `wasmcp doctor` when no agent profile is active. **Breaking:** the HTTP `agy-connect` is removed. Details: [`CHANGELOG.md`](CHANGELOG.md).
 >
 > After the update, reinstall the built-in components with `wasmcp install` to get the new connector and Git behaviour.
 
@@ -576,7 +574,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Done
 
-- **Unreleased:** Operator-configured programs (`wasmcp:program@0.1.0`, `[[permissions.process.programs]]`, `[programs.<name>]`, `program.run` telemetry; ADR 0014 and ADR 0015) and `agy-connect` 0.3.0 through the `agy` CLI (`agy_ask`, `agy_edit`, `agy_list_models`). The HTTP connector is removed.
+- **v0.5.0 (Released):** Operator-configured programs (`wasmcp:program@0.1.0`, `[[permissions.process.programs]]`, `[programs.<name>]`, `program.run` telemetry; ADR 0014 and ADR 0015) and `agy-connect` 0.3.0 through the `agy` CLI (`agy_ask`, `agy_edit`, `agy_list_models`). The HTTP connector is removed. `wasmcp serve` (`policy.no_profile`) and `wasmcp doctor` show when no agent profile is active (ADR 0006).
 - **v0.4.0 (Released):** Least-privilege `.wasmcp.toml` with manifest `workspace_overridable_keys`, fail-closed non-loopback listeners with `--mcp-bearer-token`, `.cwasm` and manifest digest pinning with manifest-bound `wasmcp-v2` signatures, two-sided HITL decisions with the local out-of-band approval channel (`wasmcp approvals`), the encrypted host secret store (`wasmcp secrets`, `secret:<name>` references), secret handles with tool ABI `wasmcp:tool@0.4.0` next to frozen `0.3.0`, host-enforced dry runs with mode-bound approvals, host resource limits (`[limits]`), component risk classes (`L0`–`L4`), the oMLX connector (`components/omlx-connect`), concrete loopback ports and strict connector base addresses, and the `git` component for cloned, packed and larger repositories with ignore rules. `agy-connect` is deprecated.
 - **v0.1.0 (Released):** Local STDIO MCP server, `wasmcp:tool@0.3.0` WIT contract, Wasmtime fresh-store + AOT `.cwasm` runtime, SHA-256 pinning, Agent Profiles & `.wasmcp.toml`, JSON Schema & `max_output_bytes` guardrails, HITL tokens, redacted `stderr` telemetry, Rust SDK, and `filesystem.wasm` / `git.wasm` / `sqlite.wasm`.
 - **v0.2.0 (Released):** Circuit Breakers, Rate Limiters, Runtime Read-Only Kill Switch, Tool Shadowing (`--shadow`), persistent `memory.wasm`, Streamable HTTP MCP transport (`2025-11-25`) + lifecycle notifications, Remote MCP Server Proxy, Legacy STDIO MCP Wrapper Bridge, optional Wasmtime Instance Pooling (`--pooling`), and TypeScript reference component (`components/ref-ts`).
@@ -586,7 +584,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Next
 
-- **MCP `2026-07-28` specification migration (issue #68)** — follows the `agy-connect` CLI replacement.
+- **MCP `2026-07-28` specification migration (issue #68)** — research first, then an ADR.
 
 ### Later
 

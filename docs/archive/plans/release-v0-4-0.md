@@ -1,7 +1,8 @@
 ---
 feature: release-v0-4-0
-status: active
+status: archived
 archive-after:
+release: v0.5.0
 ---
 
 # Plan — Release v0.4.0

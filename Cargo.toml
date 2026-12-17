@@ -28,7 +28,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/Zheng-Bote/wasmc"
@@ -42,13 +42,13 @@ missing_debug_implementations = "warn"
 all = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
-wasmcp-telemetry = { version = "0.4.0", path = "crates/wasmcp-telemetry" }
-wasmcp-secrets = { version = "0.4.0", path = "crates/wasmcp-secrets" }
-wasmcp-runtime = { version = "0.4.0", path = "crates/wasmcp-runtime" }
-wasmcp-policy = { version = "0.4.0", path = "crates/wasmcp-policy" }
-wasmcp-dispatcher = { version = "0.4.0", path = "crates/wasmcp-dispatcher" }
-wasmcp-mcp = { version = "0.4.0", path = "crates/wasmcp-mcp" }
-wasmcp-sdk-macros = { version = "0.4.0", path = "crates/wasmcp-sdk/macros" }
+wasmcp-telemetry = { version = "0.5.0", path = "crates/wasmcp-telemetry" }
+wasmcp-secrets = { version = "0.5.0", path = "crates/wasmcp-secrets" }
+wasmcp-runtime = { version = "0.5.0", path = "crates/wasmcp-runtime" }
+wasmcp-policy = { version = "0.5.0", path = "crates/wasmcp-policy" }
+wasmcp-dispatcher = { version = "0.5.0", path = "crates/wasmcp-dispatcher" }
+wasmcp-mcp = { version = "0.5.0", path = "crates/wasmcp-mcp" }
+wasmcp-sdk-macros = { version = "0.5.0", path = "crates/wasmcp-sdk/macros" }
 wasmtime = { version = "51.0.1", features = ["component-model", "async"] }
 wasmtime-wasi = "51.0.1"
 rusqlite = { version = "0.44.0", features = ["bundled", "hooks"] }

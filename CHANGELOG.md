@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
+Operator-configured programs: a component can have the host run a program that the operator has mapped in `~/.wasmcp/config.toml`. `agy-connect` uses this to work through the `agy` CLI and replaces the HTTP connector. `wasmcp serve` and `wasmcp doctor` now say when no agent profile is active, which closes the known gap of 0.4.0.
+
+**Breaking:** the HTTP `agy-connect` with its five tools and six configuration keys is removed; see the migration under *Changed*. The tool ABI `wasmcp:tool@0.4.0` is unchanged, and other installed components keep running without a reinstall.
+
 ### Added
 
 - **No-Profile Notice (`crates/wasmcp-cli`, `crates/wasmcp-telemetry`, ADR 0006 decision 2):**

@@ -1,6 +1,6 @@
 ---
 feature: no-profile-notice
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-telemetry/**
@@ -9,6 +9,7 @@ touches:
   - docs/arc42.md
   - README.md
   - CHANGELOG.md
+release: v0.5.0
 ---
 
 # Tech Spec — No-Profile Notice
