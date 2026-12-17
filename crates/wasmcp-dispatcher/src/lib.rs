@@ -34,9 +34,10 @@ use wasmcp_telemetry::{
 };
 
 pub use a2a::{
-    A2aBridge, A2aCallResult, A2aClient, A2aClientError, A2aErrorKind, A2aSendRequest,
-    A2aTaskRecord, A2aTaskTracker, AGENT_CARD_PATH, AgentCapabilities, AgentCard, AgentSkill,
-    DiscoveredA2aSkill, RemoteA2aServerConfig, TERMINAL_TASK_STATES, a2a_lifecycle_tool_specs,
+    A2aBridge, A2aCallResult, A2aClient, A2aClientError, A2aDiscovery, A2aErrorKind,
+    A2aSendRequest, A2aTaskRecord, A2aTaskTracker, AGENT_CARD_PATH, AgentCapabilities, AgentCard,
+    AgentSkill, DiscoveredA2aSkill, RemoteA2aServerConfig, TERMINAL_TASK_STATES,
+    a2a_lifecycle_tool_specs,
 };
 pub use access::AccessNotices;
 pub use legacy_stdio::{
@@ -419,6 +420,8 @@ pub struct Dispatcher {
     approval_store: Arc<ApprovalStore>,
     telemetry: Arc<dyn TelemetrySink>,
     full_catalog: BTreeMap<String, CatalogEntry>,
+    /// Highest access level among the skills of each A2A agent.
+    a2a_levels: HashMap<String, AccessLevel>,
     visible_tools: Vec<RegisteredTool>,
     read_only_mode: AtomicBool,
     shadow_mode: bool,
@@ -453,6 +456,7 @@ struct DiscoveredLegacyBatch {
 struct DiscoveredA2aBatch {
     client: Arc<A2aClient>,
     skills: Vec<DiscoveredA2aSkill>,
+    highest: AccessLevel,
 }
 
 /// Emits `resource.limit_reached` when a peer was skipped at discovery because a response
@@ -598,13 +602,17 @@ impl Dispatcher {
                     let telemetry = Arc::clone(&cfg.telemetry);
                     a2a_set.spawn(async move {
                         match client.discover().await {
-                            Ok((skills, notices)) => {
-                                notices.report(
+                            Ok(discovery) => {
+                                discovery.access.report(
                                     telemetry.as_ref(),
                                     &format!("a2a:{name_clone}"),
                                     &client.redactor(),
                                 );
-                                Ok(DiscoveredA2aBatch { client, skills })
+                                Ok(DiscoveredA2aBatch {
+                                    client,
+                                    skills: discovery.skills,
+                                    highest: discovery.highest,
+                                })
                             }
                             Err(err_msg) => Err((name_clone, err_msg)),
                         }
@@ -889,12 +897,18 @@ impl Dispatcher {
             }
         }
 
+        // Without a discovery result nothing is known about the agent.
+        let mut a2a_levels: HashMap<String, AccessLevel> = a2a_clients
+            .keys()
+            .map(|name| (name.clone(), AccessLevel::Destructive))
+            .collect();
         if !a2a_clients.is_empty() {
             let bridge = Arc::new(A2aBridge::with_limits(a2a_clients, &cfg.host_config.limits));
 
             for batch in a2a_batches {
                 let server_name = batch.client.name().to_owned();
                 let comp_id = format!("a2a:{server_name}");
+                a2a_levels.insert(server_name.clone(), batch.highest);
                 let base_limits = Limits {
                     timeout_ms: batch.client.config().call_timeout_ms,
                     max_output_bytes: batch.client.config().max_output_bytes,
@@ -1006,6 +1020,7 @@ impl Dispatcher {
             approval_store: cfg.approval_store,
             telemetry: cfg.telemetry,
             full_catalog,
+            a2a_levels,
             visible_tools,
             read_only_mode: AtomicBool::new(cfg.guardrails.read_only_mode),
             shadow_mode: cfg.guardrails.shadow_mode,
@@ -1132,6 +1147,63 @@ impl Dispatcher {
             .await
     }
 
+    /// `tool` with the access level that this call to an A2A agent needs, if that is higher than
+    /// the level in the catalog; `Err` if the named skill is hidden or unknown.
+    fn for_a2a_target(
+        &self,
+        tool: &RegisteredTool,
+        arguments: &Value,
+    ) -> Result<Option<RegisteredTool>, String> {
+        // Blank means absent, as in `A2aClient::send_message`.
+        let argument = |name: &str| {
+            let text = arguments.get(name).and_then(Value::as_str);
+            text.filter(|text| !text.trim().is_empty())
+        };
+        let (server, skill) = match &tool.source {
+            ToolSource::RemoteA2a { server_name, .. } => (server_name.as_str(), None),
+            ToolSource::A2aLifecycle if tool.metadata.name == "a2a_send_message" => {
+                // Without a known server, the call fails later and sends nothing.
+                match argument("server") {
+                    Some(server) => (server, argument("skill")),
+                    None => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        let Some(highest) = self.a2a_levels.get(server).copied() else {
+            return Ok(None);
+        };
+
+        let mut level = tool.metadata.access_level;
+        if let Some(skill) = skill {
+            let target = self.full_catalog.values().find(|entry| {
+                matches!(
+                    &entry.registered.source,
+                    ToolSource::RemoteA2a { server_name, skill_id }
+                        if server_name == server && skill_id == skill
+                )
+            });
+            let allowed = target
+                .map(|entry| &entry.registered.metadata)
+                .filter(|skill| self.profile.as_ref().is_none_or(|p| p.allows_tool(skill)))
+                .ok_or_else(|| {
+                    format!("skill {skill:?} of A2A agent `{server}` is unknown or not permitted")
+                })?;
+            level = level.max(allowed.access_level);
+        }
+        // Free text can reach every skill, and a task may belong to any of them.
+        let is_free_text = skill.is_none() && tool.source == ToolSource::A2aLifecycle;
+        if is_free_text || argument("task_id").is_some() {
+            level = level.max(highest);
+        }
+        if level == tool.metadata.access_level {
+            return Ok(None);
+        }
+        let mut raised = tool.clone();
+        raised.metadata.access_level = level;
+        Ok(Some(raised))
+    }
+
     /// Routes a tool invocation through kill switch, profile authorization, rate limiter,
     /// circuit breaker, JSON Schema validation, tool shadowing / HITL escalation,
     /// sandboxed Wasmtime or remote MCP execution, and output-size truncation.
@@ -1151,7 +1223,31 @@ impl Dispatcher {
         let Some(catalog_entry) = self.full_catalog.get(&req.tool_name) else {
             return Err(DispatcherError::UnknownTool(req.tool_name));
         };
-        let entry = &catalog_entry.registered;
+        let raised;
+        let entry = match self.for_a2a_target(&catalog_entry.registered, &req.arguments) {
+            Ok(None) => &catalog_entry.registered,
+            Ok(Some(tool)) => {
+                raised = tool;
+                &raised
+            }
+            Err(reason) => {
+                let entry = &catalog_entry.registered;
+                let mut ev = TelemetryEvent::new(
+                    LogLevel::Warn,
+                    EventType::PolicyDeny,
+                    &trace_id,
+                    &span_id,
+                    "denied",
+                );
+                ev.agent_profile = profile_name.map(ToOwned::to_owned);
+                ev.session_id = req.session_id.clone();
+                ev.component = Some(entry.component_id.clone());
+                ev.tool = Some(entry.metadata.name.clone());
+                ev.message = Some(reason.clone());
+                self.telemetry.emit(&ev);
+                return Err(DispatcherError::Policy(PolicyError::Permission(reason)));
+            }
+        };
 
         // 1. Global Kill Switch (read-only graceful degradation).
         if self.is_read_only_mode() && entry.metadata.access_level != AccessLevel::ReadOnly {

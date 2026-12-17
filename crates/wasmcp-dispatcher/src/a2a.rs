@@ -453,6 +453,15 @@ impl fmt::Debug for A2aClient {
     }
 }
 
+/// Result of [`A2aClient::discover`].
+#[derive(Debug, Clone)]
+pub struct A2aDiscovery {
+    pub skills: Vec<DiscoveredA2aSkill>,
+    /// Highest level among all skills, also those that `max_access_level` removed.
+    pub highest: AccessLevel,
+    pub access: AccessNotices,
+}
+
 /// Parameters for `A2aClient::send_message`.
 #[derive(Debug, Clone, Copy)]
 pub struct A2aSendRequest<'a> {
@@ -552,7 +561,7 @@ impl A2aClient {
 
     /// Discovers the remote Agent Card (`GET /.well-known/agent-card.json`) under `discovery_timeout_ms`
     /// and maps each permitted skill into a unified `A2ATool` entry.
-    pub async fn discover(&self) -> Result<(Vec<DiscoveredA2aSkill>, AccessNotices), String> {
+    pub async fn discover(&self) -> Result<A2aDiscovery, String> {
         let redactor = self.redactor();
         let url = format!("{}{AGENT_CARD_PATH}", self.base_url());
         let headers = self
@@ -604,10 +613,12 @@ impl A2aClient {
             .unwrap_or(&self.name);
 
         let mut tools = Vec::new();
+        let mut highest = AccessLevel::ReadOnly;
         let mut review =
             AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
         for skill in card.skills {
             let access_level = review.level(&skill.id, access::claimed_by_tags(&skill.tags));
+            highest = highest.max(access_level);
             if let Some(ceiling) = self.config.max_access_level
                 && access_level > ceiling
             {
@@ -635,7 +646,11 @@ impl A2aClient {
                 metadata,
             });
         }
-        Ok((tools, review.finish()))
+        Ok(A2aDiscovery {
+            skills: tools,
+            highest,
+            access: review.finish(),
+        })
     }
 
     /// Sends an A2A JSON-RPC 2.0 request to `POST <url>/` with timeout, cancellation, and redaction.
@@ -1123,7 +1138,7 @@ pub fn a2a_lifecycle_tool_specs() -> Vec<ToolMetadata> {
         ToolMetadata {
             name: "a2a_send_message".to_owned(),
             description:
-                "Send a message to a remote A2A agent (message/send, supports optional skill & dry-run)"
+                "Send a message to a remote A2A agent (message/send, supports optional skill & dry-run). Needs the access level of the named skill; without skill or with task_id, the highest level among the skills of the agent"
                     .to_owned(),
             input_schema: serde_json::to_string(&json!({
                 "type": "object",
