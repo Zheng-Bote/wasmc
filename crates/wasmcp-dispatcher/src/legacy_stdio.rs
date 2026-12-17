@@ -18,6 +18,7 @@ use wasmcp_telemetry::{
     resource_limit_event,
 };
 
+use crate::access::{self, AccessNotices, AccessReview};
 use crate::frame::{FRAME_TOO_LARGE, LineRead, Overflow, read_bounded_line};
 use crate::modern::{self, Era};
 use crate::remote_mcp::REMOTE_MCP_PROTOCOL_VERSION;
@@ -45,6 +46,7 @@ fn default_enabled() -> bool {
 ///
 /// Parsed strictly from host-managed `~/.wasmcp/config.toml` (never project-local `.wasmcp.toml`).
 #[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LegacyStdioServerConfig {
     /// Executable path or binary name (spawned directly without shell interpolation).
     pub command: String,
@@ -78,6 +80,12 @@ pub struct LegacyStdioServerConfig {
     /// Optional ceiling filtering out discovered legacy tools above this access level.
     #[serde(default)]
     pub max_access_level: Option<AccessLevel>,
+    /// Whether the access levels that the server states are used as they are (ADR 0017).
+    #[serde(default)]
+    pub trust_annotations: bool,
+    /// Levels by tool name of the server (A2A: skill id); they go before everything else.
+    #[serde(default)]
+    pub access_levels: BTreeMap<String, AccessLevel>,
     /// Enables or disables this bridge without removing its config block.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
@@ -102,6 +110,8 @@ impl fmt::Debug for LegacyStdioServerConfig {
             .field("call_timeout_ms", &self.call_timeout_ms)
             .field("max_output_bytes", &self.max_output_bytes)
             .field("max_access_level", &self.max_access_level)
+            .field("trust_annotations", &self.trust_annotations)
+            .field("access_levels", &self.access_levels)
             .field("enabled", &self.enabled)
             .finish()
     }
@@ -191,6 +201,8 @@ impl Drop for LegacyStdioClient {
     }
 }
 
+type Discovered = (Vec<DiscoveredLegacyTool>, AccessNotices);
+
 /// Why discovery failed.
 enum DiscoveryError {
     /// The process ended or closed a pipe.
@@ -266,7 +278,11 @@ impl LegacyStdioClient {
             }
         };
         match tokio::time::timeout(Duration::from_millis(timeout_ms), discovery).await {
-            Ok(result) => result.map_err(|msg| redactor.redact_str(&msg)),
+            Ok(Ok((client, (tools, notices)))) => {
+                notices.report(telemetry.as_ref(), &format!("legacy:{name}"), &redactor);
+                Ok((client, tools))
+            }
+            Ok(Err(msg)) => Err(redactor.redact_str(&msg)),
             Err(_) => Err(format!(
                 "legacy STDIO bridge `{name}` discovery timed out after {timeout_ms}ms"
             )),
@@ -559,7 +575,7 @@ impl LegacyStdioClient {
     }
 
     /// Asks with `server/discover` which version the server speaks, then reads its tools.
-    async fn run_discovery(&self) -> Result<Vec<DiscoveredLegacyTool>, DiscoveryError> {
+    async fn run_discovery(&self) -> Result<Discovered, DiscoveryError> {
         let probe = self.send_request("server/discover", modern::with_meta(json!({}), CLIENT_NAME));
         let budget = Duration::from_millis(self.config.discovery_timeout_ms / 2);
         let era = match tokio::time::timeout(budget, probe).await {
@@ -577,7 +593,7 @@ impl LegacyStdioClient {
         }
     }
 
-    async fn run_legacy_discovery(&self) -> Result<Vec<DiscoveredLegacyTool>, DiscoveryError> {
+    async fn run_legacy_discovery(&self) -> Result<Discovered, DiscoveryError> {
         // 1. initialize
         let init_resp = self
             .send_request(
@@ -608,7 +624,7 @@ impl LegacyStdioClient {
         self.read_tools().await
     }
 
-    async fn read_tools(&self) -> Result<Vec<DiscoveredLegacyTool>, DiscoveryError> {
+    async fn read_tools(&self) -> Result<Discovered, DiscoveryError> {
         let list_resp = self
             .send_request("tools/list", self.params(json!({})))
             .await
@@ -634,6 +650,8 @@ impl LegacyStdioClient {
             })?;
 
         let mut discovered = Vec::with_capacity(tools_arr.len());
+        let mut review =
+            AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
         for item in tools_arr {
             let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
                 continue;
@@ -652,14 +670,6 @@ impl LegacyStdioClient {
                 .and_then(|v| serde_json::to_string(v).ok());
 
             let annotations = item.get("annotations");
-            let destructive = annotations
-                .and_then(|a| a.get("destructiveHint"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let read_only = annotations
-                .and_then(|a| a.get("readOnlyHint"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let idempotent = annotations
                 .and_then(|a| a.get("idempotentHint"))
                 .and_then(Value::as_bool)
@@ -669,14 +679,8 @@ impl LegacyStdioClient {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
 
-            // Conservative default: absent annotations treat legacy tools as mutating.
-            let access_level = if destructive {
-                AccessLevel::Destructive
-            } else if read_only {
-                AccessLevel::ReadOnly
-            } else {
-                AccessLevel::Mutating
-            };
+            let claimed = access::claimed_by_annotations(annotations);
+            let access_level = review.level(remote_name, claimed);
 
             if let Some(cap) = self.config.max_access_level
                 && access_level > cap
@@ -707,7 +711,7 @@ impl LegacyStdioClient {
             });
         }
 
-        Ok(discovered)
+        Ok((discovered, review.finish()))
     }
 
     /// Invokes a tool on the wrapped legacy STDIO MCP server with wall-clock timeout and

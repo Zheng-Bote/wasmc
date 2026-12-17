@@ -173,6 +173,8 @@ impl Server {
             call_timeout_ms: 20_000,
             max_output_bytes: 4096,
             max_access_level: Some(AccessLevel::ReadOnly),
+            trust_annotations: true,
+            access_levels: Default::default(),
         };
         let host = HostConfigFile {
             remote_mcp: BTreeMap::from([("up".to_owned(), config)]),
@@ -670,6 +672,8 @@ impl Stdio {
             call_timeout_ms: 20_000,
             max_output_bytes: 4096,
             max_access_level: None,
+            trust_annotations: false,
+            access_levels: Default::default(),
             enabled: true,
         };
         let host = HostConfigFile {

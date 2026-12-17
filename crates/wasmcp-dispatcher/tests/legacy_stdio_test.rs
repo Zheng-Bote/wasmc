@@ -156,6 +156,8 @@ fn py_bridge_config(
         call_timeout_ms,
         max_output_bytes,
         max_access_level: None,
+        trust_annotations: false,
+        access_levels: Default::default(),
         enabled: true,
     }
 }
@@ -227,7 +229,10 @@ fn test_legacy_stdio_discovery_and_timeout_resilience() {
         let mut legacy_stdio = BTreeMap::new();
         legacy_stdio.insert(
             "py".to_owned(),
-            py_bridge_config(&script, "py", None, 4096, 5000),
+            LegacyStdioServerConfig {
+                trust_annotations: true,
+                ..py_bridge_config(&script, "py", None, 4096, 5000)
+            },
         );
         // Non-existent binary -> skipped gracefully.
         legacy_stdio.insert(
@@ -244,6 +249,8 @@ fn test_legacy_stdio_discovery_and_timeout_resilience() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
+                trust_annotations: false,
+                access_levels: Default::default(),
                 enabled: true,
             },
         );
@@ -266,6 +273,8 @@ fn test_legacy_stdio_discovery_and_timeout_resilience() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
+                trust_annotations: false,
+                access_levels: Default::default(),
                 enabled: true,
             },
         );

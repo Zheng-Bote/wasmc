@@ -108,6 +108,8 @@ impl Fixture {
                         call_timeout_ms: 20_000,
                         max_output_bytes: 4096,
                         max_access_level: None,
+                        trust_annotations: false,
+                        access_levels: Default::default(),
                     },
                 )]),
                 ..HostConfigFile::default()
@@ -206,6 +208,8 @@ fn test_requests_without_session() {
                 }
                 "tools/list" => {
                     assert_eq!(result["tools"][0]["name"], "slow");
+                    // The upstream server claims `true`, but is not trusted (ADR 0017).
+                    assert_eq!(result["tools"][0]["annotations"]["readOnlyHint"], false);
                     assert_eq!(result["cacheScope"], "private");
                 }
                 _ => assert_eq!(result["content"][0]["text"], "finished"),

@@ -103,6 +103,8 @@ async fn fixture() -> Fixture {
                     call_timeout_ms: 20_000,
                     max_output_bytes: 4096,
                     max_access_level: None,
+                    trust_annotations: false,
+                    access_levels: Default::default(),
                 },
             )]),
             ..HostConfigFile::default()

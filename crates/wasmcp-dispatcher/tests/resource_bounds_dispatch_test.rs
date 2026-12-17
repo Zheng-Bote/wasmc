@@ -139,6 +139,8 @@ fn legacy_config(script: &Path, prefix: &str, noisy: bool) -> LegacyStdioServerC
         call_timeout_ms: 5000,
         max_output_bytes: 65536,
         max_access_level: None,
+        trust_annotations: false,
+        access_levels: Default::default(),
         enabled: true,
     }
 }
@@ -239,6 +241,8 @@ fn a2a_config(addr: std::net::SocketAddr) -> RemoteA2aServerConfig {
         call_timeout_ms: 5_000,
         max_output_bytes: 65_536,
         max_access_level: None,
+        trust_annotations: false,
+        access_levels: Default::default(),
     }
 }
 
@@ -436,6 +440,8 @@ fn test_oversized_remote_responses_fail_the_call() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
         cfg.remote_a2a
@@ -510,6 +516,8 @@ fn test_oversized_discovery_responses_report_frame_limit() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
+                trust_annotations: false,
+                access_levels: Default::default(),
             },
         );
         cfg.remote_a2a.insert("peer".to_owned(), a2a_config(addr));
