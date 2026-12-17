@@ -585,7 +585,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Next
 
-- **MCP `2026-07-28` specification migration (issue #68, ADR 0016)** — the STDIO and HTTP servers support `server/discover` and per-request metadata next to `initialize` (unreleased). The connections to other MCP servers follow.
+- **MCP `2026-07-28` specification migration (issue #68, ADR 0016)** — the STDIO and HTTP servers support `server/discover` and per-request metadata next to `initialize` (unreleased). Over HTTP, the `MCP-Protocol-Version` and `Mcp-*` headers must match the body. The connections to other MCP servers follow.
 
 ### Later
 

@@ -103,6 +103,15 @@ fn test_admin_server_auth_origin_sessions_and_hitl_confirm() {
             .await
             .expect("bad origin");
         assert_eq!(bad_origin.status(), reqwest::StatusCode::FORBIDDEN);
+        let second_origin = http
+            .get(format!("{base}/sessions"))
+            .header("Origin", "http://localhost")
+            .header("Origin", "https://attacker.example")
+            .bearer_auth(admin_secret)
+            .send()
+            .await
+            .expect("second origin");
+        assert_eq!(second_origin.status(), reqwest::StatusCode::FORBIDDEN);
 
         // 3. POST /sessions creates short-TTL session (201 Created)
         let created_resp = http

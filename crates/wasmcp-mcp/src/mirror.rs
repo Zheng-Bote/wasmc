@@ -22,8 +22,8 @@ fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Str
     }
 }
 
-/// Whether any protocol version header is something else than one of `versions`. A repeated or
-/// unreadable header counts too, so it cannot hide a version.
+/// Whether any protocol version header is something else than one of `versions`. Every
+/// occurrence counts, also an unreadable one, so none can hide a version.
 pub(crate) fn names_other_version(headers: &HeaderMap, versions: &[&str]) -> bool {
     headers
         .get_all(PROTOCOL_VERSION)
@@ -74,7 +74,7 @@ pub(crate) fn check_params(
         if let Some(name) = property.get("x-mcp-header").and_then(Value::as_str) {
             let name = format!("{PARAM_PREFIX}{}", name.to_ascii_lowercase());
             // Clients drop a tool with an invalid annotation, so nobody sends this header.
-            if HeaderName::from_bytes(name.as_bytes()).is_ok() {
+            if name != PARAM_PREFIX && HeaderName::from_bytes(name.as_bytes()).is_ok() {
                 check_param(&name, decoded(headers, &name)?.as_deref(), argument)?;
             }
         }
@@ -108,13 +108,15 @@ fn check_param(name: &str, header: Option<&str>, argument: &Value) -> Result<(),
 }
 
 /// The exact value of `42` or `42.0`; without `f64`, which would round other values to it.
+/// Other spellings such as `+42` or `042` are refused, because a proxy may compare the text.
 fn integer(text: &str) -> Option<i128> {
     let digits = match text.split_once('.') {
         Some((digits, zeros)) if !zeros.is_empty() && zeros.bytes().all(|b| b == b'0') => digits,
         Some(_) => return None,
         None => text,
     };
-    digits.parse().ok()
+    let value: i128 = digits.parse().ok()?;
+    (value.to_string() == digits).then_some(value)
 }
 
 /// A header value, decoded if it has the form `=?base64?…?=`.

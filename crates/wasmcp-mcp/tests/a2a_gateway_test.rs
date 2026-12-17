@@ -161,6 +161,14 @@ fn test_a2a_gateway_agent_card_security_and_hitl_send() {
             .await
             .expect("get card bad origin");
         assert_eq!(bad_origin.status(), reqwest::StatusCode::FORBIDDEN);
+        let second_origin = http
+            .get(&card_url)
+            .header("Origin", "http://localhost")
+            .header("Origin", "https://evil.example.com")
+            .send()
+            .await
+            .expect("get card second origin");
+        assert_eq!(second_origin.status(), reqwest::StatusCode::FORBIDDEN);
 
         // 2. Agent Card returns all 6 memory tools with bearerAuth security scheme
         let card: Value = http

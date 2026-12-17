@@ -465,8 +465,7 @@ async fn handle_post_mcp(
             return StatusCode::ACCEPTED.into_response();
         };
         let tool_schema = |tool: &str| {
-            let tools = state.dispatcher.list_tools();
-            let entry = tools.iter().find(|entry| entry.metadata.name == tool)?;
+            let entry = state.dispatcher.find_tool(tool)?;
             serde_json::from_str(&entry.metadata.input_schema).ok()
         };
         if let Err(error) =
@@ -692,9 +691,10 @@ async fn handle_post_mcp(
             };
 
             let wants_sse = headers
-                .get(header::ACCEPT)
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|a| a.to_ascii_lowercase().contains("text/event-stream"));
+                .get_all(header::ACCEPT)
+                .iter()
+                .filter_map(|v| v.to_str().ok())
+                .any(|a| a.to_ascii_lowercase().contains("text/event-stream"));
 
             if wants_sse && let Some(token) = progress_token {
                 let (ev_tx, ev_rx) = mpsc::channel::<Value>(8);
@@ -787,6 +787,11 @@ async fn handle_post_mcp(
     }
 }
 
+/// GET and DELETE act on sessions, which modern MCP does not have.
+fn session_method_not_allowed() -> Response {
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
+}
+
 async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap) -> Response {
     if let Some(resp) = check_origin(&headers, &state.config) {
         return resp;
@@ -798,6 +803,9 @@ async fn handle_get_sse(State(state): State<Arc<HttpState>>, headers: HeaderMap)
         Ok(summary) => summary,
         Err(resp) => return resp,
     };
+    if modern::has_modern_header(&headers) {
+        return session_method_not_allowed();
+    }
 
     let Some(sid) = headers
         .get(MCP_SESSION_ID_HEADER)
@@ -866,6 +874,9 @@ async fn handle_delete_mcp(State(state): State<Arc<HttpState>>, headers: HeaderM
         Ok(summary) => summary,
         Err(resp) => return resp,
     };
+    if modern::has_modern_header(&headers) {
+        return session_method_not_allowed();
+    }
 
     let Some(sid) = headers
         .get(MCP_SESSION_ID_HEADER)

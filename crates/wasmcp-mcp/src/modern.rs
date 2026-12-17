@@ -59,7 +59,8 @@ fn check_id(id: &Value) -> Result<(), Value> {
     ))
 }
 
-/// Validates a modern HTTP request: the headers against the body, then the body.
+/// Validates a modern HTTP request. The version and `_meta` come first, because another version
+/// may define other headers; then the other headers, then the method.
 /// `tool_schema` returns the input schema of a tool.
 pub(crate) fn check_http_request(
     id: &Value,
@@ -81,9 +82,9 @@ pub(crate) fn check_http_request(
         .and_then(|meta| meta.get(META_PROTOCOL_VERSION))
         .and_then(Value::as_str);
     mirror::check_protocol_version(headers, version).map_err(mismatch)?;
-    check_request(id, method, params)?;
-
+    check_meta(id, params)?;
     mirror::check_method(headers, method).map_err(mismatch)?;
+    check_method(id, method)?;
     if method != "tools/call" {
         return Ok(());
     }
@@ -99,6 +100,11 @@ pub(crate) fn check_http_request(
 /// Validates a modern request completely; `Err` is the JSON-RPC error response.
 pub(crate) fn check_request(id: &Value, method: &str, params: &Value) -> Result<(), Value> {
     check_id(id)?;
+    check_meta(id, params)?;
+    check_method(id, method)
+}
+
+fn check_meta(id: &Value, params: &Value) -> Result<(), Value> {
     let meta = |key: &str| params.get("_meta").and_then(|meta| meta.get(key));
     let invalid = |key: &str, expected: &str| {
         jsonrpc_error(
@@ -123,7 +129,10 @@ pub(crate) fn check_request(id: &Value, method: &str, params: &Value) -> Result<
     if !meta(META_CLIENT_CAPABILITIES).is_some_and(Value::is_object) {
         return Err(invalid(META_CLIENT_CAPABILITIES, "object"));
     }
+    Ok(())
+}
 
+fn check_method(id: &Value, method: &str) -> Result<(), Value> {
     if !matches!(method, "server/discover" | "tools/list" | "tools/call") {
         return Err(jsonrpc_error(
             id.clone(),

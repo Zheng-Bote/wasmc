@@ -51,6 +51,7 @@ async fn upstream(State(seen): State<Seen>, Json(body): Json<Value>) -> Json<Val
             "inputSchema": { "type": "object", "properties": {
                 "ms": { "type": "integer" },
                 "region": { "type": "string", "x-mcp-header": "Region" },
+                "unnamed": { "type": "string", "x-mcp-header": "" },
                 "nested": { "type": "object", "properties": {
                     "count": { "type": "integer", "x-mcp-header": "Count" },
                     "flag": { "type": "boolean", "x-mcp-header": "Flag" }
@@ -270,6 +271,19 @@ fn test_headers_must_match_the_body() {
         for name in [Value::Null, json!(7)] {
             let request = fx.request("tools/call", json!({ "name": name }));
             assert_eq!(outcome(request).await, (400, -32020), "{name}");
+            let request = fx.request("tools/call", json!({ "name": name }));
+            let request = request.header("mcp-name", "slow");
+            assert_eq!(outcome(request).await, (400, -32020), "{name}");
+        }
+
+        // The header check comes before the answer that a method is unknown.
+        let unknown = crate::body("resources/read", json!({}));
+        for method in [None, Some("tools/list")] {
+            let request = fx.raw(&unknown).header(V.0, V.1);
+            let request = method
+                .iter()
+                .fold(request, |r, m| r.header("mcp-method", *m));
+            assert_eq!(outcome(request).await, (400, -32020), "{method:?}");
         }
 
         for name in ["slow", "=?base64?c2xvdw==?="] {
@@ -372,6 +386,29 @@ fn test_parameter_headers() {
                 ],
                 true,
             ),
+            // An empty annotation is invalid and has no header.
+            (&json!({ "unnamed": "x" }), &[], true),
+            (&json!({ "region": null }), &[], true),
+            (
+                &json!({ "region": null }),
+                &[("mcp-param-region", "")],
+                false,
+            ),
+            (
+                &json!({ "nested": { "count": -7 } }),
+                &[("mcp-param-count", "-7")],
+                true,
+            ),
+            (
+                &json!({ "region": "us" }),
+                &[("mcp-param-region", "us"), ("mcp-param-region", "us")],
+                false,
+            ),
+            (
+                &json!({ "region": "us" }),
+                &[("mcp-param-region", "=?base64?/w==?=")],
+                false,
+            ),
             (&json!({ "region": "us" }), &[], false),
             (
                 &json!({ "region": "us" }),
@@ -408,6 +445,19 @@ fn test_parameter_headers() {
             let expected = if *valid { (200, 0) } else { (400, -32020) };
             assert_eq!(outcome(request).await, expected, "{arguments} {headers:?}");
         }
+        // Only the usual spelling of a number counts; a proxy may compare the text.
+        for (count, header) in [
+            (42, "+42"),
+            (42, "042"),
+            (42, "00042.00"),
+            (0, "-0"),
+            (0, "+0.0"),
+        ] {
+            let request = fx
+                .request("tools/call", call(json!({ "nested": { "count": count } })))
+                .header("mcp-param-count", header);
+            assert_eq!(outcome(request).await, (400, -32020), "{header}");
+        }
     });
 }
 
@@ -433,6 +483,9 @@ fn test_authentication() {
             let bearer_only = request().bearer_auth("static");
             assert_eq!(outcome(bearer_only).await, (401, -31002));
         }
+        let response = send(fx.request("tools/list", json!({}))).await;
+        let body: Value = response.json().await.expect("json");
+        assert!(body.get("id").is_none(), "{body}");
         let legacy = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
         assert_eq!(outcome(fx.raw(&legacy)).await, (401, -32002));
         let foreign_origin = fx
@@ -499,6 +552,23 @@ fn test_progress_stream_and_disconnect() {
             params["_meta"] = json!({ "progressToken": "p" });
             fx.request("tools/call", params)
         };
+        // `Accept` may be split over several headers.
+        let split = Client::new()
+            .post(&fx.url)
+            .header("accept", "application/json")
+            .header("accept", "text/event-stream")
+            .header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", "slow")
+            .json(&{
+                let mut params = call(json!({}));
+                params["_meta"] = json!({ "progressToken": "p" });
+                body("tools/call", params)
+            });
+        let response = send(split).await;
+        assert_eq!(response.headers()["content-type"], "text/event-stream");
+        response.text().await.expect("text");
+
         let response = send(streamed(0)).await;
         assert_eq!(response.headers()["content-type"], "text/event-stream");
         assert_eq!(response.headers()["x-accel-buffering"], "no");
@@ -515,7 +585,7 @@ fn test_progress_stream_and_disconnect() {
         let mut response = send(streamed(10_000)).await;
         response.chunk().await.expect("first event");
         let deadline = Instant::now() + Duration::from_secs(5);
-        while fx.count("tools/call") < 2 {
+        while fx.count("tools/call") < 3 {
             assert!(Instant::now() < deadline, "the call did not start");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -545,6 +615,20 @@ fn test_legacy_next_to_modern() {
         let request = fx.request("tools/list", json!({}));
         assert_eq!(outcome(request).await, (200, 0));
         assert_eq!(outcome(legacy("unknown")).await, (200, -32601));
+
+        // GET and DELETE belong to sessions, which 2026-07-28 does not have.
+        for method in [reqwest::Method::GET, reqwest::Method::DELETE] {
+            let request = |version: &str| {
+                Client::new()
+                    .request(method.clone(), &fx.url)
+                    .header("mcp-session-id", "unknown")
+                    .header("mcp-protocol-version", version)
+            };
+            let response = send(request("2026-07-28")).await;
+            assert_eq!(response.status(), 405, "{method}");
+            assert_eq!(response.headers()["allow"], "POST");
+            assert_eq!(outcome(request("2025-11-25")).await, (404, -32002));
+        }
 
         // A modern notification has no effect over HTTP; legacy cancellation is covered by
         // `call_ownership_test`.

@@ -5,6 +5,7 @@ archive-after:
 touches:
   - crates/wasmcp-mcp/**
   - crates/wasmcp-cli/src/main.rs
+  - crates/wasmcp-dispatcher/src/lib.rs
   - docs/requirements.md
   - docs/arc42.md
   - README.md
