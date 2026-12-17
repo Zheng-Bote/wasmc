@@ -325,7 +325,7 @@ impl LegacyStdioClient {
             cmd.current_dir(dir);
         }
 
-        let mut child = cmd.spawn().map_err(|e| {
+        let mut child = wasmcp_runtime::process::spawn(&mut cmd).map_err(|e| {
             redactor.redact_str(&format!(
                 "failed to spawn legacy STDIO bridge `{name}` (`{}`): {e}",
                 config.command

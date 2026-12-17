@@ -1,0 +1,34 @@
+---
+feature: parallel-spawn-hang
+status: active
+archive-after:
+touches:
+  - crates/wasmcp-runtime/**
+  - crates/wasmcp-dispatcher/**
+  - clippy.toml
+  - docs/arc42.md
+  - CHANGELOG.md
+---
+
+# PRD — Starting Several Servers Must Not Hang
+
+Issue #125.
+
+## Problem
+
+On macOS, `wasmcp` can hang forever at startup if two or more Legacy STDIO servers are configured. `discovery_timeout_ms` does not help. Only commands without a path, such as `python3` or `npx`, are affected, but that is how most servers are configured. A program that a component starts at the same moment can cause it as well.
+
+## Goal
+
+Starting child processes never blocks because of another child process.
+
+## Non-Goals
+
+- The time limit for writes to a server (#122).
+
+## Acceptance Criteria
+
+- `AC-1`: Starting many Legacy STDIO servers at once never hangs.
+- `AC-2`: Legacy STDIO servers and programs of components start through the same lock, and a direct start does not pass the quality gates.
+- `AC-3`: Discovery of several servers still runs in parallel.
+- `AC-4`: Changelog and arc42 describe the fix; all quality and SDD gates pass.

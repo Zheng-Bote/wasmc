@@ -1,0 +1,6 @@
+# All child processes of the host start through one lock (issue #125).
+disallowed-methods = [
+    { path = "tokio::process::Command::spawn", reason = "use wasmcp_runtime::process::spawn" },
+    { path = "tokio::process::Command::output", reason = "use wasmcp_runtime::process::spawn" },
+    { path = "tokio::process::Command::status", reason = "use wasmcp_runtime::process::spawn" },
+]
