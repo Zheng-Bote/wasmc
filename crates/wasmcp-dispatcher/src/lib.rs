@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -417,7 +417,6 @@ pub struct Dispatcher {
     telemetry: Arc<dyn TelemetrySink>,
     full_catalog: BTreeMap<String, CatalogEntry>,
     visible_tools: Vec<RegisteredTool>,
-    in_flight: Mutex<HashMap<String, CancellationHandle>>,
     read_only_mode: AtomicBool,
     shadow_mode: bool,
     shadow_recorder: Arc<ShadowRecorder>,
@@ -973,7 +972,6 @@ impl Dispatcher {
             telemetry: cfg.telemetry,
             full_catalog,
             visible_tools,
-            in_flight: Mutex::new(HashMap::new()),
             read_only_mode: AtomicBool::new(cfg.guardrails.read_only_mode),
             shadow_mode: cfg.guardrails.shadow_mode,
             shadow_recorder: Arc::new(ShadowRecorder::with_capacity_limit(
@@ -1083,21 +1081,24 @@ impl Dispatcher {
         self.circuit_breakers.as_ref().map(|cb| cb.state(tool))
     }
 
-    /// Cancels an in-flight tool invocation by its request ID (e.g., MCP `notifications/cancelled`).
-    pub fn cancel_request(&self, request_id: &str) -> bool {
-        if let Ok(guard) = self.in_flight.lock()
-            && let Some(handle) = guard.get(request_id)
-        {
-            handle.cancel();
-            return true;
-        }
-        false
+    /// Runs a tool invocation that nobody can cancel; see [`Self::invoke_with_cancel`].
+    pub async fn invoke(&self, req: DispatchRequest) -> Result<DispatchOutput, DispatcherError> {
+        self.invoke_with_cancel(req, CancellationHandle::new())
+            .await
     }
 
     /// Routes a tool invocation through kill switch, profile authorization, rate limiter,
     /// circuit breaker, JSON Schema validation, tool shadowing / HITL escalation,
     /// sandboxed Wasmtime or remote MCP execution, and output-size truncation.
-    pub async fn invoke(&self, req: DispatchRequest) -> Result<DispatchOutput, DispatcherError> {
+    ///
+    /// The caller keeps a clone of `cancel` and decides who may use it: request ids of
+    /// different clients are not unique, so the dispatcher does not look calls up by id
+    /// (ADR 0016 decision 6).
+    pub async fn invoke_with_cancel(
+        &self,
+        req: DispatchRequest,
+        cancel: CancellationHandle,
+    ) -> Result<DispatchOutput, DispatcherError> {
         let trace_id = req.trace_id.unwrap_or_else(|| random_hex(16));
         let span_id = random_hex(8);
         let profile_name = self.profile.as_ref().map(|p| p.name.as_str());
@@ -1352,15 +1353,9 @@ impl Dispatcher {
             }
         }
 
-        // 8. Register cancellation handle for in-flight request.
-        let cancel = CancellationHandle::new();
-        if let Some(req_id) = &req.request_id
-            && let Ok(mut guard) = self.in_flight.lock()
-        {
-            guard.insert(req_id.clone(), cancel.clone());
-        }
-
-        // 9. Dispatch to Local WASM Component, Remote MCP, Legacy STDIO Bridge, or Remote A2A Bridge.
+        // 8. Dispatch to Local WASM Component, Remote MCP, Legacy STDIO Bridge, or Remote A2A Bridge.
+        // Other servers see `span_id` as the request id: the id of our client is not unique
+        // across clients.
         let exec_res: Result<(String, u64, u64), DispatcherError> =
             match (&entry.source, &catalog_entry.backend) {
                 (
@@ -1386,9 +1381,8 @@ impl Dispatcher {
                     invoke_ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
                     self.telemetry.emit_with_redactor(&invoke_ev, &redactor);
 
-                    let corr = req.request_id.as_deref().unwrap_or(&span_id);
                     let res = client
-                        .call_tool(remote_tool_name, &req.arguments, corr, &cancel)
+                        .call_tool(remote_tool_name, &req.arguments, &span_id, &cancel)
                         .await;
                     match &res {
                         Ok(ok) => {
@@ -1546,7 +1540,6 @@ impl Dispatcher {
                             duration_ms: 0,
                         })
                     } else {
-                        let corr = req.request_id.as_deref().unwrap_or(&span_id);
                         client
                             .send_message(
                                 A2aSendRequest {
@@ -1554,7 +1547,7 @@ impl Dispatcher {
                                     message,
                                     task_id,
                                     arguments: extra_args,
-                                    request_id: corr,
+                                    request_id: &span_id,
                                 },
                                 &cancel,
                                 bridge.tracker(),
@@ -1625,13 +1618,12 @@ impl Dispatcher {
                     invoke_ev.access_level = Some(entry.metadata.access_level.as_str().to_owned());
                     self.telemetry.emit_with_redactor(&invoke_ev, &redactor);
 
-                    let corr = req.request_id.as_deref().unwrap_or(&span_id);
                     let res = bridge
                         .call_lifecycle_tool(
                             &entry.metadata.name,
                             &req.arguments,
                             effective_dry_run,
-                            corr,
+                            &span_id,
                             &cancel,
                         )
                         .await;
@@ -1740,12 +1732,6 @@ impl Dispatcher {
                 }
             };
 
-        if let Some(req_id) = &req.request_id
-            && let Ok(mut guard) = self.in_flight.lock()
-        {
-            guard.remove(req_id);
-        }
-
         // ADR 0011: report oversized peer frames (legacy bridges report their own) and a full
         // A2A task tracker.
         match &exec_res {
@@ -1792,7 +1778,7 @@ impl Dispatcher {
 
         let (output_json, duration_ms, fuel_consumed) = exec_res?;
 
-        // 10. Enforce post-execution `max_output_bytes` truncation guardrail.
+        // 9. Enforce post-execution `max_output_bytes` truncation guardrail.
         let truncated = truncate_output(&output_json, entry.effective_limits.max_output_bytes);
         if truncated.truncated {
             let mut ev = TelemetryEvent::new(

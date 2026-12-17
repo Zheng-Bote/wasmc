@@ -3,6 +3,7 @@ pub mod admin;
 #[cfg(unix)]
 pub mod approval_ipc;
 mod auth;
+mod calls;
 pub mod exposure;
 pub mod http;
 pub mod limits;
@@ -17,8 +18,10 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use wasmcp_dispatcher::frame::{LineRead, Overflow, read_bounded_line};
 use wasmcp_dispatcher::{DispatchRequest, Dispatcher, DispatcherError};
-use wasmcp_runtime::AccessLevel;
+use wasmcp_runtime::{AccessLevel, CancellationHandle};
 use wasmcp_telemetry::resource_limit_event;
+
+use crate::calls::RunningCalls;
 
 pub use a2a::{A2aGateway, A2aGatewayConfig, ERR_A2A_TASK_NOT_FOUND};
 pub use admin::{AdminConfig, AdminServer, SESSION_TOKEN_HEADER};
@@ -41,6 +44,7 @@ pub(crate) const ERR_PARSE: i64 = -32700;
 pub(crate) const ERR_INVALID_REQUEST: i64 = -32600;
 pub(crate) const ERR_METHOD_NOT_FOUND: i64 = -32601;
 pub(crate) const ERR_INVALID_PARAMS: i64 = -32602;
+pub(crate) const ERR_INTERNAL: i64 = -32603;
 pub(crate) const ERR_SESSION_INVALID: i64 = -32002;
 /// JSON-RPC server error for a full host store (`ResourceLimitError`, ADR 0011).
 pub(crate) const ERR_RESOURCE_LIMIT: i64 = -32000;
@@ -134,6 +138,7 @@ impl McpServer {
         });
 
         let mut in_flight_tasks: JoinSet<()> = JoinSet::new();
+        let calls = Arc::new(RunningCalls::default());
         let max_frame_bytes = self.dispatcher.host_limits().max_frame_bytes;
 
         loop {
@@ -216,7 +221,7 @@ impl McpServer {
                 }
                 "notifications/cancelled" => {
                     if let Some(req_id) = params.get("requestId").and_then(normalize_request_id) {
-                        let _ = self.dispatcher.cancel_request(&req_id);
+                        calls.cancel(&req_id);
                     }
                 }
                 "initialize" => {
@@ -278,15 +283,17 @@ impl McpServer {
                         .and_then(|m| m.get("approval_id"))
                         .and_then(Value::as_str)
                         .map(ToOwned::to_owned);
-                    let call_session_id = params
-                        .get("_meta")
-                        .and_then(|m| m.get("session_id"))
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.trim().is_empty())
-                        .map(ToOwned::to_owned)
-                        .unwrap_or_else(|| self.session_id.clone());
+                    let call_session_id =
+                        requested_session_id(&params).unwrap_or_else(|| self.session_id.clone());
                     let progress_token = extract_progress_token(&params);
                     let request_key = normalize_request_id(&req_id);
+
+                    // Registered before the next frame is read, so a cancellation that follows
+                    // directly is not lost.
+                    let cancel = CancellationHandle::new();
+                    let running = request_key
+                        .clone()
+                        .map(|key| calls.register(key, cancel.clone()));
 
                     let dispatcher = Arc::clone(&self.dispatcher);
                     let tx_clone = tx.clone();
@@ -295,6 +302,7 @@ impl McpServer {
                     while in_flight_tasks.try_join_next().is_some() {}
                     // Spawn concurrently so `notifications/cancelled` can be processed while tool runs.
                     in_flight_tasks.spawn(async move {
+                        let _running = running;
                         if let Some(token) = &progress_token {
                             send_frame(
                                 &tx_clone,
@@ -308,16 +316,19 @@ impl McpServer {
                         }
 
                         let outcome = dispatcher
-                            .invoke(DispatchRequest {
-                                request_id: request_key,
-                                tool_name: name.clone(),
-                                arguments,
-                                dry_run,
-                                approval_id,
-                                trace_id: None,
-                                parent_span_id: None,
-                                session_id: Some(call_session_id),
-                            })
+                            .invoke_with_cancel(
+                                DispatchRequest {
+                                    request_id: request_key,
+                                    tool_name: name.clone(),
+                                    arguments,
+                                    dry_run,
+                                    approval_id,
+                                    trace_id: None,
+                                    parent_span_id: None,
+                                    session_id: Some(call_session_id),
+                                },
+                                cancel,
+                            )
                             .await;
 
                         if let Some(token) = &progress_token {
@@ -451,6 +462,16 @@ pub(crate) fn build_tool_call_response(
             )
         }
     }
+}
+
+/// The session named by the client in `_meta.session_id`, if any.
+pub(crate) fn requested_session_id(params: &Value) -> Option<String> {
+    params
+        .get("_meta")
+        .and_then(|m| m.get("session_id"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(ToOwned::to_owned)
 }
 
 pub(crate) fn extract_progress_token(params: &Value) -> Option<Value> {
