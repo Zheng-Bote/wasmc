@@ -208,6 +208,7 @@ fn legacy_config(script: &Path, marker: &Path) -> LegacyStdioServerConfig {
         call_timeout_ms: 5000,
         max_output_bytes: 65536,
         max_access_level: None,
+        access: Default::default(),
         enabled: true,
     }
 }
@@ -371,6 +372,7 @@ fn test_a2a_dry_runs_are_previewed_locally() {
                 call_timeout_ms: 5_000,
                 max_output_bytes: 65_536,
                 max_access_level: None,
+                access: Default::default(),
             },
         )]);
         let profile = AgentProfile {

@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::json;
 use tempfile::TempDir;
 use wasmcp_dispatcher::{
-    DispatchRequest, Dispatcher, DispatcherConfig, DispatcherError, GuardrailConfig,
+    AccessRules, DispatchRequest, Dispatcher, DispatcherConfig, DispatcherError, GuardrailConfig,
     HostConfigFile, LegacyStdioServerConfig, ToolSource,
 };
 use wasmcp_policy::{
@@ -156,6 +156,10 @@ fn py_bridge_config(
         call_timeout_ms,
         max_output_bytes,
         max_access_level: None,
+        access: AccessRules {
+            trust_annotations: true,
+            ..Default::default()
+        },
         enabled: true,
     }
 }
@@ -244,6 +248,7 @@ fn test_legacy_stdio_discovery_and_timeout_resilience() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
+                access: Default::default(),
                 enabled: true,
             },
         );
@@ -266,6 +271,7 @@ fn test_legacy_stdio_discovery_and_timeout_resilience() {
                 call_timeout_ms: 5000,
                 max_output_bytes: 1024,
                 max_access_level: None,
+                access: Default::default(),
                 enabled: true,
             },
         );

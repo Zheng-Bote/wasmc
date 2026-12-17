@@ -17,12 +17,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Other Servers Cannot Lower Their Access Level (`crates/wasmcp-dispatcher`, ADR 0017):** A server could mark a deleting tool as read-only and so pass read-only mode, profiles and approval. For A2A skills with several tags, the first one decided; now the highest one counts.
 - **Calls Belong to One Client (`crates/wasmcp-mcp`, `crates/wasmcp-dispatcher`, `crates/wasmcp-runtime`, ADR 0016):**
   - With several HTTP clients on one server, `notifications/cancelled` could stop the call of another client that used the same request id. It now reaches only calls of the same STDIO connection or the same HTTP session.
   - With a scoped session token, a client can no longer use the session of another token: another `_meta.session_id` is refused with `-32602`, and a foreign `Mcp-Session-Id` is answered with `404`.
 
 ### Changed
 
+- **Behaviour change: access levels of tools of other servers (ADR 0017).** Tools of remote MCP servers, Legacy STDIO bridges and A2A agents are no longer read-only just because the server says so; they count as `mutating`. They disappear from `--read-only-mode` and from connections and profiles with `max_access_level = "read_only"`. A read-only profile that names such a tool in `enabled_tools` no longer loads. To restore the old behaviour for a server you know, set `trust_annotations = true` in its table in `~/.wasmcp/config.toml`, or set single tools in its table `access_levels`.
 - `notifications/tools/list_changed` is sent over STDIO only after `initialize`.
 - MCP over HTTP, the A2A gateway and the Admin API refuse a request if any of several `Origin` headers is not allowed or not readable. MCP over HTTP reads the body only after authentication.
 - **Behaviour change:** over HTTP, `notifications/cancelled` without `Mcp-Session-Id` has no effect.

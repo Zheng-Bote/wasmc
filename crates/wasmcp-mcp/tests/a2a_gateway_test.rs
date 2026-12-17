@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use wasmcp_dispatcher::{
-    AGENT_CARD_PATH, DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig,
+    AGENT_CARD_PATH, AccessRules, DispatchRequest, Dispatcher, DispatcherConfig, GuardrailConfig,
     HostConfigFile, RemoteA2aServerConfig,
 };
 use wasmcp_mcp::{A2aGateway, A2aGatewayConfig};
@@ -563,6 +563,7 @@ fn test_a2a_gateway_to_dispatcher_bridge_end_to_end() {
                 call_timeout_ms: 10_000,
                 max_output_bytes: 65_536,
                 max_access_level: None,
+                access: Default::default(),
             },
         );
 
@@ -719,6 +720,10 @@ max_access_level = "read_only"
                 call_timeout_ms: 10_000,
                 max_output_bytes: 65_536,
                 max_access_level: None,
+                access: AccessRules {
+                    trust_annotations: true,
+                    ..Default::default()
+                },
             },
         );
         let ro_disp = Dispatcher::new_async(DispatcherConfig {

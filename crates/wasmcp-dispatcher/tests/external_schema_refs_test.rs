@@ -89,6 +89,7 @@ async fn call_with_reference(
                     call_timeout_ms: 3000,
                     max_output_bytes: 1024,
                     max_access_level: None,
+                    access: Default::default(),
                 },
             )]),
             legacy_stdio: BTreeMap::new(),

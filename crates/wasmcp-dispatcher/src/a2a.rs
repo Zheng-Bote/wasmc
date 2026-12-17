@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasmcp_policy::{HostLimits, PolicyError, Sweep};
 
+use crate::access::{self, AccessNotices, AccessReview, AccessRules};
 use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, ToolMetadata};
 use wasmcp_telemetry::{Redactor, SecretString};
@@ -50,6 +51,9 @@ pub struct RemoteA2aServerConfig {
     /// Optional access-level ceiling filtering out discovered skills above this level.
     #[serde(default)]
     pub max_access_level: Option<AccessLevel>,
+    /// Whose statements about access levels count (ADR 0017).
+    #[serde(flatten)]
+    pub access: AccessRules,
 }
 
 impl fmt::Debug for RemoteA2aServerConfig {
@@ -65,6 +69,7 @@ impl fmt::Debug for RemoteA2aServerConfig {
             .field("call_timeout_ms", &self.call_timeout_ms)
             .field("max_output_bytes", &self.max_output_bytes)
             .field("max_access_level", &self.max_access_level)
+            .field("access", &self.access)
             .finish()
     }
 }
@@ -542,7 +547,7 @@ impl A2aClient {
 
     /// Discovers the remote Agent Card (`GET /.well-known/agent-card.json`) under `discovery_timeout_ms`
     /// and maps each permitted skill into a unified `A2ATool` entry.
-    pub async fn discover(&self) -> Result<Vec<DiscoveredA2aSkill>, String> {
+    pub async fn discover(&self) -> Result<(Vec<DiscoveredA2aSkill>, AccessNotices), String> {
         let redactor = self.redactor();
         let url = format!("{}{AGENT_CARD_PATH}", self.base_url());
         let headers = self
@@ -594,8 +599,9 @@ impl A2aClient {
             .unwrap_or(&self.name);
 
         let mut tools = Vec::new();
+        let mut review = AccessReview::new(&self.config.access);
         for skill in card.skills {
-            let access_level = infer_skill_access_level(&skill.tags);
+            let access_level = review.level(&skill.id, access::claimed_by_tags(&skill.tags));
             if let Some(ceiling) = self.config.max_access_level
                 && access_level > ceiling
             {
@@ -623,7 +629,7 @@ impl A2aClient {
                 metadata,
             });
         }
-        Ok(tools)
+        Ok((tools, review.finish()))
     }
 
     /// Sends an A2A JSON-RPC 2.0 request to `POST <url>/` with timeout, cancellation, and redaction.
@@ -1181,18 +1187,6 @@ fn a2a_task_output_schema() -> String {
         }
     }))
     .expect("schema json")
-}
-
-fn infer_skill_access_level(tags: &[String]) -> AccessLevel {
-    for tag in tags {
-        match tag.trim().to_ascii_lowercase().as_str() {
-            "destructive" => return AccessLevel::Destructive,
-            "mutating" => return AccessLevel::Mutating,
-            "read_only" | "read-only" | "readonly" => return AccessLevel::ReadOnly,
-            _ => {}
-        }
-    }
-    AccessLevel::Mutating
 }
 
 fn extract_task_record(server: &str, skill: Option<&str>, task: &Value) -> Option<A2aTaskRecord> {

@@ -1,4 +1,5 @@
 pub mod a2a;
+mod access;
 pub mod frame;
 pub mod legacy_stdio;
 mod modern;
@@ -37,6 +38,7 @@ pub use a2a::{
     A2aTaskRecord, A2aTaskTracker, AGENT_CARD_PATH, AgentCapabilities, AgentCard, AgentSkill,
     DiscoveredA2aSkill, RemoteA2aServerConfig, TERMINAL_TASK_STATES, a2a_lifecycle_tool_specs,
 };
+pub use access::{AccessNotices, AccessRules};
 pub use legacy_stdio::{
     DiscoveredLegacyTool, LegacyCallResult, LegacyStdioClient, LegacyStdioServerConfig,
 };
@@ -541,6 +543,11 @@ impl Dispatcher {
                             ev.message = Some(reason);
                             telemetry.emit_with_redactor(&ev, &client.redactor());
                         }
+                        discovery.access.report(
+                            telemetry.as_ref(),
+                            &format!("remote:{name_clone}"),
+                            &client.redactor(),
+                        );
                         Ok(DiscoveredRemoteBatch {
                             client,
                             tools: discovery.tools,
@@ -588,9 +595,17 @@ impl Dispatcher {
                         client.with_max_frame_bytes(cfg.host_config.limits.max_frame_bytes),
                     );
                     a2a_clients.insert(name_clone.clone(), Arc::clone(&client));
+                    let telemetry = Arc::clone(&cfg.telemetry);
                     a2a_set.spawn(async move {
                         match client.discover().await {
-                            Ok(skills) => Ok(DiscoveredA2aBatch { client, skills }),
+                            Ok((skills, notices)) => {
+                                notices.report(
+                                    telemetry.as_ref(),
+                                    &format!("a2a:{name_clone}"),
+                                    &client.redactor(),
+                                );
+                                Ok(DiscoveredA2aBatch { client, skills })
+                            }
                             Err(err_msg) => Err((name_clone, err_msg)),
                         }
                     });

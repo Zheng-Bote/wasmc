@@ -121,6 +121,28 @@ max_parallel = 1
 - **Isolation limits:** no shell; own process group; cleared environment with only `PATH`, `HOME`, `inherit_env` and `WASMCP_PROGRAM_DEPTH=1`; working directory is the workspace; time limit, cancellation and host exit end the whole process group (`rustix` 1.x `kill_process_group`, ADR 0015); `stdout` and `stderr` are bounded (1 MiB and 64 KiB), truncated and redacted; a busy program returns a retryable error; a host started by a program run starts no further programs. A dry run refuses every program call (ADR 0010).
 - **Visibility:** a component that declares a program has risk class `L4`. `wasmcp install` and `info` print each operation with its arguments; `wasmcp doctor` prints a `programs:` line and fails when a mapped path is missing or not executable. Every run emits the telemetry event `program.run` with program, operation, duration, exit code and status, without parameter values or output.
 
+### Access Levels of Tools of Other Servers (`~/.wasmcp/config.toml`)
+
+A remote MCP server, Legacy STDIO bridge or A2A agent can say that its tools are read-only. `wasmcp` does not rely on that: without further configuration, these tools count as `mutating`, or as `destructive` if the server says so (ADR 0017). They are therefore not available with `--read-only-mode` and in read-only profiles.
+
+```toml
+[remote_mcp.docs]
+url = "https://docs.example.invalid/mcp"
+trust_annotations = true          # use what the server says
+
+[legacy_stdio.files]
+command = "files-mcp"
+
+[legacy_stdio.files.access_levels] # or set single tools yourself
+read_file = "read_only"
+purge = "destructive"
+```
+
+- `access_levels` uses the tool names of the server, without `tool_prefix` (A2A: skill ids), and goes before `trust_annotations`.
+- At startup, the warning `access_claims_ignored` names the tools whose claim did not count. `access_levels_unmatched` names entries that match no tool.
+- If a profile names such a tool in `enabled_tools` but allows only `read_only`, `wasmcp` does not start, and the error names the tool. One of the two settings solves this.
+- `wasmcp` does not check what a tool of another server really does. Trust only servers you know.
+
 ### Project-Local Configuration (`.wasmcp.toml`)
 
 A repository's `.wasmcp.toml` is treated as untrusted input and validated against installed component manifests before `wasmcp serve`, `wasmcp call`, or `wasmcp list` starts; it is also checked by `wasmcp doctor --workspace <dir>` and `wasmcp validate <dir>/.wasmcp.toml`:
@@ -567,6 +589,8 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 - [ADR 0013 — Tool ABI 0.4.0 Next to 0.3.0 and Strict Secret Handles](docs/adr/0013-tool-abi-0-4-and-strict-secret-handles.md)
 - [ADR 0014 — Operator-Configured Programs as a Host Capability](docs/adr/0014-operator-configured-programs.md)
 - [ADR 0015 — `rustix` for Ending Process Groups](docs/adr/0015-process-group-termination.md)
+- [ADR 0016 — MCP 2026-07-28 Next to 2025-11-25](docs/adr/0016-mcp-2026-07-28-dual-era.md)
+- [ADR 0017 — The Operator Decides the Access Level of Tools of Other Servers](docs/adr/0017-access-levels-of-other-servers.md)
 
 ---
 

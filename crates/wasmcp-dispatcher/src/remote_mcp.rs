@@ -11,6 +11,7 @@ use wasmcp_policy::{HostLimits, PolicyError};
 use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata};
 use wasmcp_telemetry::{Redactor, SecretString};
 
+use crate::access::{self, AccessNotices, AccessReview, AccessRules};
 use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body_until};
 use crate::modern::{self, Era, MODERN_PROTOCOL_VERSION, ParamHeader};
 
@@ -57,6 +58,9 @@ pub struct RemoteMcpServerConfig {
     /// Optional ceiling filtering out discovered remote tools above this access level.
     #[serde(default)]
     pub max_access_level: Option<AccessLevel>,
+    /// Whose statements about access levels count (ADR 0017).
+    #[serde(flatten)]
+    pub access: AccessRules,
 }
 
 impl fmt::Debug for RemoteMcpServerConfig {
@@ -72,6 +76,7 @@ impl fmt::Debug for RemoteMcpServerConfig {
             .field("call_timeout_ms", &self.call_timeout_ms)
             .field("max_output_bytes", &self.max_output_bytes)
             .field("max_access_level", &self.max_access_level)
+            .field("access", &self.access)
             .finish()
     }
 }
@@ -124,6 +129,7 @@ pub struct RemoteDiscovery {
     pub tools: Vec<DiscoveredRemoteTool>,
     /// Tools left out because of an invalid `x-mcp-header` annotation: name and reason.
     pub rejected: Vec<(String, String)>,
+    pub access: AccessNotices,
 }
 
 /// Result returned by a proxied remote Streamable HTTP `tools/call`.
@@ -345,6 +351,7 @@ impl RemoteMcpClient {
 
         let mut discovery = RemoteDiscovery::default();
         let mut headers = HashMap::new();
+        let mut review = AccessReview::new(&self.config.access);
         for item in tools_arr {
             let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
                 continue;
@@ -373,14 +380,6 @@ impl RemoteMcpClient {
                 .and_then(|v| serde_json::to_string(v).ok());
 
             let annotations = item.get("annotations");
-            let destructive = annotations
-                .and_then(|a| a.get("destructiveHint"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let read_only = annotations
-                .and_then(|a| a.get("readOnlyHint"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let idempotent = annotations
                 .and_then(|a| a.get("idempotentHint"))
                 .and_then(Value::as_bool)
@@ -390,14 +389,8 @@ impl RemoteMcpClient {
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
 
-            // Conservative default: absent annotations treat remote tools as mutating.
-            let access_level = if destructive {
-                AccessLevel::Destructive
-            } else if read_only {
-                AccessLevel::ReadOnly
-            } else {
-                AccessLevel::Mutating
-            };
+            let claimed = access::claimed_by_annotations(annotations);
+            let access_level = review.level(remote_name, claimed);
 
             if let Some(cap) = self.config.max_access_level
                 && access_level > cap
@@ -429,6 +422,7 @@ impl RemoteMcpClient {
             });
         }
 
+        discovery.access = review.finish();
         if is_modern {
             let _ = self.modern.set(headers);
         }
