@@ -16,6 +16,7 @@
     "docs/adr/0013-tool-abi-0-4-and-strict-secret-handles.md": "1ea1b7c4dc9d4e7f305f6b6e78306f5e6f6eed4809e9f8be4e75c432fbee61d1",
     "docs/adr/0014-operator-configured-programs.md": "0476dc2021ed64ccad8dc145917b17bbbd576b44de4a355f5adb4e735751ead1",
     "docs/adr/0015-process-group-termination.md": "53d1fc7b147eae4fc753446b3ba8f2e0005514ba2a0e8c5af160d40d9b14218d",
-    "docs/adr/0016-mcp-2026-07-28-dual-era.md": "26b8b39c4fd196c55e303a61c808dd742c5f6c017d02085a9bd1a976f0e0896c"
+    "docs/adr/0016-mcp-2026-07-28-dual-era.md": "26b8b39c4fd196c55e303a61c808dd742c5f6c017d02085a9bd1a976f0e0896c",
+    "docs/adr/0017-access-levels-of-other-servers.md": "339498ad9eecd90073eb4afb3b0684783b85d9c97def1bf2a169ece4901e057e"
   }
 }
