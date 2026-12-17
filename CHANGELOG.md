@@ -18,7 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Security
 
 - **Other Servers Cannot Lower Their Access Level (`crates/wasmcp-dispatcher`, ADR 0017):** A server could mark a deleting tool as read-only and so pass read-only mode, profiles and approval. For A2A skills with several tags, the first one decided; now the highest one counts.
-- **Messages to A2A Agents Need the Level of the Skill (`crates/wasmcp-dispatcher`, issue #123):** `a2a_send_message` could run a destructive skill without approval, and reach skills that the profile hides. It now needs the level of the named skill, and refuses hidden and unknown skills.
+- **Messages to A2A Agents Need the Level of the Skill (`crates/wasmcp-dispatcher`, issue #123):** `a2a_send_message` could run a destructive skill without approval, and reach skills that the profile hides. It now needs the level of the named skill, and refuses hidden and unknown skills. If an agent lists the same skill id several times, the highest level counts.
 - **Calls Belong to One Client (`crates/wasmcp-mcp`, `crates/wasmcp-dispatcher`, `crates/wasmcp-runtime`, ADR 0016):**
   - With several HTTP clients on one server, `notifications/cancelled` could stop the call of another client that used the same request id. It now reaches only calls of the same STDIO connection or the same HTTP session.
   - With a scoped session token, a client can no longer use the session of another token: another `_meta.session_id` is refused with `-32602`, and a foreign `Mcp-Session-Id` is answered with `404`.
@@ -29,7 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - A tool that `max_access_level` of its connection now hides is unknown to every profile that names it in `enabled_tools` or `disabled_tools`; such a profile no longer loads.
   - For A2A skills with several level tags, the highest one counts, also with `trust_annotations`.
   - The Agent Card of our A2A gateway and the hints in `tools/list` show the new levels.
-- **Behaviour change:** `a2a_send_message` without `skill` needs the highest level among the skills of the agent, and so does every A2A call that continues a task with `task_id`. If the agent has a destructive skill or its skills are unknown, such a call needs an approval; read-only mode and profiles with a lower `max_access_level` refuse it.
+- **Behaviour change:** `a2a_send_message` without `skill` needs the highest level among the skills of the agent, and so does every A2A call that continues a task with `task_id`. If the agent has a destructive skill or its skills are unknown, such a call needs an approval; read-only mode and profiles with a lower `max_access_level` refuse it. `--shadow` and `require_approval_for` use this level too. `wasmcp call` cannot take an approval, so it can no longer send such messages, except as a dry run.
 - **Behaviour change:** an unknown key in `[remote_mcp.<name>]`, `[legacy_stdio.<name>]` or `[remote_a2a.<name>]` stops the start. Until now it was ignored.
 - `wasmcp-dispatcher`: the configurations of the three server kinds and `RemoteDiscovery` have new public fields, and `A2aClient::discover` returns `A2aDiscovery`.
 - `notifications/tools/list_changed` is sent over STDIO only after `initialize`.

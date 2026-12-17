@@ -1187,7 +1187,9 @@ impl Dispatcher {
                 .map(|entry| &entry.registered.metadata)
                 .filter(|skill| self.profile.as_ref().is_none_or(|p| p.allows_tool(skill)))
                 .ok_or_else(|| {
-                    format!("skill {skill:?} of A2A agent `{server}` is unknown or not permitted")
+                    // The name comes from the caller and ends up in the log.
+                    let name: String = skill.chars().take(64).collect();
+                    format!("skill {name:?} of A2A agent `{server}` is unknown or not permitted")
                 })?;
             level = level.max(allowed.access_level);
         }

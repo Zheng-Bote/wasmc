@@ -616,9 +616,19 @@ impl A2aClient {
         let mut highest = AccessLevel::ReadOnly;
         let mut review =
             AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
+        // A message names only the id, so of several skills with the same id the highest level
+        // counts for all of them.
+        let mut levels: BTreeMap<String, AccessLevel> = BTreeMap::new();
+        for skill in &card.skills {
+            let level = review.level(&skill.id, access::claimed_by_tags(&skill.tags));
+            highest = highest.max(level);
+            levels
+                .entry(skill.id.clone())
+                .and_modify(|known| *known = level.max(*known))
+                .or_insert(level);
+        }
         for skill in card.skills {
-            let access_level = review.level(&skill.id, access::claimed_by_tags(&skill.tags));
-            highest = highest.max(access_level);
+            let access_level = levels.get(&skill.id).copied().unwrap_or(highest);
             if let Some(ceiling) = self.config.max_access_level
                 && access_level > ceiling
             {
@@ -1191,7 +1201,7 @@ fn a2a_skill_input_schema() -> String {
         "required": ["message"],
         "properties": {
             "message": { "type": "string", "description": "Task prompt or instruction for the remote A2A skill" },
-            "task_id": { "type": "string", "description": "Optional existing A2A task identifier to continue" },
+            "task_id": { "type": "string", "description": "Optional existing A2A task identifier to continue; the call then needs the highest level among the skills of the agent" },
             "arguments": { "type": "object", "additionalProperties": true, "description": "Optional structured JSON arguments sent as an A2A DataPart" }
         }
     }))

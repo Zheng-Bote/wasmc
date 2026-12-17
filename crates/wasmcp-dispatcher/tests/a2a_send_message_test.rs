@@ -46,6 +46,15 @@ struct Fixture {
 impl Fixture {
     /// An agent `ops` with these skills (id, tag); `None`: its Agent Card cannot be read.
     async fn new(skills: Option<&[(&str, &str)]>, settings: &str, profile: Option<&str>) -> Self {
+        Self::with(skills, settings, profile, GuardrailConfig::default()).await
+    }
+
+    async fn with(
+        skills: Option<&[(&str, &str)]>,
+        settings: &str,
+        profile: Option<&str>,
+        guardrails: GuardrailConfig,
+    ) -> Self {
         let messages = Arc::new(AtomicUsize::new(0));
         let seen = Arc::clone(&messages);
         let answer = move |Json(body): Json<Value>| async move {
@@ -91,7 +100,7 @@ impl Fixture {
             workspace_config: None,
             host_config: HostConfigFile::parse_toml(&config).expect("config"),
             approval_store: Arc::clone(&approvals),
-            guardrails: GuardrailConfig::default(),
+            guardrails,
             telemetry: telemetry.clone(),
         })
         .await
@@ -289,6 +298,63 @@ fn test_floor_and_dry_runs() {
             let outcome = fx.call("a2a_send_message", arguments, true).await;
             assert_eq!(outcome, Preview);
         }
+    });
+}
+
+// a2a-send-message-level AC-2: of several skills with the same id, the highest level counts for all
+#[test]
+fn test_repeated_skill_id() {
+    block_on(async {
+        let repeated: &[(&str, &str)] = &[("x", "read_only"), ("x", "destructive")];
+        let reversed: &[(&str, &str)] = &[("x", "destructive"), ("x", "read_only")];
+        for skills in [repeated, reversed] {
+            let settings = "max_access_level = \"mutating\"\ntrust_annotations = true";
+            let fx = Fixture::new(Some(skills), settings, None).await;
+            assert_eq!(fx.send(Some("x"), None).await, Denied);
+            assert!(fx.dispatcher.find_tool("ops_x").is_none());
+        }
+    });
+}
+
+// a2a-send-message-level AC-1: the skill is looked up at the addressed agent, by its id
+#[test]
+fn test_skill_of_another_agent() {
+    block_on(async {
+        // The second agent cannot be read, so it offers nothing.
+        let other = "tool_prefix = \"pre\"\n[remote_a2a.other]\nurl = \"http://127.0.0.1:9\"";
+        let fx = Fixture::new(Some(MIXED), other, None).await;
+        assert_eq!(fx.send(Some("fix"), None).await, Sent);
+        assert_eq!(fx.send(Some("nuke"), None).await, Approval);
+        assert_eq!(fx.send(Some("pre_fix"), None).await, Denied);
+        let mut arguments = message(Some("fix"), None);
+        arguments["server"] = json!("other");
+        let outcome = fx.call("a2a_send_message", arguments, false).await;
+        assert_eq!(outcome, Denied);
+    });
+}
+
+// a2a-send-message-level AC-4: shadow mode and require_approval_for use the raised level
+#[test]
+fn test_raised_level_in_shadow_mode_and_profile() {
+    block_on(async {
+        let trust = "trust_annotations = true";
+        let new_task = json!({ "message": "go" });
+        let continued = json!({ "message": "go", "task_id": "t1" });
+
+        let profile = "max_access_level = \"mutating\"\nrequire_approval_for = [\"mutating\"]";
+        let fx = Fixture::new(Some(HARMLESS), trust, Some(profile)).await;
+        assert_eq!(fx.call("ops_look", new_task.clone(), false).await, Sent);
+        let outcome = fx.call("ops_look", continued.clone(), false).await;
+        assert_eq!(outcome, Approval);
+
+        let guardrails = GuardrailConfig {
+            shadow_mode: true,
+            ..GuardrailConfig::default()
+        };
+        let fx = Fixture::with(Some(HARMLESS), trust, None, guardrails).await;
+        assert_eq!(fx.call("ops_look", new_task, false).await, Sent);
+        // Answered locally, as a recorded no-op.
+        assert_eq!(fx.call("ops_look", continued, false).await, Preview);
     });
 }
 

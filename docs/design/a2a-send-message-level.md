@@ -37,6 +37,8 @@ A connection with `max_access_level = "mutating"` does not refuse free text to a
 
 A named skill must be in the catalog for this agent, and the active profile must allow its tool. Otherwise the call ends with a permission error and a `denied` event, also in a dry run.
 
+If the Agent Card lists an id several times, the highest level counts for all of them, so a harmless entry cannot stand for a hidden one.
+
 ## 3. Tests and documentation — AC-6
 
-`crates/wasmcp-dispatcher/tests/a2a_send_message_test.rs` counts what reaches the agent. The description of `a2a_send_message` tells clients about the rule, because `tools/list` can show only one level.
+`crates/wasmcp-dispatcher/tests/a2a_send_message_test.rs` counts what reaches the agent. The descriptions of `a2a_send_message` and of `task_id` tell clients about the rule, because `tools/list` can show only one level.
