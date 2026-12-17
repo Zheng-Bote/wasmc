@@ -30,3 +30,5 @@ The repository describes one consistent release v0.5.0, and the consistency test
 ## Acceptance criteria
 
 - **AC-1:** The release status in `README.md` names the workspace version.
+- **AC-2:** The changelog, the `release:` field of `docs/arc42.md` and the component lockfiles name the workspace version.
+- **AC-3:** The features finished since v0.4.0 are archived and name their release.

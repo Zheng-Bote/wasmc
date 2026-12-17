@@ -10,6 +10,7 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+// release-v0-5-0 AC-2: see release-v0-4-0 AC-1
 // release-v0-4-0 AC-1: CHANGELOG.md has a dated section for the workspace version
 #[test]
 fn test_changelog_has_dated_section_for_version() {
@@ -27,6 +28,7 @@ fn test_changelog_has_dated_section_for_version() {
     );
 }
 
+// release-v0-5-0 AC-2: see release-v0-4-0 AC-2
 // release-v0-4-0 AC-2: the release field of arc42 names the workspace version
 #[test]
 fn test_arc42_release_matches_version() {
@@ -52,6 +54,7 @@ fn test_readme_release_status_matches_version() {
     );
 }
 
+// release-v0-5-0 AC-2: see release-v0-4-0 AC-3
 // release-v0-4-0 AC-3: component lockfiles pin the SDK crates to the workspace version
 #[test]
 fn test_component_lockfiles_match_version() {
@@ -77,6 +80,7 @@ fn test_component_lockfiles_match_version() {
     );
 }
 
+// release-v0-5-0 AC-3: see release-v0-4-0 AC-4
 // release-v0-4-0 AC-4: archived specs are marked archived and name their release
 #[test]
 fn test_archived_specs_name_their_release() {

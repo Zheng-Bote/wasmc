@@ -22,7 +22,7 @@ Implements `docs/prd/release-v0-5-0.md`. No new dependency, no architectural cha
 - The version is a minor one with a breaking change: the HTTP `agy-connect` is removed (ADR 0014).
 - `sdd archive -release v0.5.0` moves `agy-cli-connect`, `no-profile-notice` and `release-v0-4-0` to `docs/archive/`.
 
-## 2. Consistency test — AC-1
+## 2. Consistency test — AC-1, AC-2, AC-3
 
 `crates/wasmcp-mcp/tests/release_consistency_test.rs` also compares the `Release status` line of the README with `CARGO_PKG_VERSION`. The checks of `release-v0-4-0` stay and cover changelog, arc42, lockfiles and archive.
 
