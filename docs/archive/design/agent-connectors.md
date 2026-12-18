@@ -16,7 +16,7 @@ release: v0.2.1
 
 # Tech Spec — Host HTTP Capability & Agent Connectors (`agent-connectors`)
 
-Implements [`docs/prd/agent-connectors.md`](../prd/agent-connectors.md) for Issue #23. [`constitution.md`](../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
+Implements [`docs/prd/agent-connectors.md`](../prd/agent-connectors.md) for Issue #23. [`constitution.md`](../../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
 
 ## Architecture
 

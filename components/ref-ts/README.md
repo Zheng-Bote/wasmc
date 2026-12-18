@@ -14,7 +14,7 @@ Non-Rust **TypeScript** reference component compiled to **WASI Preview 2** (`was
 | Tool | Access Level | Hints | Inputs |
 |---|---|---|---|
 | `ts_inspect_text` | `read_only` | `idempotent` | `{ "text": "<utf8>", "simulate_transient"?: false }` |
-| `ts_format_note` | `mutating` | `supports_dry_run` | `{ "title": "<heading>", "body": "<text>" }` |
+| `ts_format_note` | `mutating` | `idempotent`, `supports_dry_run` | `{ "title": "<heading>", "body": "<text>" }` |
 
 ## Build & Install
 
@@ -24,7 +24,7 @@ Requires Node.js + `npm`:
 npm --prefix components/ref-ts ci
 npm --prefix components/ref-ts run build
 
-wasmcp install components/ref-ts/dist/wasmcp_ref_ts.wasm \
+wasmcp install target/wasm-components/wasmcp_ref_ts.wasm \
   --manifest components/ref-ts/manifest.toml
 ```
 

@@ -14,7 +14,7 @@ release: v0.3.0
 
 # PRD — Isolated Admin & Session API + Ed25519 Component Signing (`v03-admin-api-and-signing`)
 
-Tracks GitHub Issue #32. Delivers Slice 3 (final feature slice) of the `v0.3` Multi-Agent & A2A roadmap from [`docs/requirements.md`](../requirements.md) (§7.1, §10.2, §13.2, §17, §22): an isolated **Admin & Session API** enforcing two-layer authentication (Bearer admin key + short-TTL opaque `session_token`s) and **Ed25519 cryptographic component signing & verification**.
+Tracks GitHub Issue #32. Delivers Slice 3 (final feature slice) of the `v0.3` Multi-Agent & A2A roadmap from [`docs/requirements.md`](../../requirements.md) (§7.1, §10.2, §13.2, §17, §22): an isolated **Admin & Session API** enforcing two-layer authentication (Bearer admin key + short-TTL opaque `session_token`s) and **Ed25519 cryptographic component signing & verification**.
 
 ## Problem
 

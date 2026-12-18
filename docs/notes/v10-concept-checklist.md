@@ -69,7 +69,7 @@ RBAC, tenancy, progressive trust, and OCI distribution all assume authenticated 
 - [ ] **Agent identity:** agent ID, Ed25519 public key, role, capability set, policy set; principals shared with RBAC (§1).
 - [ ] **Capability delegation by attenuation only:** a delegate's effective capabilities are the intersection of the delegated set and its own manifest/profile; token format decided in an ADR.
 - [ ] **Policy rules on tool arguments:** rules may match argument values (e.g. path globs) in addition to tool names; evaluate `cedar-policy` in an ADR.
-- [ ] **Secret handles:** `config.get` returns `none` for manifest `secret_keys`; built-in connectors authenticate via host-inserted secret headers only (ADR 0007).
+- [x] **Secret handles:** `config.get` returns `none` for manifest `secret_keys`; built-in connectors authenticate via host-inserted secret headers only (ADR 0007, ADR 0013; implemented in v0.4.0).
 - [ ] **Local agent mesh (`wasmcpd`):** daemon mode on a user-private Unix socket serving several clients, plus `wasmcp connect` STDIO shim; requires client identity and sessions (ADR 0003).
 - [ ] **Pluggable component verifiers:** Ed25519 key list, Sigstore/cosign for OCI, x509 chain to a corporate CA; `wasmcp verify <artifact>`.
 - [ ] **Uniform capability notation** (`filesystem.read:$WORKSPACE/src`, `postgres.read:crm`) in `wasmcp info`, install prompts, and audit events.

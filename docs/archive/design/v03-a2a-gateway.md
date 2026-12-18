@@ -11,7 +11,7 @@ release: v0.3.0
 
 # Tech Spec — Native A2A Gateway & Host-Managed A2ATool Bridge (`v03-a2a-gateway`)
 
-Implements [`docs/prd/v03-a2a-gateway.md`](../prd/v03-a2a-gateway.md) for Issue #28. [`constitution.md`](../../constitution.md) takes strict precedence; unidirectional layering (`wasmcp-cli` → `wasmcp-mcp` → `wasmcp-dispatcher` → `wasmcp-policy` / `wasmcp-runtime`) is preserved without adding new crates or modifying `wit/`.
+Implements [`docs/prd/v03-a2a-gateway.md`](../prd/v03-a2a-gateway.md) for Issue #28. [`constitution.md`](../../../constitution.md) takes strict precedence; unidirectional layering (`wasmcp-cli` → `wasmcp-mcp` → `wasmcp-dispatcher` → `wasmcp-policy` / `wasmcp-runtime`) is preserved without adding new crates or modifying `wit/`.
 
 ## Architecture
 

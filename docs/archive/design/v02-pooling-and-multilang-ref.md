@@ -14,7 +14,7 @@ release: v0.2.0
 
 # Tech Spec — Optional Instance Pooling & Multi-Language Reference Component (`v02-pooling-and-multilang-ref`)
 
-Implements [`docs/prd/v02-pooling-and-multilang-ref.md`](../prd/v02-pooling-and-multilang-ref.md) for Issue #19. [`constitution.md`](../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
+Implements [`docs/prd/v02-pooling-and-multilang-ref.md`](../prd/v02-pooling-and-multilang-ref.md) for Issue #19. [`constitution.md`](../../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
 
 ## Architecture
 

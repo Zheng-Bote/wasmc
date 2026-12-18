@@ -11,7 +11,7 @@ release: v0.3.1
 
 # Tech Spec — Built-in OpenRouter WASM Connector (`openrouter-connect`)
 
-Implements [`docs/prd/openrouter-connect.md`](../prd/openrouter-connect.md) for Issue #37. [`constitution.md`](../../constitution.md) takes strict precedence; no `wit/` or `crates/wasmcp-runtime` modifications are required.
+Implements [`docs/prd/openrouter-connect.md`](../prd/openrouter-connect.md) for Issue #37. [`constitution.md`](../../../constitution.md) takes strict precedence; no `wit/` or `crates/wasmcp-runtime` modifications are required.
 
 ## Architecture
 

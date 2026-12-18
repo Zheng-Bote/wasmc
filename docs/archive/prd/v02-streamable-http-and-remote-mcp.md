@@ -14,7 +14,7 @@ release: v0.2.0
 
 # PRD — Streamable HTTP Transport, Remote MCP Proxy & Lifecycle Notifications (`v02-streamable-http-and-remote-mcp`)
 
-Tracks GitHub Issue #15. Implements the Streamable HTTP MCP (`2025-11-25`) transport, Remote MCP Server Proxy with discovery resilience, and MCP lifecycle notifications from [`docs/requirements.md`](../requirements.md) §7.1, §7.3, §17, and §22 (v0.2).
+Tracks GitHub Issue #15. Implements the Streamable HTTP MCP (`2025-11-25`) transport, Remote MCP Server Proxy with discovery resilience, and MCP lifecycle notifications from [`docs/requirements.md`](../../requirements.md) §7.1, §7.3, §17, and §22 (v0.2).
 
 ## Problem
 

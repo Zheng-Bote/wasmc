@@ -294,7 +294,7 @@ wasmcp serve [--transport stdio|http] [--host 127.0.0.1] [--port 8080] \
              [--admin-port <port>] [--admin-host 127.0.0.1] [--admin-bearer-token <key>] \
              [--require-session-token] [--profile <name>] [--workspace <dir>] \
              [--read-only-mode] [--shadow] [--pooling] [--pool-size <n>] [--session-id <id>]
-wasmcp call <tool> --input '<json>' [--profile <name>] [--workspace <dir>] \
+wasmcp call <tool> [--input '<json>'] [--profile <name>] [--workspace <dir>] \
             [--dry-run] [--read-only-mode] [--shadow] [--pooling] [--pool-size <n>] \
             [--session-id <id>]
 wasmcp install <component.wasm> [--manifest <manifest.toml>] \
@@ -315,7 +315,7 @@ wasmcp secrets list
 wasmcp secrets rm <name>
 ```
 
-`--mcp-bearer-token` reads `WASMCP_MCP_BEARER_TOKEN`, `--a2a-bearer-token` reads `WASMCP_A2A_BEARER_TOKEN`, and `--admin-bearer-token` reads `WASMCP_ADMIN_BEARER_TOKEN`.
+`--mcp-bearer-token` reads `WASMCP_MCP_BEARER_TOKEN`, `--a2a-bearer-token` reads `WASMCP_A2A_BEARER_TOKEN`, and `--admin-bearer-token` reads `WASMCP_ADMIN_BEARER_TOKEN`. `wasmcp call` defaults `--input` to `{}`; `--manifest` on `install` and `sign` defaults to `<component_stem>.toml` next to the `.wasm` file.
 
 `wasmcp sign` produces `wasmcp-v2` signatures over the binary **and** the canonical manifest (everything except `signature`), so a signed component's capabilities cannot be widened by editing its manifest. Older `wasmcp-v1` signatures (binary only) still install with a deprecation warning while `trusted_keys.toml` sets `require_signed = false`, and are rejected when it sets `require_signed = true`; re-sign them with `wasmcp sign`. A signed component must use a key listed in `trusted_keys.toml` whenever that file lists any key; `require_signed = true` also rejects unsigned components. Independently, a component installed with a `wasmcp-v2` signature is never replaced by an unsigned or v1-signed manifest of the same id unless it is removed first. A change to `trusted_keys.toml` takes effect on the next call, also in a running `wasmcp serve`.
 
@@ -531,10 +531,14 @@ The host runs components of `wasmcp:tool@0.4.0` (`wit/wasmcp-tool.wit`) and the 
 └── docs/
     ├── requirements.md       # Full product vision & requirements specification
     ├── arc42.md              # Architecture documentation (arc42)
-    ├── adr/                  # Architectural Decision Records (0001–0015)
+    ├── docs.json             # Context7 / docs7 navigation index
+    ├── todo_review.md        # 3-stage review pipeline & security-gates process note
+    ├── adr/                  # Architectural Decision Records (0001–0018)
     ├── design/               # Active feature technical specifications
     ├── prd/                  # Active feature PRDs and acceptance criteria
     ├── plans/                # Active implementation plans
+    ├── notes/                # Non-normative planning notes (strategic roadmap, v1.0 checklist)
+    ├── img/                  # Documentation images (e.g. business_context.png)
     └── archive/              # Archived PRDs, Tech Specs, and Plans of released versions
 ```
 

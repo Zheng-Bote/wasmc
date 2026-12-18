@@ -14,7 +14,7 @@ release: v0.1.0
 
 # Tech Spec — MVP Policy, Guardrails, Dispatcher, MCP STDIO Server & CLI (`mvp-policy-and-mcp-server`)
 
-Implements [`docs/prd/mvp-policy-and-mcp-server.md`](../prd/mvp-policy-and-mcp-server.md). [`constitution.md`](../../constitution.md) and ADRs ([0001](../adr/0001-tech-stack-and-workspace-layout.md), [0002](../adr/0002-sandbox-and-capability-isolation.md)) take precedence.
+Implements [`docs/prd/mvp-policy-and-mcp-server.md`](../prd/mvp-policy-and-mcp-server.md). [`constitution.md`](../../../constitution.md) and ADRs ([0001](../../adr/0001-tech-stack-and-workspace-layout.md), [0002](../../adr/0002-sandbox-and-capability-isolation.md)) take precedence.
 
 ## Architecture
 

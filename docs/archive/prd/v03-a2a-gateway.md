@@ -11,7 +11,7 @@ release: v0.3.0
 
 # PRD — Native A2A Gateway & Host-Managed A2ATool Bridge (`v03-a2a-gateway`)
 
-Tracks GitHub Issue #28. Delivers Slice 1 of the `v0.3` Multi-Agent & A2A roadmap from [`docs/requirements.md`](../requirements.md) (§6.2, §7.1, §7.3, §13.2, §14, §22): a native **Agent-to-Agent (A2A)** protocol gateway (`/.well-known/agent-card.json`, JSON-RPC 2.0 + SSE streaming) paired with a host-managed async **A2A client bridge** exposing remote agent skills as `A2ATool` entries and four task-lifecycle tools inside `Dispatcher`.
+Tracks GitHub Issue #28. Delivers Slice 1 of the `v0.3` Multi-Agent & A2A roadmap from [`docs/requirements.md`](../../requirements.md) (§6.2, §7.1, §7.3, §13.2, §14, §22): a native **Agent-to-Agent (A2A)** protocol gateway (`/.well-known/agent-card.json`, JSON-RPC 2.0 + SSE streaming) paired with a host-managed async **A2A client bridge** exposing remote agent skills as `A2ATool` entries and four task-lifecycle tools inside `Dispatcher`.
 
 ## Problem
 

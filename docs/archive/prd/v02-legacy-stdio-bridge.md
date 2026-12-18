@@ -12,7 +12,7 @@ release: v0.2.0
 
 # PRD — Legacy STDIO MCP Wrapper Bridge (`v02-legacy-stdio-bridge`)
 
-Tracks GitHub Issue #17. Implements the optional Legacy STDIO MCP Wrapper Bridge from [`docs/requirements.md`](../requirements.md) §7.3 and §22 (v0.2).
+Tracks GitHub Issue #17. Implements the optional Legacy STDIO MCP Wrapper Bridge from [`docs/requirements.md`](../../requirements.md) §7.3 and §22 (v0.2).
 
 ## Problem
 

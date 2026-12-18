@@ -12,7 +12,7 @@ release: v0.4.0
 
 # Tech Spec — `opencode-connect` for the OpenCode v2.5 HTTP API
 
-Implements [`docs/prd/opencode-connect-v2.md`](../prd/opencode-connect-v2.md). [`constitution.md`](../../constitution.md) takes precedence; nothing here weakens it.
+Implements [`docs/prd/opencode-connect-v2.md`](../prd/opencode-connect-v2.md). [`constitution.md`](../../../constitution.md) takes precedence; nothing here weakens it.
 
 ## Architecture
 

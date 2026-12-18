@@ -12,7 +12,7 @@ release: v0.2.0
 
 # Tech Spec — Legacy STDIO MCP Wrapper Bridge (`v02-legacy-stdio-bridge`)
 
-Implements [`docs/prd/v02-legacy-stdio-bridge.md`](../prd/v02-legacy-stdio-bridge.md) for Issue #17. [`constitution.md`](../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
+Implements [`docs/prd/v02-legacy-stdio-bridge.md`](../prd/v02-legacy-stdio-bridge.md) for Issue #17. [`constitution.md`](../../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
 
 ## Architecture
 

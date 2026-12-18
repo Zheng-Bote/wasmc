@@ -15,7 +15,7 @@ Sandboxed workspace filesystem tool component targeting **WASI Preview 2** (`was
 |---|---|---|---|
 | `read_file` | `read_only` | `idempotent` | `{ "path": "<relative-path>" }` |
 | `list_directory` | `read_only` | `idempotent` | `{ "path"?: "<relative-dir>" }` |
-| `write_file` | `mutating` | `supports_dry_run` | `{ "path": "<relative-path>", "content": "<utf8-text>" }` |
+| `write_file` | `mutating` | `idempotent`, `supports_dry_run` | `{ "path": "<relative-path>", "content": "<utf8-text>" }` |
 
 ## Build & Install
 

@@ -1,5 +1,7 @@
 # Strategic Roadmap — wasmcp as a Local Agent Platform
 
+> **Snapshot:** This is a non-normative snapshot reviewed against v0.4.0; for later releases (v0.5.0, v0.6.0, …) see [CHANGELOG.md](../../CHANGELOG.md).
+
 Non-normative strategy note (like `v10-concept-checklist.md`). It records the long-term direction and maps each strategic idea to its current state, so that only reviewed items are promoted into `docs/requirements.md`, PRDs, and ADRs. Sources: owner notes "Wasmc — Strategische Komponenten-Roadmap" and "PostgreSQL in der wasmcp-Architektur" (2026-12-11), reviewed against v0.4.0 on 2026-12-16.
 
 ## Vision
