@@ -300,6 +300,20 @@ pub struct RegisteredTool {
     pub risk_class: Option<RiskClass>,
 }
 
+/// Whether `FRAME_TOO_LARGE` from a tool of `source` is the host's own measurement: the clients of
+/// remote MCP servers and A2A agents set it when a body exceeds `max_frame_bytes`. Legacy STDIO
+/// bridges report their own frames, and a local component or agent may return any code
+/// (ADR 0011 decision 4).
+fn host_sets_frame_code(source: &ToolSource) -> bool {
+    // Every variant is named, so a new source needs a decision here.
+    match source {
+        ToolSource::RemoteMcp { .. } | ToolSource::RemoteA2a { .. } | ToolSource::A2aLifecycle => {
+            true
+        }
+        ToolSource::LocalWasm | ToolSource::LocalAgent | ToolSource::LegacyStdio { .. } => false,
+    }
+}
+
 /// Whether the host itself guarantees that a dry run of `tool` has no external effect, which is
 /// the only ground on which a dry run may skip the HITL approval (ADR 0010 decision 1). The
 /// tool's own `supports_dry_run` claim is not trusted, except for host-defined lifecycle tools.
@@ -1889,12 +1903,12 @@ impl Dispatcher {
                 }
             };
 
-        // ADR 0011: report oversized peer frames (legacy bridges report their own) and a full
-        // A2A task tracker.
+        // ADR 0011: report oversized peer frames and a full A2A task tracker. Only the clients of
+        // remote MCP servers and A2A agents set FRAME_TOO_LARGE themselves; legacy bridges report
+        // their own, and a local component may return any code, which is not a measurement.
         match &exec_res {
             Err(DispatcherError::Runtime(RuntimeError::Invocation { code, message, .. }))
-                if code == frame::FRAME_TOO_LARGE
-                    && !matches!(entry.source, ToolSource::LegacyStdio { .. }) =>
+                if code == frame::FRAME_TOO_LARGE && host_sets_frame_code(&entry.source) =>
             {
                 self.telemetry.emit(&resource_limit_event(
                     &entry.component_id,
@@ -1978,4 +1992,32 @@ fn random_hex(num_bytes: usize) -> String {
     let mut buf = vec![0u8; num_bytes];
     let _ = getrandom::fill(&mut buf);
     hex::encode(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // guest-frame-limit-event AC-2: FRAME_TOO_LARGE of a local component, a local agent or a Legacy STDIO bridge is not reported after the call
+    #[test]
+    fn only_remote_clients_set_the_frame_code() {
+        let remote_mcp = ToolSource::RemoteMcp {
+            server_name: "s".to_owned(),
+            remote_tool_name: "t".to_owned(),
+        };
+        let legacy = ToolSource::LegacyStdio {
+            server_name: "s".to_owned(),
+            remote_tool_name: "t".to_owned(),
+        };
+        let a2a = ToolSource::RemoteA2a {
+            server_name: "s".to_owned(),
+            skill_id: "k".to_owned(),
+        };
+        assert!(host_sets_frame_code(&remote_mcp));
+        assert!(host_sets_frame_code(&a2a));
+        assert!(host_sets_frame_code(&ToolSource::A2aLifecycle));
+        assert!(!host_sets_frame_code(&ToolSource::LocalWasm));
+        assert!(!host_sets_frame_code(&ToolSource::LocalAgent));
+        assert!(!host_sets_frame_code(&legacy));
+    }
 }
