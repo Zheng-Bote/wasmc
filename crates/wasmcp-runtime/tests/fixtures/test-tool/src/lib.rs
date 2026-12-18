@@ -131,7 +131,7 @@ impl Guest for TestTool {
             ToolInfo {
                 name: "fail_domain".to_owned(),
                 description: "Return a structured domain tool-error with configurable retryable flag".to_owned(),
-                input_schema: r#"{"type":"object","properties":{"retryable":{"type":"boolean"}},"required":["retryable"],"additionalProperties":false}"#.to_owned(),
+                input_schema: r#"{"type":"object","properties":{"retryable":{"type":"boolean"},"code":{"type":"string"}},"required":["retryable"],"additionalProperties":false}"#.to_owned(),
                 output_schema: None,
                 access_level: AccessLevel::Destructive,
                 idempotent: false,
@@ -231,8 +231,11 @@ impl Guest for TestTool {
                     .and_then(|key| config::get(&key))
                     .map(|value| format!(" for {value}"))
                     .unwrap_or_default();
+                // A component may choose any error code, also one the host uses itself.
+                let code =
+                    extract_json_string(&input_json, "code").unwrap_or_else(|| "E_DOMAIN".to_owned());
                 Err(ToolError {
-                    code: "E_DOMAIN".to_owned(),
+                    code,
                     message: format!("simulated domain failure{leaked}"),
                     retryable,
                 })

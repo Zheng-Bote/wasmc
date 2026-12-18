@@ -1889,12 +1889,18 @@ impl Dispatcher {
                 }
             };
 
-        // ADR 0011: report oversized peer frames (legacy bridges report their own) and a full
-        // A2A task tracker.
+        // ADR 0011: report oversized peer frames and a full A2A task tracker. Only the clients of
+        // remote MCP servers and A2A agents set FRAME_TOO_LARGE themselves; legacy bridges report
+        // their own, and a local component may return any code, which is not a measurement.
         match &exec_res {
             Err(DispatcherError::Runtime(RuntimeError::Invocation { code, message, .. }))
                 if code == frame::FRAME_TOO_LARGE
-                    && !matches!(entry.source, ToolSource::LegacyStdio { .. }) =>
+                    && matches!(
+                        entry.source,
+                        ToolSource::RemoteMcp { .. }
+                            | ToolSource::RemoteA2a { .. }
+                            | ToolSource::A2aLifecycle
+                    ) =>
             {
                 self.telemetry.emit(&resource_limit_event(
                     &entry.component_id,

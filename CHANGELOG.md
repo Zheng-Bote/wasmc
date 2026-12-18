@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **Components cannot fake a limit event (`crates/wasmcp-dispatcher`, issue #136):** a local Wasm component or agent that returned an error with code `FRAME_TOO_LARGE` made `wasmcp` emit a false `resource.limit_reached` warning. After a call, the event now comes only for remote MCP and A2A tools, whose clients set that code themselves. The component's error still reaches the client unchanged.
+
 - **A2A agents cannot fake a limit event (`crates/wasmcp-dispatcher`, issue #133):** an A2A agent that answered its Agent Card with an error body naming `max_frame_bytes` made `wasmcp` emit a false `resource.limit_reached` warning. The event now comes from the limit the client recorded, as for remote MCP servers and Legacy STDIO bridges.
 
 ### Changed

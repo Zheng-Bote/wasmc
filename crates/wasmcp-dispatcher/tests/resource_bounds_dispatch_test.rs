@@ -421,6 +421,7 @@ async fn spawn_remote_mcp() -> std::net::SocketAddr {
 }
 
 // host-resource-bounds AC-5: an oversized remote MCP or A2A response fails that call with a structured, non-retryable FRAME_TOO_LARGE error and emits resource.limit_reached
+// guest-frame-limit-event AC-1: remote MCP servers and A2A agents still report a frame limit after a call
 #[test]
 fn test_oversized_remote_responses_fail_the_call() {
     block_on(async {
@@ -464,14 +465,15 @@ fn test_oversized_remote_responses_fail_the_call() {
             );
             assert_eq!(structured["retryable"], false, "{tool}");
         }
-        assert!(
-            f.sink
-                .lines()
-                .iter()
-                .filter(|l| l.contains("resource.limit_reached"))
-                .count()
-                >= 2
-        );
+        let lines = f.sink.lines();
+        for source in ["remote:remote", "a2a:peer"] {
+            assert!(
+                lines.iter().any(|l| l.contains("resource.limit_reached")
+                    && l.contains(&format!("\"component\":\"{source}\""))
+                    && l.contains(&format!("(limit {FRAME})"))),
+                "{source}: {lines:?}"
+            );
+        }
     });
 }
 
