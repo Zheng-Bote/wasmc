@@ -305,10 +305,13 @@ pub struct RegisteredTool {
 /// bridges report their own frames, and a local component or agent may return any code
 /// (ADR 0011 decision 4).
 fn host_sets_frame_code(source: &ToolSource) -> bool {
-    matches!(
-        source,
-        ToolSource::RemoteMcp { .. } | ToolSource::RemoteA2a { .. } | ToolSource::A2aLifecycle
-    )
+    // Every variant is named, so a new source needs a decision here.
+    match source {
+        ToolSource::RemoteMcp { .. } | ToolSource::RemoteA2a { .. } | ToolSource::A2aLifecycle => {
+            true
+        }
+        ToolSource::LocalWasm | ToolSource::LocalAgent | ToolSource::LegacyStdio { .. } => false,
+    }
 }
 
 /// Whether the host itself guarantees that a dry run of `tool` has no external effect, which is

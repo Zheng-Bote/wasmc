@@ -119,8 +119,13 @@ fn test_component_error_code_cannot_fake_a_limit_event() {
             .await
             .expect_err("the component fails");
         match err {
-            DispatcherError::Runtime(RuntimeError::Invocation { code, message, .. }) => {
+            DispatcherError::Runtime(RuntimeError::Invocation {
+                code,
+                message,
+                retryable,
+            }) => {
                 assert_eq!(code, "FRAME_TOO_LARGE");
+                assert!(!retryable);
                 assert!(message.contains("simulated domain failure"), "{message}");
             }
             other => panic!("expected the component error, got {other:?}"),
