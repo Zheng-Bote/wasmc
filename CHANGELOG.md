@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
+MCP `2026-07-28`: `wasmcp serve` speaks the new protocol version next to `2025-11-25`, over STDIO and Streamable HTTP, and talks to other MCP servers in the version they speak. `wasmcp` reads all pages of their tool lists. Security: `wasmtime` 51.0.2 fixes three advisories, other servers can no longer lower the access level of their tools, and calls belong to the client that started them. A Legacy STDIO server that stops reading no longer hangs a call.
+
+**Behaviour changes, please read before updating:** tools of remote MCP servers, Legacy STDIO bridges and A2A agents count as `mutating` unless you trust the server (`trust_annotations`, `access_levels`); read-only modes and profiles may hide them now. `a2a_send_message` needs the level of the skill. An unknown key in a server table stops the start. Details under *Changed*. The tool ABI `wasmcp:tool@0.4.0` and the WIT contracts are unchanged; installed components keep running without a reinstall.
+
 ### Added
 
 - **New `[limits]` keys `max_tool_list_pages` (default 100) and `max_tools_per_server` (default 1000)** for the tool lists of other MCP servers (`crates/wasmcp-policy`, ADR 0018).

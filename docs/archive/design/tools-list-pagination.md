@@ -1,6 +1,6 @@
 ---
 feature: tools-list-pagination
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
@@ -9,6 +9,7 @@ touches:
   - docs/arc42.md
   - README.md
   - CHANGELOG.md
+release: v0.6.0
 ---
 
 # Tech Spec — Read All Pages of tools/list from Other MCP Servers

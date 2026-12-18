@@ -1,11 +1,12 @@
 ---
 feature: stdio-write-timeout
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
   - docs/arc42.md
   - CHANGELOG.md
+release: v0.6.0
 ---
 
 # PRD — Time Limit for Writes to STDIO Servers

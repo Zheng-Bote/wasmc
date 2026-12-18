@@ -1,7 +1,8 @@
 ---
 feature: mcp-modern-clients
-status: active
+status: archived
 archive-after:
+release: v0.6.0
 ---
 
 # Plan — MCP 2026-07-28 to Other MCP Servers

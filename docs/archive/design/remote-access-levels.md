@@ -1,6 +1,6 @@
 ---
 feature: remote-access-levels
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
@@ -10,6 +10,7 @@ touches:
   - docs/arc42.md
   - README.md
   - CHANGELOG.md
+release: v0.6.0
 ---
 
 # Tech Spec — Access Levels of Tools of Other Servers

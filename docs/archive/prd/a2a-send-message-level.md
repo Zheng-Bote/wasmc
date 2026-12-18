@@ -1,6 +1,6 @@
 ---
 feature: a2a-send-message-level
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
@@ -9,6 +9,7 @@ touches:
   - docs/arc42.md
   - README.md
   - CHANGELOG.md
+release: v0.6.0
 ---
 
 # PRD — Access Level of Messages to A2A Agents

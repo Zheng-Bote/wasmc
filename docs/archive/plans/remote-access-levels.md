@@ -1,7 +1,8 @@
 ---
 feature: remote-access-levels
-status: active
+status: archived
 archive-after:
+release: v0.6.0
 ---
 
 # Plan — Access Levels of Tools of Other Servers

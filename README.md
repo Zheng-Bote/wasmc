@@ -12,9 +12,9 @@
 `wasmcp` (`wasmc`) runs MCP tools and local sub-agents as portable `*.wasm` components (WASI Preview 2) in one shared Wasmtime host. It is for developers and operators who run MCP clients or multi-agent setups locally and want capability sandboxing, agent profiles, guardrails, and out-of-band HITL approvals instead of full-privilege OS subprocesses.
 
 > [!NOTE]
-> **Release status:** **Ready now: `v0.5.1`** (2026-12-17) — security fix: external `$ref` addresses in tool schemas are never opened. New since `v0.5.0`: operator-configured programs (`wasmcp:program@0.1.0`, `[programs.<name>]`, ADR 0014 and ADR 0015), `agy-connect` 0.3.0 through the `agy` CLI, and a notice at startup and in `wasmcp doctor` when no agent profile is active. **Breaking:** the HTTP `agy-connect` is removed. Details: [`CHANGELOG.md`](CHANGELOG.md).
+> **Release status:** **Ready now: `v0.6.0`** (2026-12-18) — MCP `2026-07-28` next to `2025-11-25` over STDIO and Streamable HTTP (ADR 0016), all pages of the tool lists of other servers (ADR 0018), and `wasmtime` 51.0.2 with three security fixes. **Behaviour change:** tools of other servers count as `mutating` unless the operator trusts the server (ADR 0017), and an unknown key in a server table stops the start. Details: [`CHANGELOG.md`](CHANGELOG.md).
 >
-> After the update, reinstall the built-in components with `wasmcp install` to get the new connector and Git behaviour.
+> Installed components keep running without a reinstall.
 
 ---
 
@@ -604,6 +604,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Done
 
+- **v0.6.0 (Released):** MCP `2026-07-28` next to `2025-11-25` for `wasmcp serve` over STDIO and Streamable HTTP and for remote MCP servers and Legacy STDIO bridges (`server/discover`, `_meta`, `Mcp-*` headers; ADR 0016; `wasmcp` asks other MCP servers with `server/discover` first and uses `2026-07-28` if they speak it, otherwise `initialize`), calls bound to their client, access levels of tools of other servers decided by the operator (`trust_annotations`, `access_levels`; ADR 0017), `a2a_send_message` with the level of the skill, all pages of `tools/list` within `max_tool_list_pages` and `max_tools_per_server` (ADR 0018), the call timeout for writes to Legacy STDIO servers, serial child starts on macOS, and `wasmtime` 51.0.2.
 - **v0.5.1 (Released):** Security fix: the host never opens files or URLs because of a `$ref` in a tool schema.
 - **v0.5.0 (Released):** Operator-configured programs (`wasmcp:program@0.1.0`, `[[permissions.process.programs]]`, `[programs.<name>]`, `program.run` telemetry; ADR 0014 and ADR 0015) and `agy-connect` 0.3.0 through the `agy` CLI (`agy_ask`, `agy_edit`, `agy_list_models`). The HTTP connector is removed. `wasmcp serve` (`policy.no_profile`) and `wasmcp doctor` show when no agent profile is active (ADR 0006).
 - **v0.4.0 (Released):** Least-privilege `.wasmcp.toml` with manifest `workspace_overridable_keys`, fail-closed non-loopback listeners with `--mcp-bearer-token`, `.cwasm` and manifest digest pinning with manifest-bound `wasmcp-v2` signatures, two-sided HITL decisions with the local out-of-band approval channel (`wasmcp approvals`), the encrypted host secret store (`wasmcp secrets`, `secret:<name>` references), secret handles with tool ABI `wasmcp:tool@0.4.0` next to frozen `0.3.0`, host-enforced dry runs with mode-bound approvals, host resource limits (`[limits]`), component risk classes (`L0`–`L4`), the oMLX connector (`components/omlx-connect`), concrete loopback ports and strict connector base addresses, and the `git` component for cloned, packed and larger repositories with ignore rules. `agy-connect` is deprecated.
@@ -615,7 +616,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Next
 
-- **MCP `2026-07-28` specification migration (issue #68, ADR 0016)** — the STDIO and HTTP servers support `server/discover` and per-request metadata next to `initialize` (unreleased). Over HTTP, the `MCP-Protocol-Version` and `Mcp-*` headers must match the body. `wasmcp` asks other MCP servers with `server/discover` first and uses `2026-07-28` if they speak it, otherwise `initialize`.
+- **A2A frame limits from the structured error (issue #133)** — an A2A agent can no longer cause a false `resource.limit_reached` through an error text.
 
 ### Later
 

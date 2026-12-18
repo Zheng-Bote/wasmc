@@ -1,5 +1,5 @@
 //! Version, changelog, README, architecture documentation and component lockfiles name the
-//! same release (PRDs `release-v0-4-0` and `release-v0-5-0`).
+//! same release (PRDs `release-v0-4-0`, `release-v0-5-0` and `release-v0-6-0`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +10,7 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+// release-v0-6-0 AC-1: see release-v0-4-0 AC-1
 // release-v0-5-0 AC-2: see release-v0-4-0 AC-1
 // release-v0-4-0 AC-1: CHANGELOG.md has a dated section for the workspace version
 #[test]
@@ -28,6 +29,7 @@ fn test_changelog_has_dated_section_for_version() {
     );
 }
 
+// release-v0-6-0 AC-1: see release-v0-4-0 AC-2
 // release-v0-5-0 AC-2: see release-v0-4-0 AC-2
 // release-v0-4-0 AC-2: the release field of arc42 names the workspace version
 #[test]
@@ -40,6 +42,7 @@ fn test_arc42_release_matches_version() {
     assert_eq!(release.trim(), format!("v{VERSION}"));
 }
 
+// release-v0-6-0 AC-1: see release-v0-5-0 AC-1
 // release-v0-5-0 AC-1: the release status of the README names the workspace version
 #[test]
 fn test_readme_release_status_matches_version() {
@@ -54,6 +57,7 @@ fn test_readme_release_status_matches_version() {
     );
 }
 
+// release-v0-6-0 AC-1: see release-v0-4-0 AC-3
 // release-v0-5-0 AC-2: see release-v0-4-0 AC-3
 // release-v0-4-0 AC-3: component lockfiles pin the SDK crates to the workspace version
 #[test]
@@ -80,6 +84,7 @@ fn test_component_lockfiles_match_version() {
     );
 }
 
+// release-v0-6-0 AC-3: see release-v0-4-0 AC-4
 // release-v0-5-0 AC-3: see release-v0-4-0 AC-4
 // release-v0-4-0 AC-4: archived specs are marked archived and name their release
 #[test]

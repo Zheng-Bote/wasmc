@@ -1,6 +1,6 @@
 ---
 feature: parallel-spawn-hang
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-runtime/**
@@ -8,6 +8,7 @@ touches:
   - clippy.toml
   - docs/arc42.md
   - CHANGELOG.md
+release: v0.6.0
 ---
 
 # PRD — Starting Several Servers Must Not Hang

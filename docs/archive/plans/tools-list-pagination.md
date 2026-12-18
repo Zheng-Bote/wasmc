@@ -1,7 +1,8 @@
 ---
 feature: tools-list-pagination
-status: active
+status: archived
 archive-after:
+release: v0.6.0
 ---
 
 # Plan — Read All Pages of tools/list from Other MCP Servers
