@@ -487,10 +487,11 @@ impl LegacyStdioClient {
                                 max_frame_bytes,
                                 exit_reason.clone(),
                             ));
-                            *terminated_out
+                            // The first reason stays: an interrupted write may have come first.
+                            terminated_out
                                 .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                Some(Termination {
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .get_or_insert_with(|| Termination {
                                     code: FRAME_TOO_LARGE,
                                     message: exit_reason.clone(),
                                 });
@@ -1081,6 +1082,63 @@ mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
 
+    /// Answers discovery and appends every line it reads to the file `$OUT`.
+    const RECORDING_SERVER: &str = r#"
+while read -r line; do
+  printf '%s\n' "$line" >> "$OUT"
+  id=${line##*\"id\":}; id=${id%%[,\}]*}
+  case "$line" in
+    *'"initialize"'*) echo '{"jsonrpc":"2.0","id":'$id',"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"s","version":"1"}}}' ;;
+    *'"tools/list"'*) echo '{"jsonrpc":"2.0","id":'$id',"result":{"tools":[{"name":"t","inputSchema":{"type":"object"}}]}}' ;;
+    *'"id"'*) echo '{"jsonrpc":"2.0","id":'$id',"error":{"code":-32601,"message":"unknown"}}' ;;
+  esac
+done
+"#;
+
+    async fn recording_client(out: &std::path::Path) -> Arc<LegacyStdioClient> {
+        let mut config = crate::HostConfigFile::parse_toml("[legacy_stdio.s]\ncommand = \"sh\"")
+            .expect("config")
+            .legacy_stdio
+            .remove("s")
+            .expect("server");
+        config.args = vec!["-c".to_owned(), RECORDING_SERVER.to_owned()];
+        config.env = BTreeMap::from([("OUT".to_owned(), out.to_string_lossy().into_owned())]);
+        let sink = Arc::new(wasmcp_telemetry::BufferSink::new());
+        let (client, _) = LegacyStdioClient::spawn_and_discover("s".to_owned(), config, sink)
+            .await
+            .expect("discovery");
+        client
+    }
+
+    // stdio-write-timeout AC-3: notifications/cancelled is not sent once the response has arrived, and is sent while it is awaited
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_notification_after_the_response() {
+        let dir = tempfile::TempDir::new().expect("dir");
+        let out = dir.path().join("lines");
+        let client = recording_client(&out).await;
+
+        // The reader has taken the waiter for 900: its response arrived.
+        let err = client.abandon("900", 900, Abandoned::TimedOut).await;
+        assert!(matches!(err, RuntimeError::Timeout { .. }), "{err:?}");
+        let (tx, _rx) = oneshot::channel();
+        client.register_pending("901", tx).expect("register");
+        let err = client.abandon("901", 901, Abandoned::Cancelled).await;
+        assert!(matches!(err, RuntimeError::Cancelled(_)), "{err:?}");
+
+        // The server reads in order, so once 901 is there, 900 would be there before it.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let lines = loop {
+            let lines = std::fs::read_to_string(&out).unwrap_or_default();
+            if lines.contains("\"requestId\":901") || Instant::now() > deadline {
+                break lines;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert!(lines.contains("\"requestId\":901"), "{lines}");
+        assert!(!lines.contains("\"requestId\":900"), "{lines}");
+    }
+
     // stdio-write-timeout AC-4: a write dropped in the middle of a frame knows how many bytes it wrote
     #[tokio::test]
     async fn a_dropped_write_counts_its_bytes() {
@@ -1123,5 +1181,28 @@ mod tests {
         let mut buf = vec![0; 64];
         reader.read_exact(&mut buf).await.expect("read");
         assert_eq!(&buf[..6], b"hello\n");
+    }
+    // stdio-write-timeout AC-3: a notification that cannot be written delays the result by at most 500 ms and leaves the bridge usable
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_blocked_notification_is_given_up_after_500_ms() {
+        let dir = tempfile::TempDir::new().expect("dir");
+        let client = recording_client(&dir.path().join("lines")).await;
+        let (tx, _rx) = oneshot::channel();
+        client.register_pending("902", tx).expect("register");
+
+        // Another write holds stdin, as a write into a full pipe would.
+        let stdin = client.stdin.lock().await;
+        let begin = Instant::now();
+        let err = client.abandon("902", 902, Abandoned::TimedOut).await;
+        let elapsed = begin.elapsed();
+        drop(stdin);
+        assert!(matches!(err, RuntimeError::Timeout { .. }), "{err:?}");
+        assert!(elapsed >= CANCEL_NOTIFY_TIMEOUT, "{elapsed:?}");
+        assert!(
+            elapsed < CANCEL_NOTIFY_TIMEOUT + Duration::from_millis(300),
+            "{elapsed:?}"
+        );
+        assert!(client.termination().is_none());
     }
 }

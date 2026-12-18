@@ -147,25 +147,33 @@ fn test_queued_call_ends_on_time() {
     });
 }
 
-// stdio-write-timeout AC-3: with the pipe filling up, notifications/cancelled never delays a result by more than 500 ms
+// stdio-write-timeout AC-3: with the pipe filling up, notifications/cancelled never delays a timed-out or cancelled result by more than 500 ms
 #[test]
 fn test_notification_never_delays_the_result() {
     within(Duration::from_secs(60), async {
         let client = start(100).await;
-        // A small request leaves room for the notification at first; the pipe fills within a
-        // few calls, and then a request or a notification blocks.
-        for _ in 0..200 {
+        // Requests stay above PIPE_BUF (4096 bytes on Linux), so a write into a nearly full
+        // pipe can end in the middle of a frame instead of not starting at all. Until the pipe
+        // is full, each request and its notification fit; every other call is cancelled after
+        // the request went out whole.
+        for i in 0..40 {
+            let cancel = CancellationHandle::new();
+            if i % 2 == 1 {
+                let trigger = cancel.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    trigger.cancel();
+                });
+            }
             let begin = Instant::now();
-            let result = client
-                .call_tool("t", &args(3000), &CancellationHandle::new())
-                .await;
+            let result = client.call_tool("t", &args(6000 + i), &cancel).await;
             let elapsed = begin.elapsed();
             assert!(
                 elapsed < Duration::from_millis(100 + 500 + 300),
                 "{elapsed:?}"
             );
             match result {
-                Err(RuntimeError::Timeout { .. }) => {}
+                Err(RuntimeError::Timeout { .. } | RuntimeError::Cancelled(_)) => {}
                 other => {
                     assert_terminated(other);
                     return;
