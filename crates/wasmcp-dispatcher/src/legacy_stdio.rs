@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 use wasmcp_policy::{HostLimits, PolicyError};
@@ -173,6 +173,73 @@ type PendingMap = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String
 /// How long to wait for the rest of stdout before a process is replaced.
 const STDOUT_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
+/// How long writing `notifications/cancelled` may delay a result, as for remote HTTP servers.
+const CANCEL_NOTIFY_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// Error code of a bridge that the host terminated because a write was interrupted.
+const LEGACY_PROCESS_TERMINATED: &str = "LEGACY_PROCESS_TERMINATED";
+
+/// Why the host terminated a bridge; later calls fail with this non-retryable error.
+#[derive(Clone)]
+struct Termination {
+    code: &'static str,
+    message: String,
+}
+
+/// How a call ended before its response arrived.
+enum Abandoned {
+    Cancelled,
+    TimedOut,
+}
+
+/// Kills the process now, or soon if another task holds the lock.
+fn kill_child(child: &Arc<tokio::sync::Mutex<Child>>) {
+    if let Ok(mut child) = child.try_lock() {
+        let _ = child.start_kill();
+    } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let child = Arc::clone(child);
+        handle.spawn(async move {
+            let _ = child.lock().await.start_kill();
+        });
+    }
+}
+
+/// Writes `frame` and counts the bytes written in `written`, also if the future is dropped:
+/// `write` is cancel-safe, so a dropped attempt wrote nothing.
+async fn write_frame<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    frame: &[u8],
+    written: &mut usize,
+) -> std::io::Result<()> {
+    while *written < frame.len() {
+        let n = writer.write(&frame[*written..]).await?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        *written += n;
+    }
+    writer.flush().await
+}
+
+/// Terminates the bridge if a write ends after its first byte and before its last one, so the
+/// next request never follows half a frame (issue #122).
+struct WriteGuard<'a> {
+    client: &'a LegacyStdioClient,
+    len: usize,
+    written: usize,
+}
+
+impl Drop for WriteGuard<'_> {
+    fn drop(&mut self) {
+        if self.written > 0 && self.written < self.len {
+            self.client.terminate(format!(
+                "legacy STDIO bridge `{}` terminated: a write was interrupted after {} of {} bytes",
+                self.client.name, self.written, self.len
+            ));
+        }
+    }
+}
+
 /// Managed async JSON-RPC 2.0 client wrapping a legacy STDIO MCP server subprocess.
 pub struct LegacyStdioClient {
     name: String,
@@ -180,7 +247,7 @@ pub struct LegacyStdioClient {
     /// Killed when the client is dropped; shared with the stdout reader, which kills it on an oversized frame (ADR 0011).
     child: Arc<tokio::sync::Mutex<Child>>,
     /// Why the bridge was terminated by the host, if it was.
-    terminated: Arc<Mutex<Option<String>>>,
+    terminated: Arc<Mutex<Option<Termination>>>,
     stdin: tokio::sync::Mutex<ChildStdin>,
     pending: PendingMap,
     next_id: AtomicU64,
@@ -194,10 +261,7 @@ pub struct LegacyStdioClient {
 /// `kill_on_drop` alone would leave it running.
 impl Drop for LegacyStdioClient {
     fn drop(&mut self) {
-        // If the lock is taken, the reader is killing the process already.
-        if let Ok(mut child) = self.child.try_lock() {
-            let _ = child.start_kill();
-        }
+        kill_child(&self.child);
     }
 }
 
@@ -350,7 +414,7 @@ impl LegacyStdioClient {
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let exited = Arc::new(AtomicBool::new(false));
         let child = Arc::new(tokio::sync::Mutex::new(child));
-        let terminated: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let terminated: Arc<Mutex<Option<Termination>>> = Arc::new(Mutex::new(None));
 
         // Background stderr drain -> structured redacted `guest.log` telemetry.
         {
@@ -426,7 +490,10 @@ impl LegacyStdioClient {
                             *terminated_out
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                                Some(exit_reason.clone());
+                                Some(Termination {
+                                    code: FRAME_TOO_LARGE,
+                                    message: exit_reason.clone(),
+                                });
                             let _ = child_out.lock().await.start_kill();
                             break;
                         }
@@ -550,30 +617,42 @@ impl LegacyStdioClient {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if self.exited.load(Ordering::SeqCst) {
-            return Err(self
-                .terminated
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-                .unwrap_or_else(|| {
-                    format!("legacy STDIO bridge `{}` is no longer running", self.name)
-                }));
+            return Err(self.termination().map_or_else(
+                || format!("legacy STDIO bridge `{}` is no longer running", self.name),
+                |t| t.message,
+            ));
         }
         pending.insert(key.to_owned(), tx);
         Ok(())
     }
 
-    /// The non-retryable `FRAME_TOO_LARGE` error if the host terminated this bridge.
-    fn terminated_error(&self) -> Option<RuntimeError> {
+    fn termination(&self) -> Option<Termination> {
         self.terminated
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
-            .map(|message| RuntimeError::Invocation {
-                code: FRAME_TOO_LARGE.to_owned(),
+    }
+
+    /// The non-retryable error (`FRAME_TOO_LARGE` or `LEGACY_PROCESS_TERMINATED`) if the host
+    /// terminated this bridge.
+    fn terminated_error(&self) -> Option<RuntimeError> {
+        self.termination().map(|t| RuntimeError::Invocation {
+            code: t.code.to_owned(),
+            message: t.message,
+            retryable: false,
+        })
+    }
+
+    /// Records why the bridge ends, unless an earlier reason exists, and kills the process.
+    fn terminate(&self, message: String) {
+        self.terminated
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert(Termination {
+                code: LEGACY_PROCESS_TERMINATED,
                 message,
-                retryable: false,
-            })
+            });
+        kill_child(&self.child);
     }
 
     /// Asks with `server/discover` which version the server speaks, then reads its tools.
@@ -743,6 +822,9 @@ impl LegacyStdioClient {
             });
         }
 
+        // One deadline for the lock on stdin, the write and the response (issue #122).
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(self.config.call_timeout_ms);
         let req_id_num = self.next_id.fetch_add(1, Ordering::SeqCst);
         let req_id_key = req_id_num.to_string();
         let (tx, rx) = oneshot::channel();
@@ -765,40 +847,39 @@ impl LegacyStdioClient {
                 "arguments": arguments
             }))
         });
-        if let Err(err) = self.write_json_line(&payload).await {
-            self.pending
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&req_id_key);
-            if let Some(terminated) = self.terminated_error() {
-                return Err(terminated);
+        let written = tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(Abandoned::Cancelled),
+            res = tokio::time::timeout_at(deadline, self.write_json_line(&payload)) => {
+                res.map_err(|_| Abandoned::TimedOut)
             }
-            return Err(RuntimeError::Invocation {
-                code: "LEGACY_PROCESS_EXITED".to_owned(),
-                message: redactor.redact_str(&err),
-                retryable: true,
-            });
+        };
+        match written {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                self.forget(&req_id_key);
+                if let Some(terminated) = self.terminated_error() {
+                    return Err(terminated);
+                }
+                return Err(RuntimeError::Invocation {
+                    code: "LEGACY_PROCESS_EXITED".to_owned(),
+                    message: redactor.redact_str(&err),
+                    retryable: true,
+                });
+            }
+            // The request did not reach the server whole, so there is nothing to cancel.
+            Err(abandoned) => {
+                self.forget(&req_id_key);
+                return Err(self.abandoned_error(abandoned));
+            }
         }
 
-        let timeout = Duration::from_millis(self.config.call_timeout_ms);
         let response = tokio::select! {
             biased;
             () = cancel.cancelled() => {
-                self.pending
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .remove(&req_id_key);
-                let _ = self
-                    .send_notification(
-                        "notifications/cancelled",
-                        Some(json!({ "requestId": req_id_num })),
-                    )
-                    .await;
-                return Err(RuntimeError::Cancelled(
-                    "legacy STDIO invocation cancelled by client".to_owned(),
-                ));
+                return Err(self.abandon(&req_id_key, req_id_num, Abandoned::Cancelled).await);
             }
-            timed = tokio::time::timeout(timeout, rx) => {
+            timed = tokio::time::timeout_at(deadline, rx) => {
                 match timed {
                     Ok(Ok(Ok(val))) => val,
                     Ok(Ok(Err(msg))) => {
@@ -819,19 +900,7 @@ impl LegacyStdioClient {
                         });
                     }
                     Err(_) => {
-                        self.pending
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .remove(&req_id_key);
-                        let _ = self
-                            .send_notification(
-                                "notifications/cancelled",
-                                Some(json!({ "requestId": req_id_num })),
-                            )
-                            .await;
-                        return Err(RuntimeError::Timeout {
-                            timeout_ms: self.config.call_timeout_ms,
-                        });
+                        return Err(self.abandon(&req_id_key, req_id_num, Abandoned::TimedOut).await);
                     }
                 }
             }
@@ -914,19 +983,64 @@ impl LegacyStdioClient {
         self.write_json_line(&payload).await
     }
 
+    /// Removes the waiter for `key`; returns whether it was still there, that is, whether the
+    /// response has not arrived.
+    fn forget(&self, key: &str) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(key)
+            .is_some()
+    }
+
+    fn abandoned_error(&self, abandoned: Abandoned) -> RuntimeError {
+        match abandoned {
+            Abandoned::Cancelled => {
+                RuntimeError::Cancelled("legacy STDIO invocation cancelled by client".to_owned())
+            }
+            Abandoned::TimedOut => RuntimeError::Timeout {
+                timeout_ms: self.config.call_timeout_ms,
+            },
+        }
+    }
+
+    /// Gives up a request that the server received: tells it with `notifications/cancelled`,
+    /// for at most [`CANCEL_NOTIFY_TIMEOUT`], unless the response has arrived already.
+    async fn abandon(&self, key: &str, request_id: u64, abandoned: Abandoned) -> RuntimeError {
+        if self.forget(key) {
+            let _ = tokio::time::timeout(
+                CANCEL_NOTIFY_TIMEOUT,
+                self.send_notification(
+                    "notifications/cancelled",
+                    Some(json!({ "requestId": request_id })),
+                ),
+            )
+            .await;
+        }
+        self.abandoned_error(abandoned)
+    }
+
+    /// Writes one frame. The future may be dropped at any point; see [`WriteGuard`].
     async fn write_json_line(&self, value: &Value) -> Result<(), String> {
         let mut line =
-            serde_json::to_string(value).map_err(|e| format!("JSON serialization error: {e}"))?;
-        line.push('\n');
+            serde_json::to_vec(value).map_err(|e| format!("JSON serialization error: {e}"))?;
+        line.push(b'\n');
+        if let Some(t) = self.termination() {
+            return Err(t.message);
+        }
         let mut stdin = self.stdin.lock().await;
-        stdin
-            .write_all(line.as_bytes())
+        // The write before this one may have been interrupted while this one waited.
+        if let Some(t) = self.termination() {
+            return Err(t.message);
+        }
+        let mut guard = WriteGuard {
+            client: self,
+            len: line.len(),
+            written: 0,
+        };
+        write_frame(&mut *stdin, &line, &mut guard.written)
             .await
-            .map_err(|e| format!("failed writing to legacy STDIO stdin: {e}"))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|e| format!("failed flushing legacy STDIO stdin: {e}"))
+            .map_err(|e| format!("failed writing to legacy STDIO stdin: {e}"))
     }
 }
 
@@ -960,4 +1074,54 @@ fn extract_mcp_result_text(result: &Value) -> String {
         return serde_json::to_string(structured).unwrap_or_else(|_| "{}".to_owned());
     }
     serde_json::to_string(result).unwrap_or_else(|_| "{}".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    // stdio-write-timeout AC-4: a write dropped in the middle of a frame knows how many bytes it wrote
+    #[tokio::test]
+    async fn a_dropped_write_counts_its_bytes() {
+        let (mut writer, _reader) = tokio::io::duplex(64);
+        let frame = vec![b'x'; 1000];
+        let mut written = 0;
+        let res = tokio::time::timeout(
+            Duration::from_millis(50),
+            write_frame(&mut writer, &frame, &mut written),
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(written, 64);
+    }
+
+    // stdio-write-timeout AC-4: a frame that fits is written whole, and a dropped wait for room writes nothing
+    #[tokio::test]
+    async fn a_frame_that_fits_is_written_whole() {
+        let (mut writer, mut reader) = tokio::io::duplex(64);
+        let mut written = 0;
+        write_frame(&mut writer, b"hello\n", &mut written)
+            .await
+            .expect("write");
+        assert_eq!(written, 6);
+
+        let full = vec![b'y'; 58];
+        let mut written_full = 0;
+        write_frame(&mut writer, &full, &mut written_full)
+            .await
+            .expect("fill");
+        let mut blocked = 0;
+        let res = tokio::time::timeout(
+            Duration::from_millis(50),
+            write_frame(&mut writer, b"z\n", &mut blocked),
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(blocked, 0);
+
+        let mut buf = vec![0; 64];
+        reader.read_exact(&mut buf).await.expect("read");
+        assert_eq!(&buf[..6], b"hello\n");
+    }
 }
