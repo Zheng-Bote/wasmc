@@ -23,7 +23,7 @@ When `Registry::open` creates a missing root directory on Unix, it sets mode `07
 | `registry.lock.guard` | file (lock) | created on lock write | empty | advisory exclusive lock | Serializes concurrent `install`, `remove`, and digest re-pinning. |
 | `trusted_keys.toml` | file (TOML) | optional | absent (`require_signed = false`) | valid 64-hex Ed25519 keys | Trusted component signer policy. |
 | `secrets.wcfg` | file (binary `WCFG`) | optional | absent | mode `0600`; Unix check `mode & 0o177 == 0`; `<= 1 MiB` | AES-256-GCM encrypted secret store. |
-| `secrets.key` | file (text) | optional | absent | mode `0600`; Unix check `mode & 0o177 == 0`; regular file, not symlink, `<= 256` bytes, 64 hex chars | Default master key file (overridable via `[secrets] key_file` or `WASMCP_SECRETS_KEY`). |
+| `secrets.key` | file (text) | optional | absent | mode `0600`; Unix check `mode & 0o177 == 0` (registry/`doctor` check), `mode & 0o077 == 0` when unlocking via `read_key_file`; regular file, not symlink, `<= 256` bytes, 64 hex chars | Default master key file (overridable via `[secrets] key_file` or `WASMCP_SECRETS_KEY`). |
 | `secrets.lock` | file (lock) | created on secret write | empty | mode `0600`; advisory exclusive lock | Serializes `wasmcp secrets init/set/rm`. Transient `secrets.wcfg.tmp-<16-hex>` files are renamed atomically over `secrets.wcfg`. |
 | `tools/<id>.wasm` | file (binary) | per installed component | — | mode `0600` (atomic write) | Copied component binary. Verified against `registry.lock` `sha256` before loading. |
 | `manifests/<id>.toml` | file (TOML) | per installed component | — | mode `0600` (atomic write) | Effective stored manifest (including `--allow-outbound` and `--db-mode` overrides). Verified against `manifest_sha256`. |
@@ -62,7 +62,7 @@ Current `REGISTRY_LOCK_VERSION` is `1`. Other versions are rejected.
 | `cwasm_file` | string | yes | — | relative path | `cache/<id>-<sha16>.cwasm`. |
 | `engine_fingerprint` | string | yes | — | hex string | Fingerprint of the Wasmtime engine that compiled `cwasm_file`. |
 | `cwasm_sha256` | string | no | none | 64 lowercase hex chars | SHA-256 of `cwasm_file` (`None` for legacy v0.3 entries; pinned on first load). |
-| `manifest_sha256` | string | no | none | 64 lowercase hex chars | Canonical SHA-256 of the stored effective manifest (`signature` excluded, compact sorted-key JSON). |
+| `manifest_sha256` | string | no | none | 64 lowercase hex chars | Canonical SHA-256 of the stored effective manifest (`signature` excluded, compact sorted-key JSON; `None` for legacy v0.3 entries, pinned on first load). |
 | `signed_manifest_sha256` | string | no | none | 64 lowercase hex chars | Canonical SHA-256 of the publisher-signed manifest before install-time overrides (`wasmcp-v2` only). |
 | `tools` | array of `ToolMetadata` | no | `[]` | — | Cached `get-tools()` metadata after `tool_overrides` (`name`, `description`, `input_schema`, optional `output_schema`, `access_level`, `idempotent`, `open_world`, `supports_dry_run`, `requires_approval`). |
 

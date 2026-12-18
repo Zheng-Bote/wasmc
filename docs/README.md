@@ -4,11 +4,11 @@ Documentation is organized using the four Diátaxis quadrants plus project gover
 
 ## Tutorials
 
-*Coming in part 3.*
+Planned: step-by-step introductory tutorials.
 
 ## How-to guides
 
-*Coming in part 3.*
+Planned: task-focused how-to guides.
 
 ## Reference
 

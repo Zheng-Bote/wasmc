@@ -30,7 +30,7 @@ Proxies a remote Streamable HTTP MCP server. `<name>` (trimmed) must not be empt
 
 ## `[legacy_stdio.<name>]` (`LegacyStdioServerConfig`)
 
-Spawns a host-authorized STDIO MCP subprocess directly (no shell interpolation). `<name>` (trimmed) must not be empty.
+Spawns a host-authorized STDIO MCP subprocess directly (no shell interpolation). `<name>` (trimmed) must not be empty. Probes `server/discover` for MCP `2026-07-28` (up to half of `discovery_timeout_ms`); falls back to `initialize` with protocol version `2025-11-25` (restarting the subprocess once if it exits or closes the pipe during the probe without being terminated by the host).
 
 | key | type | required | default | range/validation | notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -49,7 +49,7 @@ Spawns a host-authorized STDIO MCP subprocess directly (no shell interpolation).
 | `access_levels` | table of `string = enum` | no | `{}` | values: `read_only`, `mutating`, `destructive` | Keyed by the server's **unprefixed** tool name. Highest precedence. |
 | `enabled` | boolean | no | `true` | `true`, `false` | When `false`, the bridge is not spawned or discovered. |
 
-**Child environment:** Cleared via `env_clear()`, then populated in order with: host `PATH` (if set), each present variable in `inherit_env`, `env`, and `secrets`. `stdin`/`stdout`/`stderr` are piped and `kill_on_drop(true)` is set. If a `stdout` frame exceeds `limits.max_frame_bytes` or a write is interrupted mid-frame, the bridge is terminated (later calls fail with non-retryable `LEGACY_PROCESS_TERMINATED`). Component ID is `legacy:<name>`.
+**Child environment:** Cleared via `env_clear()`, then populated in order with: host `PATH` (if set), each present variable in `inherit_env`, `env`, and `secrets`. `stdin`/`stdout`/`stderr` are piped and `kill_on_drop(true)` is set. If a `stdout` frame exceeds `limits.max_frame_bytes`, the bridge is terminated and later calls fail with non-retryable `FRAME_TOO_LARGE`; if a write is interrupted mid-frame, the bridge is terminated and later calls fail with non-retryable `LEGACY_PROCESS_TERMINATED` (if both occur, the first recorded reason stays). Component ID is `legacy:<name>`.
 
 ---
 
@@ -140,16 +140,17 @@ Applies to `tools/list` responses from `remote_mcp` and `legacy_stdio`. Controll
 
 Registered automatically under component ID `a2a:bridge` whenever `[remote_a2a]` has at least one valid entry in `config.toml` (even if peer discovery fails). All four use `additionalProperties: false` on their top-level input objects and default execution limits tightened by `.wasmcp.toml`.
 
-| key | type | required | default | range/validation | notes |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `a2a_list_tasks` | tool | — | — | `server?` (string), `state?` (string) | `read_only`, `idempotent=true`, `open_world=false`, `supports_dry_run=false`. Lists tasks tracked by the host bridge. |
-| `a2a_task_status` | tool | — | — | `server` (string, req), `task_id` (string, req) | `read_only`, `idempotent=true`, `open_world=true`, `supports_dry_run=false`. Calls `tasks/get`. |
-| `a2a_send_message` | tool | — | — | `server` (string, req), `message` (string, req), `skill?` (string), `task_id?` (string), `arguments?` (object) | Base `mutating`, `idempotent=false`, `open_world=true`, `supports_dry_run=true`. Calls `message/send`. |
-| `a2a_cancel_task` | tool | — | — | `server` (string, req), `task_id` (string, req) | `mutating`, `idempotent=true`, `open_world=true`, `supports_dry_run=true`. Calls `tasks/cancel`. |
+| tool | parameters | access level & metadata | notes |
+| :--- | :--- | :--- | :--- |
+| `a2a_list_tasks` | `server?` (string), `state?` (string) | `read_only`, `idempotent=true`, `open_world=false`, `supports_dry_run=false` | Lists tasks tracked by the host bridge. |
+| `a2a_task_status` | `server` (string, req), `task_id` (string, req) | `read_only`, `idempotent=true`, `open_world=true`, `supports_dry_run=false` | Calls `tasks/get`. |
+| `a2a_send_message` | `server` (string, req), `message` (string, req), `skill?` (string), `task_id?` (string), `arguments?` (object) | Base `mutating`, `idempotent=false`, `open_world=true`, `supports_dry_run=true` | Calls `message/send`. |
+| `a2a_cancel_task` | `server` (string, req), `task_id` (string, req) | `mutating`, `idempotent=true`, `open_world=true`, `supports_dry_run=true` | Calls `tasks/cancel`. |
 
 **Dynamic access-level elevation (`for_a2a_target`):**
 - `a2a_send_message` with `skill` (non-blank): requires that the skill exists in the catalog and is allowed by the active profile; raises the effective access level to `max(base, skill.access_level)`.
 - `a2a_send_message` without `skill` (free text) or any `RemoteA2a` / `a2a_send_message` call with a non-blank `task_id`: raises the effective access level to `max(base, highest_skill_level_of_server)` (or `destructive` if the peer was not discovered).
+- When both `skill` and `task_id` are supplied to `a2a_send_message`, both rules apply: `max(base, skill.access_level, highest_skill_level_of_server)`.
 
 ## Example
 

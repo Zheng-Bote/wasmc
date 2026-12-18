@@ -29,7 +29,7 @@ Maps string config keys to string values (`SecretString` in memory) for componen
 
 - Only keys declared in the component manifest's `required_keys` or `optional_keys` are exposed to the component.
 - Keys listed in the manifest's `[config] workspace_overridable_keys` may be overridden by `.wasmcp.toml` (workspace value replaces host value for that invocation).
-- Keys listed in the manifest's `[config] secret_keys` cannot be read via `wasmcp:config/get` on `wasmcp:tool@0.4.0` components (the host inserts them into outbound requests instead). Older ABI components reading a `secret_keys` entry emit `WARN` `security.secret_read_deprecated` once per key.
+- Keys listed in the manifest's `[config] secret_keys` cannot be read via `wasmcp:config/get` on `wasmcp:tool@0.4.0` components (the host inserts them into outbound requests instead). Older ABI components reading a `secret_keys` entry emit `WARN` `security.secret_read_deprecated` once per key per invocation (for `wasmcp:tool@0.3.0` and `wasmcp:agent@0.2.0`).
 - Keys ending in `_mode`, `_address`, `_host`, `_port`, or `_model` are plain config keys (`is_plain_config_key`): their values are not treated as secrets for redaction and may **not** hold `secret:<name>` references. All other keys (including `*_url`) may hold `secret:<name>`.
 
 ---
@@ -80,7 +80,7 @@ Existing entries are never evicted except in `shadow_records`. Every limit refus
 - `max_frame_bytes`:
   - Inbound STDIO transport: discards the rest of the line, emits `resource.limit_reached` (`component = "stdio"`), and responds with JSON-RPC parse error `-32700`.
   - `remote_mcp` / `remote_a2a`: drops the response and returns non-retryable `InvocationError` with `code = "FRAME_TOO_LARGE"` (or skips discovery if hit during startup).
-  - `legacy_stdio`: oversized `stderr` line is truncated with ` [truncated]`; oversized `stdout` line terminates the bridge subprocess.
+  - `legacy_stdio`: oversized `stderr` line is truncated with ` [truncated]`; oversized `stdout` line terminates the bridge subprocess (failing subsequent calls with `FRAME_TOO_LARGE`; both emit `resource.limit_reached`).
 - `max_tool_list_pages` / `max_tools_per_server`: stops discovery for that server, emits `resource.limit_reached`, and skips the server at startup. A `nextCursor` on page `max_tool_list_pages` fails before the next page is requested.
 
 ---
@@ -128,9 +128,9 @@ key_file = "/etc/wasmcp/secrets.key"
 max_pending_approvals = 256
 max_frame_bytes = 8388608
 
-[components.github]
-github_token = "secret:github_pat"
-github_host = "api.github.com"
+[components.openrouter-connect]
+openrouter_api_key = "secret:openrouter_api_key"
+openrouter_base_url = "https://openrouter.ai/api/v1"
 
 [programs.formatter]
 path = "/usr/local/bin/fmt-tool"

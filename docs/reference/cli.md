@@ -38,7 +38,7 @@ wasmcp serve [OPTIONS]
 | `--read-only-mode` | flag | no | `false` | boolean | Global kill switch blocking `mutating` and `destructive` tools. |
 | `--shadow` | flag | no | `false` | boolean | Intercepts `mutating` and `destructive` tools as recorded no-ops. |
 | `--pooling` | flag | no | `false` | boolean | Enables Wasmtime instance pooling allocator (fresh-`Store` isolation preserved). |
-| `--pool-size <POOL_SIZE>` | integer (`u32`) | no | `16` (when pooling enabled) | `>= 1` | Implies `--pooling`. Other `PoolingConfig` defaults: `64` MiB/instance, `4` memories/instance, `100000` table elements. |
+| `--pool-size <POOL_SIZE>` | integer (`u32`) | no | `16` (when pooling enabled) | `>= 1` | Implies `--pooling`. Other `PoolingConfig` defaults: `64` MiB/instance, `4` memories/instance, `8` tables/instance, `100000` table elements. |
 | `--session-id <SESSION_ID>` | string | no | none | any string | Explicit MCP session identifier propagated on `stdio` transport. |
 | `--a2a-port <A2A_PORT>` | integer (`u16`) | no | none | `0..=65535` | Enables native A2A Gateway (`/.well-known/agent-card.json` + JSON-RPC 2.0 / SSE). |
 | `--a2a-host <A2A_HOST>` | string (IP) | no | `127.0.0.1` | valid IPv4/IPv6 `IpAddr` | Used when `--a2a-port` is set. |
@@ -52,7 +52,7 @@ wasmcp serve [OPTIONS]
 | `--mcp-bearer-token <MCP_BEARER_TOKEN>` | string | no | none | whitespace-only treated as unset | Env binding: `WASMCP_MCP_BEARER_TOKEN`. Static Bearer token required on `--transport http` requests. |
 | `--insecure-bind` | flag | no | `false` | boolean | Allows non-loopback MCP HTTP / A2A listeners without auth; emits `WARN` `security.insecure_bind` per overridden listener. |
 
-**Exposure checks (fail-closed before startup):** Loopback addresses (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.1`) are accepted without authentication. Non-loopback binds are refused unless authenticated or `--insecure-bind` is passed:
+**Exposure checks (fail-closed before startup):** Loopback addresses (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/104`) are accepted without authentication. Non-loopback binds are refused unless authenticated or `--insecure-bind` is passed:
 - MCP HTTP is considered authenticated when `--mcp-bearer-token` or `--require-session-token` is set.
 - A2A Gateway is considered authenticated by the exposure check when `--a2a-bearer-token` is set (passing only `--require-session-token` attaches the session store to the gateway, but does not satisfy the non-loopback exposure check without `--a2a-bearer-token` or `--insecure-bind`).
 - Admin API always requires `--admin-bearer-token` when `--admin-port` is set.
@@ -109,7 +109,7 @@ wasmcp install [OPTIONS] <COMPONENT>
 
 **Output format:**
 - `stdout`:
-  - `installed component `<id>` v<version> (sha256: <hex>, <n> tools)` (with `; `-joined `extra outbound: ...` and/or `db modes: ...` appended when overrides are given).
+  - ``installed component `<id>` v<version> (sha256: <hex>, <n> tools)`` (with `; `-joined `extra outbound: ...` and/or `db modes: ...` appended when overrides are given).
   - `risk: <RiskAssessment>`
   - If the manifest declares `[[permissions.process.programs]]`, one `program:   <name> (<state>)` line plus `  - <operation>: <args_json>[ stdin={<param>}]` lines.
 - `stderr`: warning line if the component uses a deprecated `wasmcp-v1` signature.
@@ -128,7 +128,7 @@ wasmcp remove <COMPONENT_ID>
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `<COMPONENT_ID>` | string (arg) | yes | — | must be installed | Fails with exit code `1` if not installed. |
 
-**Output format:** `removed component `<component_id>`` on `stdout`. See [wasmcp-home.md](wasmcp-home.md) for what files are deleted versus retained.
+**Output format:** `` removed component `<component_id>` `` on `stdout`. See [wasmcp-home.md](wasmcp-home.md) for what files are deleted versus retained.
 
 ---
 
@@ -143,13 +143,13 @@ wasmcp list [OPTIONS]
 | key | type | required | default | range/validation | notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `--profile <PROFILE>` | string | no | none | must exist in `<registry>/profiles/*.toml` | Overrides host and workspace `default_profile`. |
-| `--workspace <WORKSPACE>` | path | no | none | directory path | Used for `.wasmcp.toml` `default_profile`. |
+| `--workspace <WORKSPACE>` | path | no | none | directory path | Used for `.wasmcp.toml` validation (fail-closed) and `default_profile`. |
 
 **Output format:** `stdout` prints `no tools available` when empty, or one tab-separated line per tool:
 ```text
 <tool_name>\t<component_id>\t[<access_level>]\t<risk_class_or_->\t<description>
 ```
-Remote servers have `-` as `risk_class`.
+Local components show their computed risk class (L0–L4), legacy STDIO bridges show L4, and remote MCP/A2A servers and A2A lifecycle tools show `-`.
 
 ---
 
@@ -227,9 +227,9 @@ wasmcp doctor [OPTIONS]
 3. `secrets:  ok (<n> references resolved)` — also verifies `[secrets] key_file` via `read_key_file` if set.
 4. `workspace: ok (.wasmcp.toml within host-approved limits)` — omitted if `--workspace` is unset or no `.wasmcp.toml` exists.
 5. `registry: ok (<n> components verified, <m> tools)` — verifies `.wasm` SHA-256, manifest digest, signature policy, pinned `.cwasm` digest (if present), and that every `required_keys` entry is satisfied by `config.toml` or an overridable workspace key.
-6. `signatures: <v2> wasmcp-v2, <v1> deprecated wasmcp-v1, <unsigned> unsigned` — followed by `  warning: component `<id>`: <deprecation notice>` for each `v1` component.
+6. `signatures: <v2> wasmcp-v2, <v1> deprecated wasmcp-v1, <unsigned> unsigned` — followed by a two-space-indented `` warning: component `<id>`: <deprecation notice>` `` line for each `v1` component.
 7. `profiles: ok (<n> profiles verified)` — loads `<registry>/profiles/*.toml` and validates each against the installed local tool catalog.
-8. `profile:  `<name>` active by default (from config.toml)` / `profile:  `<name>` active by default (from .wasmcp.toml)` / `profile:  no profile active (all installed tools are exposed, highest access level: <level>; set `default_profile` in config.toml or use --profile)` — fails if the resolved default profile does not exist.
+8. ``profile:  `<name>` active by default (from config.toml)`` / ``profile:  `<name>` active by default (from .wasmcp.toml)`` / ``profile:  no profile active (all installed tools are exposed, highest access level: <level>; set `default_profile` in config.toml or use --profile)`` — fails if the resolved default profile does not exist.
 9. `bridges:  ok (<r> remote_mcp, <l> legacy_stdio configured; <a> remote_a2a)`
 10. `programs: ok (none configured)` or `programs: ok (<entries joined by "; ">)` — verifies each configured program path is an executable regular file and notes any manifest-declared program not enabled for its component.
 11. `network:  listeners default to loopback; non-loopback binds require client authentication (ADR 0003); TLS is not built in, terminate TLS at a reverse proxy`
@@ -280,7 +280,7 @@ Manage the encrypted secret store `<registry>/secrets.wcfg` used by `secret:<nam
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `--passphrase` | flag | no | `false` | requires a TTY; cannot be combined with `WASMCP_SECRETS_KEY`, `[secrets] key_file`, or an existing key file | Prompts twice without echo; minimum 12 Unicode scalar values. |
 
-Without `--passphrase`: uses `WASMCP_SECRETS_KEY` if set (no key file created), otherwise generates a random 256-bit key in `[secrets] key_file` or `<registry>/secrets.key` (`0600`). Fails if `secrets.wcfg` already exists.
+Without `--passphrase`: uses `WASMCP_SECRETS_KEY` if set (no key file created), otherwise generates a random 256-bit key in `[secrets] key_file` or `<registry>/secrets.key` (`0600`). Fails if `secrets.wcfg` already exists, or (when generating a key file) if the target key file already exists; neither file is overwritten.
 
 #### `wasmcp secrets set <NAME>`
 
@@ -288,7 +288,7 @@ Without `--passphrase`: uses `WASMCP_SECRETS_KEY` if set (no key file created), 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `<NAME>` | string (arg) | yes | — | `[A-Za-z0-9_.-]{1,128}` | Referenced as `secret:<name>` in `config.toml`. |
 
-Value is prompted without echo when `stdin` is a terminal, or read from `stdin` (valid UTF-8, strips one trailing `\n` or `\r\n`, `4..=65536` bytes, must not start with `secret:` case-insensitively). **Output:** `added secret `<name>` (use it as "secret:<name>" in config.toml)` or `replaced secret ...`.
+Value is prompted without echo when `stdin` is a terminal, or read from `stdin` (valid UTF-8, strips one trailing `\n` or `\r\n`, `4..=65536` bytes, must not start with `secret:` case-insensitively after trimming leading whitespace). **Output:** ``added secret `<name>` (use it as "secret:<name>" in config.toml)`` or ``replaced secret `<name>` (use it as "secret:<name>" in config.toml)``.
 
 #### `wasmcp secrets rm <NAME>`
 
@@ -296,7 +296,7 @@ Value is prompted without echo when `stdin` is a terminal, or read from `stdin` 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `<NAME>` | string (arg) | yes | — | `[A-Za-z0-9_.-]{1,128}` | Fails if the secret does not exist. |
 
-**Output:** `removed secret `<name>`` on `stdout`.
+**Output:** `` removed secret `<name>` `` on `stdout`.
 
 #### `wasmcp secrets list`
 
@@ -342,21 +342,22 @@ wasmcp sign [OPTIONS] --key <KEY> <COMPONENT>
 | `--in-place` | flag | no | `false` | boolean | Rewrites the manifest in normalized pretty TOML (drops comments and unknown fields) with `sha256`, `signer_public_key`, and `signature`. |
 
 **Output format:**
-- With `--in-place`: `signed manifest `<path>` for `<id>` v<version> (sha256=<hex>)` on `stdout`.
+- If the manifest already declares a `sha256` that differs from the given binary, prints a `warning:` line to `stderr` and signs the given binary.
+- With `--in-place`: ``signed manifest `<path>` for `<id>` v<version> (sha256=<hex>)`` on `stdout`.
 - Without `--in-place`: fails if the manifest already contains `sha256`, `signer_public_key`, or `signature`; otherwise prints the three top-level TOML lines (prefixed by two `#` comment lines) to `stdout`.
 
 ---
 
 ## Exit Codes
 
-| key | type | required | default | range/validation | notes |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| `0` | exit status | — | — | — | Command completed without error. |
-| `1` | exit status | — | — | — | Runtime, validation, configuration, integrity, or tool error (`wasmcp error: <msg>` on `stderr`). |
-| `2` | exit status | — | — | — | CLI argument parsing error (clap). |
-| `129` | exit status | — | — | Unix only | `SIGHUP` received by `serve` or `call` when `[programs]` is non-empty (shuts down runtime with a 1 s timeout to kill program process groups). |
-| `130` | exit status | — | — | Unix only | `SIGINT` received under the same condition as `129`. |
-| `143` | exit status | — | — | Unix only | `SIGTERM` received under the same condition as `129`. |
+| code | scope | meaning |
+| :--- | :--- | :--- |
+| `0` | all commands | Command completed without error. |
+| `1` | all commands | Runtime, validation, configuration, integrity, or tool error (`wasmcp error: <msg>` on `stderr`). |
+| `2` | all commands | CLI argument parsing error (clap). |
+| `129` | Unix `serve` / `call` with non-empty `[programs]` | `SIGHUP` received (shuts down runtime with a 1 s timeout to kill program process groups). |
+| `130` | Unix `serve` / `call` with non-empty `[programs]` | `SIGINT` received under the same condition as `129`. |
+| `143` | Unix `serve` / `call` with non-empty `[programs]` | `SIGTERM` received under the same condition as `129`. |
 
 When `[programs]` is empty or on non-Unix platforms, signals use the operating system default behavior.
 
