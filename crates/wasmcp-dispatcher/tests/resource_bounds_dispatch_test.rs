@@ -498,6 +498,7 @@ async fn spawn_oversized_discovery_peer() -> std::net::SocketAddr {
 }
 
 // host-resource-bounds AC-5: an oversized remote MCP or A2A discovery response skips that peer and emits resource.limit_reached
+// a2a-frame-limit-event AC-1: the event names the A2A agent and the configured limit, and the agent is skipped
 #[test]
 fn test_oversized_discovery_responses_report_frame_limit() {
     block_on(async {
@@ -525,7 +526,7 @@ fn test_oversized_discovery_responses_report_frame_limit() {
 
         assert_eq!(limit_events(&f.sink, "remote:remote"), 1);
         assert_eq!(limit_events(&f.sink, "a2a:peer"), 1);
-        // a2a-frame-limit-event AC-1: the event names the configured limit, and the peer is skipped.
+        // The event names the configured limit, and the peer is skipped.
         let lines = f.sink.lines();
         let event = lines
             .iter()
@@ -726,7 +727,12 @@ fn test_a2a_error_text_cannot_fake_a_limit_event() {
             .sink
             .lines()
             .iter()
-            .filter(|l| l.contains("a2a_discovery_skipped") && l.contains("a2a:liar"))
+            .filter(|l| {
+                l.contains("a2a_discovery_skipped")
+                    && l.contains("a2a:liar")
+                    && l.contains("HTTP 500")
+                    && l.contains("max_frame_bytes")
+            })
             .count();
         assert_eq!(skipped, 1);
         assert_eq!(limit_events(&f.sink, "a2a:liar"), 0);
