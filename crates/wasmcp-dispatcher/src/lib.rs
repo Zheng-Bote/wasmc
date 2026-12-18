@@ -5,6 +5,7 @@ pub mod legacy_stdio;
 mod modern;
 pub mod remote_mcp;
 mod secret_refs;
+mod tool_pages;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -48,6 +49,7 @@ pub use remote_mcp::{
     RemoteDiscovery, RemoteMcpClient, RemoteMcpServerConfig,
 };
 pub use secret_refs::SECRETS_KEY_ENV;
+pub use tool_pages::ToolListLimits;
 
 /// Host-managed component configuration, secrets, remote MCP, legacy STDIO bridges, and remote A2A peers (`~/.wasmcp/config.toml`).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -459,9 +461,9 @@ struct DiscoveredA2aBatch {
     highest: AccessLevel,
 }
 
-/// Emits `resource.limit_reached` when a peer was skipped at discovery because a response
-/// exceeded `max_frame_bytes` (ADR 0011 decision 4). The frame errors of the remote MCP and
-/// A2A clients name `max_frame_bytes`.
+/// Emits `resource.limit_reached` when an A2A peer was skipped at discovery because a response
+/// exceeded `max_frame_bytes` (ADR 0011 decision 4); its frame errors name `max_frame_bytes`.
+/// Remote MCP servers and Legacy STDIO bridges report from the structured error instead.
 fn report_discovery_frame_limit(
     telemetry: &dyn TelemetrySink,
     source: &str,
@@ -523,13 +525,17 @@ impl Dispatcher {
             JoinSet::new();
 
         let max_frame_bytes = cfg.host_config.limits.max_frame_bytes;
+        let tool_list_limits = ToolListLimits::from(&cfg.host_config.limits);
         for (server_name, server_cfg) in &cfg.host_config.remote_mcp {
             let name_clone = server_name.clone();
             let cfg_clone = server_cfg.clone();
             let telemetry = Arc::clone(&cfg.telemetry);
             remote_set.spawn(async move {
                 let client = match RemoteMcpClient::new(name_clone.clone(), cfg_clone) {
-                    Ok(c) => Arc::new(c.with_max_frame_bytes(max_frame_bytes)),
+                    Ok(c) => Arc::new(
+                        c.with_max_frame_bytes(max_frame_bytes)
+                            .with_tool_list_limits(tool_list_limits),
+                    ),
                     Err(e) => return Err((name_clone, e.to_string())),
                 };
                 match client.discover().await {
@@ -557,7 +563,17 @@ impl Dispatcher {
                             tools: discovery.tools,
                         })
                     }
-                    Err(err_msg) => Err((name_clone, err_msg)),
+                    Err(err_msg) => {
+                        // From the structured error, never from the text (ADR 0011, ADR 0018).
+                        if let Some((_, limit)) = client.limit_hit() {
+                            telemetry.emit(&resource_limit_event(
+                                &format!("remote:{name_clone}"),
+                                limit,
+                                err_msg.clone(),
+                            ));
+                        }
+                        Err((name_clone, err_msg))
+                    }
                 }
             });
         }
@@ -573,11 +589,11 @@ impl Dispatcher {
             let cfg_clone = bridge_cfg.clone();
             let telemetry_clone = Arc::clone(&cfg.telemetry);
             legacy_set.spawn(async move {
-                match LegacyStdioClient::spawn_and_discover_with_limit(
+                match LegacyStdioClient::spawn_and_discover_with_limits(
                     name_clone.clone(),
                     cfg_clone,
                     telemetry_clone,
-                    max_frame_bytes,
+                    tool_list_limits,
                 )
                 .await
                 {
@@ -646,12 +662,6 @@ impl Dispatcher {
                         "remote_discovery_skipped",
                     );
                     ev.component = Some(format!("remote:{server_name}"));
-                    report_discovery_frame_limit(
-                        cfg.telemetry.as_ref(),
-                        &format!("remote:{server_name}"),
-                        cfg.host_config.limits.max_frame_bytes,
-                        &reason,
-                    );
                     ev.message = Some(reason);
                     cfg.telemetry.emit(&ev);
                 }

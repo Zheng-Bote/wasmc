@@ -35,6 +35,10 @@ pub struct HostLimits {
     pub max_frame_bytes: usize,
     /// Interval of the periodic sweeper.
     pub sweep_interval_secs: u64,
+    /// Pages of `tools/list` read from one other server (ADR 0018).
+    pub max_tool_list_pages: usize,
+    /// Tool entries one other server may send in all pages together (ADR 0018).
+    pub max_tools_per_server: usize,
 }
 
 impl Default for HostLimits {
@@ -50,12 +54,14 @@ impl Default for HostLimits {
             max_shadow_records: 10_000,
             max_frame_bytes: 4 * MIB,
             sweep_interval_secs: 60,
+            max_tool_list_pages: 100,
+            max_tools_per_server: 1000,
         }
     }
 }
 
 impl HostLimits {
-    /// Checks every value against its range (ADR 0011 decision 5).
+    /// Checks every value against its range (ADR 0011 decision 5, ADR 0018).
     ///
     /// # Errors
     /// [`PolicyError::Manifest`] naming the first key that is zero or out of range.
@@ -92,6 +98,18 @@ impl HostLimits {
             u128::from(self.sweep_interval_secs),
             1,
             3600,
+        )?;
+        check_range(
+            "max_tool_list_pages",
+            self.max_tool_list_pages as u128,
+            1,
+            10_000,
+        )?;
+        check_range(
+            "max_tools_per_server",
+            self.max_tools_per_server as u128,
+            1,
+            100_000,
         )?;
         check_range(
             "max_frame_bytes",

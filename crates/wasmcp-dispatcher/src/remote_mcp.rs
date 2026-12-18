@@ -14,6 +14,7 @@ use wasmcp_telemetry::{Redactor, SecretString};
 use crate::access::{self, AccessNotices, AccessReview};
 use crate::frame::{BodyError, FRAME_TOO_LARGE, read_bounded_body_until};
 use crate::modern::{self, Era, MODERN_PROTOCOL_VERSION, ParamHeader};
+use crate::tool_pages::{ToolListLimits, ToolPages};
 
 const CLIENT_NAME: &str = "wasmcp-proxy";
 
@@ -153,6 +154,10 @@ pub struct RemoteMcpClient {
     modern: OnceLock<HashMap<String, Vec<ParamHeader>>>,
     session_id: Mutex<Option<String>>,
     max_frame_bytes: usize,
+    tool_list_limits: ToolListLimits,
+    /// The limit a response or the tool list exceeded, as `(key, value)`: `max_frame_bytes`
+    /// (ADR 0011) or a tool-list limit (ADR 0018). Read after a failed discovery.
+    limit_hit: Mutex<Option<(&'static str, usize)>>,
 }
 
 /// Error of a JSON-RPC POST to the remote server.
@@ -221,14 +226,36 @@ impl RemoteMcpClient {
             modern: OnceLock::new(),
             session_id: Mutex::new(None),
             max_frame_bytes: HostLimits::default().max_frame_bytes,
+            tool_list_limits: ToolListLimits::default(),
+            limit_hit: Mutex::new(None),
         })
     }
 
-    /// Sets the largest response body read from this server (ADR 0011 decision 4).
+    /// Sets how much tool list this server may send (ADR 0018); this replaces the byte limit
+    /// set by [`Self::with_max_frame_bytes`].
+    #[must_use]
+    pub fn with_tool_list_limits(mut self, limits: ToolListLimits) -> Self {
+        self.tool_list_limits = limits;
+        self
+    }
+
+    /// Sets the largest response body read from this server (ADR 0011 decision 4), and the
+    /// largest tool list in all pages together (ADR 0018 decision 3).
     #[must_use]
     pub fn with_max_frame_bytes(mut self, max: usize) -> Self {
         self.max_frame_bytes = max;
+        self.tool_list_limits.max_bytes = max;
         self
+    }
+
+    /// The limit a response or the tool list of this server exceeded, as `(key, value)`, so a
+    /// failed discovery is reported from this and not from the error text (ADR 0011, ADR 0018).
+    #[must_use]
+    pub fn limit_hit(&self) -> Option<(&'static str, usize)> {
+        *self
+            .limit_hit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Returns the configured logical server name.
@@ -272,13 +299,16 @@ impl RemoteMcpClient {
         let timeout = Duration::from_millis(self.config.discovery_timeout_ms);
         let redactor = self.redactor();
 
+        // Only a limit of this discovery counts.
+        *self
+            .limit_hit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let fut = async {
             match self.detect_era().await? {
                 Era::Modern => {
-                    let list = self
-                        .post_modern("discover-tools", "tools/list", json!({}), &[])
-                        .await?;
-                    return self.read_tools(&list, true);
+                    let tools = self.read_pages(true).await?;
+                    return self.read_tools(tools, true);
                 }
                 Era::Legacy => {}
                 Era::Refused(reason) => return Err(reason),
@@ -316,15 +346,9 @@ impl RemoteMcpClient {
                 }))
                 .await;
 
-            // 3. tools/list
-            let list_payload = json!({
-                "jsonrpc": "2.0",
-                "id": "discover-tools",
-                "method": "tools/list",
-                "params": {}
-            });
-            let (list_resp, _) = self.post_jsonrpc(&list_payload).await?;
-            self.read_tools(&list_resp, false)
+            // 3. tools/list, all pages
+            let tools = self.read_pages(false).await?;
+            self.read_tools(tools, false)
         };
 
         match tokio::time::timeout(timeout, fut).await {
@@ -337,28 +361,71 @@ impl RemoteMcpClient {
         }
     }
 
-    /// Maps a `tools/list` response to catalog entries. For a modern server, this also reads the
-    /// `x-mcp-header` annotations.
-    fn read_tools(&self, list_resp: &Value, is_modern: bool) -> Result<RemoteDiscovery, String> {
-        if let Some(err) = list_resp.get("error") {
-            return Err(format!("remote tools/list error: {err}"));
-        }
-        if is_modern && let Some(result) = list_resp.get("result") {
-            modern::check_result_type(result, "REMOTE_PROTOCOL_ERROR")
-                .map_err(|err| format!("remote tools/list: {err}"))?;
-        }
+    fn record_limit(&self, key: &'static str, limit: usize) {
+        *self
+            .limit_hit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, limit));
+    }
 
-        let tools_arr = list_resp
-            .get("result")
-            .and_then(|r| r.get("tools"))
-            .and_then(Value::as_array)
-            .ok_or_else(|| "remote tools/list missing `result.tools` array".to_owned())?;
+    /// Reads all pages of `tools/list` within the limits of ADR 0018 and returns their entries.
+    async fn read_pages(&self, is_modern: bool) -> Result<Vec<Value>, String> {
+        let mut pages = ToolPages::new(self.tool_list_limits);
+        let mut cursor: Option<String> = None;
+        let mut page = 1_usize;
+        loop {
+            let params = cursor
+                .as_ref()
+                .map_or_else(|| json!({}), |c| json!({ "cursor": c }));
+            let id = if page == 1 {
+                "discover-tools".to_owned()
+            } else {
+                format!("discover-tools-{page}")
+            };
+            let response = if is_modern {
+                self.post_modern(&id, "tools/list", params, &[]).await?
+            } else {
+                let payload = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/list",
+                    "params": params
+                });
+                self.post_jsonrpc(&payload).await?.0
+            };
+            if is_modern
+                && response.get("error").is_none()
+                && let Some(result) = response.get("result")
+            {
+                modern::check_result_type(result, "REMOTE_PROTOCOL_ERROR")
+                    .map_err(|err| format!("remote tools/list: {err}"))?;
+            }
+            let next = pages.add(response).map_err(|err| {
+                if let Some((key, limit)) = err.limit() {
+                    self.record_limit(key, limit);
+                }
+                format!("remote MCP server `{}`: {err}", self.name)
+            })?;
+            match next {
+                Some(next) => cursor = Some(next),
+                None => return Ok(pages.into_tools()),
+            }
+            page += 1;
+        }
+    }
 
+    /// Maps the `tools/list` entries of all pages to catalog entries. For a modern server, this
+    /// also reads the `x-mcp-header` annotations.
+    fn read_tools(
+        &self,
+        tools_arr: Vec<Value>,
+        is_modern: bool,
+    ) -> Result<RemoteDiscovery, String> {
         let mut discovery = RemoteDiscovery::default();
         let mut headers = HashMap::new();
         let mut review =
             AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
-        for item in tools_arr {
+        for item in &tools_arr {
             let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
                 continue;
             };
@@ -709,7 +776,10 @@ impl RemoteMcpClient {
         let is_done = |chunk: &[u8]| events.as_mut().is_some_and(|events| events.feed(chunk));
         let body = match read_bounded_body_until(resp, self.max_frame_bytes, is_done).await {
             Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
-            Err(BodyError::TooLarge { max }) => return Err(PostError::FrameTooLarge(max)),
+            Err(BodyError::TooLarge { max }) => {
+                self.record_limit("max_frame_bytes", max);
+                return Err(PostError::FrameTooLarge(max));
+            }
             Err(BodyError::Read(e)) => {
                 return Err(PostError::Interrupted(format!(
                     "failed reading HTTP body: {e}"
