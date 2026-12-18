@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Security
 
+- **`wasmtime` 51.0.2 (RUSTSEC-2026-0691, RUSTSEC-2026-0692, RUSTSEC-2026-0693):** A guest could abort the host through a nested Wasm entry on an async fiber, corrupt host memory through Winch table operations, or make the host panic through GC on another thread. Fixed by the patch release of `wasmtime` and `wasmtime-wasi`; no configuration change. `wasmcp` compiles with Cranelift, not Winch, so RUSTSEC-2026-0692 did not apply to it. Cached `.cwasm` files are recompiled from the verified `.wasm` on first load (issue #129).
 - **Other Servers Cannot Lower Their Access Level (`crates/wasmcp-dispatcher`, ADR 0017):** A server could mark a deleting tool as read-only and so pass read-only mode, profiles and approval. For A2A skills with several tags, the first one decided; now the highest one counts.
 - **Messages to A2A Agents Need the Level of the Skill (`crates/wasmcp-dispatcher`, issue #123):** `a2a_send_message` could run a destructive skill without approval, and reach skills that the profile hides. It now needs the level of the named skill, and refuses hidden and unknown skills. If an agent lists the same skill id several times, the highest level counts. An agent with a blank skill id, or one with surrounding spaces, is skipped with a warning.
 - **Calls Belong to One Client (`crates/wasmcp-mcp`, `crates/wasmcp-dispatcher`, `crates/wasmcp-runtime`, ADR 0016):**
