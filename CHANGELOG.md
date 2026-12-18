@@ -41,6 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- A call to a Legacy STDIO server that stopped reading its input could hang forever, and further calls to that server waited behind it. `call_timeout_ms` and cancellation now cover the whole call, including the write of the request, and `notifications/cancelled` takes at most 500 ms, as for remote HTTP servers. If a write ends in the middle of a frame, the bridge is terminated, and later calls fail at once with the non-retryable `LEGACY_PROCESS_TERMINATED` until `wasmcp` is restarted (`crates/wasmcp-dispatcher`, issue #122).
 - On macOS, `wasmcp` could hang forever at startup if several Legacy STDIO servers were configured with a command without a path, such as `python3` or `npx`, or with a relative path and `working_dir`. Child processes now start one after another (`crates/wasmcp-runtime`, issue #125).
 - A tool call ends when its HTTP client disconnects, and the cancellation is forwarded to remote servers.
 - On STDIO, a cancellation directly after the call is no longer lost.
