@@ -58,7 +58,7 @@ flowchart TD
     MCP["crates/wasmcp-mcp<br/>MCP (STDIO & Streamable HTTP) · A2A Gateway · Admin API (/sessions, /approvals)"]
     Policy["crates/wasmcp-policy<br/>Profiles · Topologies · Sessions · Circuit Breaker · Rate Limit · Shadow · Schema · HITL · Resource limits"]
     Dispatch["crates/wasmcp-dispatcher<br/>Unified Catalog (Local Tool/Agent, Remote MCP, Legacy STDIO, Remote A2A + Lifecycle)"]
-    Runtime["crates/wasmcp-runtime<br/>Wasmtime 51.0.1 (On-Demand/Pooling) · ABI 0.3.0/0.4.0 · SHA-256 + Ed25519 · Fresh Store · WASI Preview 2 · SQLite, PostgreSQL & HTTP"]
+    Runtime["crates/wasmcp-runtime<br/>Wasmtime 51 (On-Demand/Pooling) · ABI 0.3.0/0.4.0 · SHA-256 + Ed25519 · Fresh Store · WASI Preview 2 · SQLite, PostgreSQL & HTTP"]
     Secrets["crates/wasmcp-secrets<br/>Encrypted WCFG secret store · secret:<name> resolution"]
     Telemetry["crates/wasmcp-telemetry<br/>JSON stderr telemetry · redaction"]
     SDK["crates/wasmcp-sdk (+ macros)<br/>Guest Rust SDK"]
@@ -508,7 +508,7 @@ The host runs components of `wasmcp:tool@0.4.0` (`wit/wasmcp-tool.wit`) and the 
 │   ├── wasmcp-mcp/           # MCP STDIO & Streamable HTTP, A2A Gateway, Admin & Session API, local approval IPC
 │   ├── wasmcp-policy/        # Profiles, topologies, sessions, circuit breakers, rate limits, shadowing, schema, HITL approvals, host resource limits
 │   ├── wasmcp-dispatcher/    # Unified catalog (local WASM tool/agent, remote MCP, legacy STDIO, remote A2A) and routing
-│   ├── wasmcp-runtime/       # Wasmtime 51.0.1 (on-demand & pooling), tool ABI 0.3.0/0.4.0, SHA-256 + Ed25519, WASI Preview 2, SQLite/PostgreSQL/HTTP, risk classes
+│   ├── wasmcp-runtime/       # Wasmtime 51 (on-demand & pooling), tool ABI 0.3.0/0.4.0, SHA-256 + Ed25519, WASI Preview 2, SQLite/PostgreSQL/HTTP, risk classes
 │   ├── wasmcp-secrets/       # Host-only encrypted secret store (WCFG, AES-256-GCM, Argon2id, zeroize)
 │   ├── wasmcp-telemetry/     # Structured JSON stderr telemetry, SecretString, redaction
 │   ├── wasmcp-sdk/           # Guest Rust SDK
