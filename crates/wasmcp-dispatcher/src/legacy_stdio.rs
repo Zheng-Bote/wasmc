@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
-use wasmcp_policy::{HostLimits, PolicyError};
+use wasmcp_policy::PolicyError;
 use wasmcp_runtime::{AccessLevel, CancellationHandle, RuntimeError, ToolMetadata};
 use wasmcp_telemetry::{
     EventType, LogLevel, Redactor, SecretString, TelemetryEvent, TelemetrySink,
@@ -23,6 +23,7 @@ use crate::frame::{FRAME_TOO_LARGE, LineRead, Overflow, read_bounded_line};
 use crate::modern::{self, Era};
 use crate::remote_mcp::REMOTE_MCP_PROTOCOL_VERSION;
 use crate::secret_refs::SECRETS_KEY_ENV;
+use crate::tool_pages::{ToolListLimits, ToolPages};
 
 const CLIENT_NAME: &str = "wasmcp-legacy-bridge";
 
@@ -263,6 +264,8 @@ pub struct LegacyStdioClient {
     stdout_reader: tokio::sync::Mutex<tokio::task::JoinHandle<()>>,
     /// Whether the server speaks `2026-07-28`; otherwise it was started with `initialize`.
     modern: AtomicBool,
+    /// How much tool list the server may send (ADR 0018).
+    tool_list_limits: ToolListLimits,
 }
 
 /// The task that reads stdout holds the child as well and ends only with the process, so
@@ -309,29 +312,25 @@ impl LegacyStdioClient {
         config: LegacyStdioServerConfig,
         telemetry: Arc<dyn TelemetrySink>,
     ) -> Result<(Arc<Self>, Vec<DiscoveredLegacyTool>), String> {
-        Self::spawn_and_discover_with_limit(
-            name,
-            config,
-            telemetry,
-            HostLimits::default().max_frame_bytes,
-        )
-        .await
+        Self::spawn_and_discover_with_limits(name, config, telemetry, ToolListLimits::default())
+            .await
     }
 
     /// Like [`Self::spawn_and_discover`], reading stdout and stderr lines of at most
-    /// `max_frame_bytes` (ADR 0011 decision 4). An oversized stdout line terminates the bridge.
-    pub async fn spawn_and_discover_with_limit(
+    /// `limits.max_bytes` (`max_frame_bytes`, ADR 0011 decision 4) and a tool list within
+    /// `limits` (ADR 0018). An oversized stdout line terminates the bridge.
+    pub async fn spawn_and_discover_with_limits(
         name: String,
         config: LegacyStdioServerConfig,
         telemetry: Arc<dyn TelemetrySink>,
-        max_frame_bytes: usize,
+        limits: ToolListLimits,
     ) -> Result<(Arc<Self>, Vec<DiscoveredLegacyTool>), String> {
         config.validate(&name).map_err(|e| e.to_string())?;
         let redactor = build_redactor(&config);
         let timeout_ms = config.discovery_timeout_ms;
 
         let discovery = async {
-            let spawn = || Self::spawn(&name, &config, &telemetry, max_frame_bytes);
+            let spawn = || Self::spawn(&name, &config, &telemetry, limits);
             let client = spawn().await?;
             match client.run_discovery().await {
                 Ok(tools) => Ok((client, tools)),
@@ -366,9 +365,10 @@ impl LegacyStdioClient {
         name: &str,
         config: &LegacyStdioServerConfig,
         telemetry: &Arc<dyn TelemetrySink>,
-        max_frame_bytes: usize,
+        limits: ToolListLimits,
     ) -> Result<Arc<Self>, String> {
         let redactor = build_redactor(config);
+        let max_frame_bytes = limits.max_bytes;
 
         let mut cmd = Command::new(&config.command);
         cmd.args(&config.args)
@@ -567,6 +567,7 @@ impl LegacyStdioClient {
             exited,
             stdout_reader: tokio::sync::Mutex::new(stdout_reader),
             modern: AtomicBool::new(false),
+            tool_list_limits: limits,
         }))
     }
 
@@ -714,35 +715,40 @@ impl LegacyStdioClient {
         self.read_tools().await
     }
 
+    /// Reads all pages of `tools/list` within the limits of ADR 0018 and returns their entries.
+    async fn read_pages(&self) -> Result<Vec<Value>, DiscoveryError> {
+        let mut pages = ToolPages::new(self.tool_list_limits);
+        let mut cursor: Option<String> = None;
+        loop {
+            let params = cursor
+                .as_ref()
+                .map_or_else(|| json!({}), |c| json!({ "cursor": c }));
+            let response = self
+                .send_request("tools/list", self.params(params))
+                .await
+                .map_err(DiscoveryError::ConnectionLost)?;
+            if self.is_modern()
+                && response.get("error").is_none()
+                && let Some(result) = response.get("result")
+            {
+                modern::check_result_type(result, "LEGACY_PROTOCOL_ERROR")
+                    .map_err(|err| DiscoveryError::Failed(format!("legacy tools/list: {err}")))?;
+            }
+            match pages.add(response).map_err(|err| {
+                DiscoveryError::Failed(format!("legacy STDIO bridge `{}`: {err}", self.name))
+            })? {
+                Some(next) => cursor = Some(next),
+                None => return Ok(pages.into_tools()),
+            }
+        }
+    }
+
     async fn read_tools(&self) -> Result<Discovered, DiscoveryError> {
-        let list_resp = self
-            .send_request("tools/list", self.params(json!({})))
-            .await
-            .map_err(DiscoveryError::ConnectionLost)?;
-        if let Some(err) = list_resp.get("error") {
-            return Err(DiscoveryError::Failed(format!(
-                "legacy tools/list error: {err}"
-            )));
-        }
-        if self.is_modern()
-            && let Some(result) = list_resp.get("result")
-        {
-            modern::check_result_type(result, "LEGACY_PROTOCOL_ERROR")
-                .map_err(|err| DiscoveryError::Failed(format!("legacy tools/list: {err}")))?;
-        }
-
-        let tools_arr = list_resp
-            .get("result")
-            .and_then(|r| r.get("tools"))
-            .and_then(Value::as_array)
-            .ok_or_else(|| {
-                DiscoveryError::Failed("legacy tools/list missing `result.tools` array".to_owned())
-            })?;
-
+        let tools_arr = self.read_pages().await?;
         let mut discovered = Vec::with_capacity(tools_arr.len());
         let mut review =
             AccessReview::new(self.config.trust_annotations, &self.config.access_levels);
-        for item in tools_arr {
+        for item in &tools_arr {
             let Some(remote_name) = item.get("name").and_then(Value::as_str) else {
                 continue;
             };

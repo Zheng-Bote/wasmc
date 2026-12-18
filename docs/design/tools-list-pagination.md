@@ -1,0 +1,53 @@
+---
+feature: tools-list-pagination
+status: active
+archive-after:
+touches:
+  - crates/wasmcp-dispatcher/**
+  - crates/wasmcp-policy/**
+  - docs/requirements.md
+  - docs/arc42.md
+  - CHANGELOG.md
+---
+
+# Tech Spec — Read All Pages of tools/list from Other MCP Servers
+
+Implements `docs/prd/tools-list-pagination.md` under ADR 0018. No new dependency, no change to `wit/`.
+
+## 1. Limits — AC-3
+
+`HostLimits` (`crates/wasmcp-policy/src/limits.rs`) gets `max_tool_list_pages` (default 100, range 1 to 10 000) and `max_tools_per_server` (default 1000, range 1 to 100 000). `validate` checks both like the other keys; `[limits]` keeps `deny_unknown_fields`.
+
+## 2. One reader for both connections — AC-1, AC-2, AC-3
+
+A new module `crates/wasmcp-dispatcher/src/tool_pages.rs` holds `ToolPages`, built from `ToolListLimits { max_pages, max_tools, max_bytes }` (`max_bytes` is `max_frame_bytes`, ADR 0018 decision 3). Its method `add(page: &Value) -> Result<Option<String>, PageError>` takes one `tools/list` response and returns the cursor of the next page, or `None` at the end:
+
+- A JSON-RPC `error` or a missing `result.tools` array is an error, as today.
+- `nextCursor` must be a string if present; its value is returned unchanged, also `""`. Any other type is a protocol error. Only a missing `nextCursor` (or `null`) ends the list.
+- Every entry of `result.tools` counts towards `max_tools`; the compact JSON length of each response counts towards `max_bytes`; each response counts as one page. A cursor already seen is `PageError::RepeatedCursor`.
+- A limit error names the key (`limits.max_tool_list_pages`, `limits.max_tools_per_server` or `limits.max_frame_bytes`), its value and the server, so `lib.rs` can report it.
+
+The page check comes before the next request: the reader never asks for page `max_pages + 1`. When all pages are in, `into_tools()` hands over the entries in the order of the pages.
+
+## 3. Connections — AC-1, AC-4, AC-5
+
+- **Remote MCP (`remote_mcp.rs`):** `discover` asks for page after page with `tools/list` and `params.cursor`, through `post_modern` (`2026-07-28`) or `post_jsonrpc` (`2025-11-25`, id `discover-tools-<n>`). For a modern server, `check_result_type` applies to each page. The existing mapping of `read_tools` then runs once over the entries of all pages, so access levels, `max_access_level`, `x-mcp-header` and rejections apply to every page.
+- **Legacy STDIO (`legacy_stdio.rs`):** `read_tools` asks the same way through `send_request` with `self.params(json!({"cursor": c}))`; the mapping runs once over all entries.
+- The loop runs inside the existing discovery future, so `discovery_timeout_ms` covers all pages (AC-4).
+- Name collisions and profiles act on the catalog, after discovery; they see the tools of all pages without change (AC-5).
+
+## 4. Wiring and telemetry — AC-3
+
+`RemoteMcpClient::with_tool_list_limits` and a `ToolListLimits` argument of `LegacyStdioClient::spawn_and_discover_with_limit` (renamed `spawn_and_discover_with_limits`, which also takes `max_frame_bytes` from it) pass the limits from `HostLimits`. `report_discovery_frame_limit` in `lib.rs` becomes `report_discovery_limit`: if the reason names one of the three keys, it emits `resource.limit_reached` with the server as source and the value of that key. The server is skipped with the existing discovery warning. A repeated cursor gives only that warning; its reason names the server and the cursor's page.
+
+## 5. Tests — AC-1 to AC-5
+
+- Unit tests of `ToolPages`: several pages, cursor `""`, cursor of another type, repeated cursor, each limit exactly at and one above its value, error response.
+- STDIO: a shell server that answers in three pages (cursors `""`, `"b"`, none) in both protocol versions; a server with a repeated cursor and one with too many pages is skipped, with `resource.limit_reached` naming the server.
+- HTTP: the mock servers of `remote_mcp_test.rs` and `modern_clients_test.rs` answer in pages; the cursor arrives unchanged; a tool with an invalid `x-mcp-header` on page two is rejected; `max_access_level` hides a tool on page two.
+- A server whose pages arrive slowly is skipped after `discovery_timeout_ms`.
+- `HostLimits::validate` refuses 0 and values above the range for both keys.
+
+## 6. Documentation — AC-6
+
+requirements §10.3 (table and text), arc42 (discovery of other servers), CHANGELOG (Fixed and Added). README only if it lists the `[limits]` keys.

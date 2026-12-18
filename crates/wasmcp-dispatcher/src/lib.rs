@@ -5,6 +5,7 @@ pub mod legacy_stdio;
 mod modern;
 pub mod remote_mcp;
 mod secret_refs;
+pub mod tool_pages;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -48,6 +49,7 @@ pub use remote_mcp::{
     RemoteDiscovery, RemoteMcpClient, RemoteMcpServerConfig,
 };
 pub use secret_refs::SECRETS_KEY_ENV;
+pub use tool_pages::ToolListLimits;
 
 /// Host-managed component configuration, secrets, remote MCP, legacy STDIO bridges, and remote A2A peers (`~/.wasmcp/config.toml`).
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -459,17 +461,30 @@ struct DiscoveredA2aBatch {
     highest: AccessLevel,
 }
 
-/// Emits `resource.limit_reached` when a peer was skipped at discovery because a response
-/// exceeded `max_frame_bytes` (ADR 0011 decision 4). The frame errors of the remote MCP and
-/// A2A clients name `max_frame_bytes`.
-fn report_discovery_frame_limit(
+/// Emits `resource.limit_reached` when a peer was skipped at discovery because its tool list
+/// exceeded a limit (ADR 0018; the reason names `limits.<key>`) or, with `frame_errors`, a
+/// response exceeded `max_frame_bytes` (ADR 0011 decision 4; the frame errors of the remote MCP
+/// and A2A clients name `max_frame_bytes`). Legacy STDIO bridges report their own frame errors.
+fn report_discovery_limit(
     telemetry: &dyn TelemetrySink,
     source: &str,
-    max_frame_bytes: usize,
+    limits: &HostLimits,
     reason: &str,
+    frame_errors: bool,
 ) {
-    if reason.contains("max_frame_bytes") {
-        telemetry.emit(&resource_limit_event(source, max_frame_bytes, reason));
+    let tool_list = [
+        ("limits.max_tool_list_pages", limits.max_tool_list_pages),
+        ("limits.max_tools_per_server", limits.max_tools_per_server),
+        ("limits.max_frame_bytes", limits.max_frame_bytes),
+    ];
+    if let Some((_, limit)) = tool_list.iter().find(|(key, _)| reason.contains(key)) {
+        telemetry.emit(&resource_limit_event(source, *limit, reason));
+    } else if frame_errors && reason.contains("max_frame_bytes") {
+        telemetry.emit(&resource_limit_event(
+            source,
+            limits.max_frame_bytes,
+            reason,
+        ));
     }
 }
 
@@ -523,13 +538,17 @@ impl Dispatcher {
             JoinSet::new();
 
         let max_frame_bytes = cfg.host_config.limits.max_frame_bytes;
+        let tool_list_limits = ToolListLimits::from(&cfg.host_config.limits);
         for (server_name, server_cfg) in &cfg.host_config.remote_mcp {
             let name_clone = server_name.clone();
             let cfg_clone = server_cfg.clone();
             let telemetry = Arc::clone(&cfg.telemetry);
             remote_set.spawn(async move {
                 let client = match RemoteMcpClient::new(name_clone.clone(), cfg_clone) {
-                    Ok(c) => Arc::new(c.with_max_frame_bytes(max_frame_bytes)),
+                    Ok(c) => Arc::new(
+                        c.with_max_frame_bytes(max_frame_bytes)
+                            .with_tool_list_limits(tool_list_limits),
+                    ),
                     Err(e) => return Err((name_clone, e.to_string())),
                 };
                 match client.discover().await {
@@ -573,11 +592,11 @@ impl Dispatcher {
             let cfg_clone = bridge_cfg.clone();
             let telemetry_clone = Arc::clone(&cfg.telemetry);
             legacy_set.spawn(async move {
-                match LegacyStdioClient::spawn_and_discover_with_limit(
+                match LegacyStdioClient::spawn_and_discover_with_limits(
                     name_clone.clone(),
                     cfg_clone,
                     telemetry_clone,
-                    max_frame_bytes,
+                    tool_list_limits,
                 )
                 .await
                 {
@@ -646,11 +665,12 @@ impl Dispatcher {
                         "remote_discovery_skipped",
                     );
                     ev.component = Some(format!("remote:{server_name}"));
-                    report_discovery_frame_limit(
+                    report_discovery_limit(
                         cfg.telemetry.as_ref(),
                         &format!("remote:{server_name}"),
-                        cfg.host_config.limits.max_frame_bytes,
+                        &cfg.host_config.limits,
                         &reason,
+                        true,
                     );
                     ev.message = Some(reason);
                     cfg.telemetry.emit(&ev);
@@ -682,6 +702,13 @@ impl Dispatcher {
                         "legacy_discovery_skipped",
                     );
                     ev.component = Some(format!("legacy:{bridge_name}"));
+                    report_discovery_limit(
+                        cfg.telemetry.as_ref(),
+                        &format!("legacy:{bridge_name}"),
+                        &cfg.host_config.limits,
+                        &reason,
+                        false,
+                    );
                     ev.message = Some(reason);
                     cfg.telemetry.emit(&ev);
                 }
@@ -712,11 +739,12 @@ impl Dispatcher {
                         "a2a_discovery_skipped",
                     );
                     ev.component = Some(format!("a2a:{server_name}"));
-                    report_discovery_frame_limit(
+                    report_discovery_limit(
                         cfg.telemetry.as_ref(),
                         &format!("a2a:{server_name}"),
-                        cfg.host_config.limits.max_frame_bytes,
+                        &cfg.host_config.limits,
                         &reason,
+                        true,
                     );
                     ev.message = Some(reason);
                     cfg.telemetry.emit(&ev);

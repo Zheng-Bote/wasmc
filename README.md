@@ -186,7 +186,7 @@ max_frame_bytes = 4194304
 max_pending_approvals = 1024
 ```
 
-The other keys (`max_scoped_sessions`, `max_mcp_http_sessions`, `mcp_http_session_idle_secs`, `max_a2a_tasks`, `a2a_terminal_task_retention_secs`, `a2a_active_task_retention_secs`, `max_shadow_records`, `sweep_interval_secs`) control the corresponding stores, retention, shadow ring buffer, and sweep interval; see [ADR 0011](docs/adr/0011-host-resource-bounds.md) for defaults and bounds.
+The other keys (`max_scoped_sessions`, `max_mcp_http_sessions`, `mcp_http_session_idle_secs`, `max_a2a_tasks`, `a2a_terminal_task_retention_secs`, `a2a_active_task_retention_secs`, `max_shadow_records`, `sweep_interval_secs`) control the corresponding stores, retention, shadow ring buffer, and sweep interval; see [ADR 0011](docs/adr/0011-host-resource-bounds.md) for defaults and bounds. `max_tool_list_pages` (default 100) and `max_tools_per_server` (default 1000) bound the paged tool lists of `[remote_mcp.*]` and `[legacy_stdio.*]` servers, together with `max_frame_bytes` for all pages; a server over a limit is skipped ([ADR 0018](docs/adr/0018-tool-list-pages-of-other-servers.md)).
 
 Built-in component `workspace_overridable_keys`:
 

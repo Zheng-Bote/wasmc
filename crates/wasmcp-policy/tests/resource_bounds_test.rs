@@ -220,3 +220,51 @@ fn test_host_limits_defaults_and_validation() {
         assert!(err.to_string().contains(key), "{err}");
     }
 }
+
+// tools-list-pagination AC-3: the limits for the tool lists of other servers have defaults, and zero or values above the range are refused
+#[test]
+fn test_tool_list_limits() {
+    let defaults = HostLimits::default();
+    assert_eq!(defaults.max_tool_list_pages, 100);
+    assert_eq!(defaults.max_tools_per_server, 1000);
+    let edges = HostLimits {
+        max_tool_list_pages: 10_000,
+        max_tools_per_server: 100_000,
+        ..defaults
+    };
+    edges.validate().expect("upper edges are valid");
+    let cases = [
+        (
+            HostLimits {
+                max_tool_list_pages: 0,
+                ..defaults
+            },
+            "limits.max_tool_list_pages",
+        ),
+        (
+            HostLimits {
+                max_tool_list_pages: 10_001,
+                ..defaults
+            },
+            "limits.max_tool_list_pages",
+        ),
+        (
+            HostLimits {
+                max_tools_per_server: 0,
+                ..defaults
+            },
+            "limits.max_tools_per_server",
+        ),
+        (
+            HostLimits {
+                max_tools_per_server: 100_001,
+                ..defaults
+            },
+            "limits.max_tools_per_server",
+        ),
+    ];
+    for (limits, key) in cases {
+        let err = limits.validate().expect_err(key).to_string();
+        assert!(err.contains(key), "{err}");
+    }
+}

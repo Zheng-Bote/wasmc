@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **New `[limits]` keys `max_tool_list_pages` (default 100) and `max_tools_per_server` (default 1000)** for the tool lists of other MCP servers (`crates/wasmcp-policy`, ADR 0018).
+
 - **MCP `2026-07-28` over STDIO and Streamable HTTP (`2026-07-28` and `2025-11-25` side by side, `crates/wasmcp-mcp`, ADR 0016):**
   - `wasmcp serve` answers `server/discover` and serves requests that carry protocol version and client capabilities in `_meta`. Claude Code and OpenCode use the new version without configuration; clients that use `initialize` keep working as before.
   - Over HTTP, the new version has no session: `Mcp-Session-Id` is ignored. Without `session_id`, the `memory` tools of such clients share the namespace `default`; before, each HTTP session had its own.
@@ -41,6 +43,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Tools on later pages of `tools/list` of a remote MCP server or Legacy STDIO bridge were missing without a message: `wasmcp` read only the first page. It now reads all pages in both protocol versions, within `discovery_timeout_ms`. A server that sends more than `max_tool_list_pages` pages, more than `max_tools_per_server` tools, a list larger than `max_frame_bytes` in all pages together, or a cursor twice, is skipped completely, and `resource.limit_reached` names the server and the limit (`crates/wasmcp-dispatcher`, issue #119, ADR 0018).
 - A call to a Legacy STDIO server that stopped reading its input could hang forever, and further calls to that server waited behind it. `call_timeout_ms` and cancellation now cover the whole call, including the write of the request, and `notifications/cancelled` takes at most 500 ms, as for remote HTTP servers. If a write ends in the middle of a frame, the bridge is terminated, and later calls fail at once with the non-retryable `LEGACY_PROCESS_TERMINATED` until `wasmcp` is restarted (`crates/wasmcp-dispatcher`, issue #122).
 - On macOS, `wasmcp` could hang forever at startup if several Legacy STDIO servers were configured with a command without a path, such as `python3` or `npx`, or with a relative path and `working_dir`. Child processes now start one after another (`crates/wasmcp-runtime`, issue #125).
 - A tool call ends when its HTTP client disconnects, and the cancellation is forwarded to remote servers.
