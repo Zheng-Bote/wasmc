@@ -8,10 +8,29 @@
   "navigation": {
     "groups": [
       {
+        "group": "Overview",
+        "pages": [
+          "README"
+        ]
+      },
+      {
         "group": "Reference",
         "pages": [
-          "requirements",
-          "arc42"
+          "reference/cli",
+          "reference/config-host",
+          "reference/config-workspace",
+          "reference/profiles-and-topologies",
+          "reference/remote-servers",
+          "reference/wasmcp-home",
+          "reference/environment-variables",
+          "reference/telemetry-events"
+        ]
+      },
+      {
+        "group": "Explanation",
+        "pages": [
+          "arc42",
+          "requirements"
         ]
       },
       {
