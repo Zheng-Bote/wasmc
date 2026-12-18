@@ -452,6 +452,10 @@ fn test_oversized_remote_responses_fail_the_call() {
         for (tool, args) in [
             ("remote_dump", json!({})),
             ("peer_work", json!({"message": "go"})),
+            (
+                "a2a_send_message",
+                json!({"server": "peer", "message": "go"}),
+            ),
         ] {
             let err = f
                 .dispatcher
@@ -466,13 +470,17 @@ fn test_oversized_remote_responses_fail_the_call() {
             assert_eq!(structured["retryable"], false, "{tool}");
         }
         let lines = f.sink.lines();
-        for source in ["remote:remote", "a2a:peer"] {
-            assert!(
-                lines.iter().any(|l| l.contains("resource.limit_reached")
-                    && l.contains(&format!("\"component\":\"{source}\""))
-                    && l.contains(&format!("(limit {FRAME})"))),
-                "{source}: {lines:?}"
-            );
+        // One event per call: remote MCP, A2A skill and A2A lifecycle tool.
+        for source in ["remote:remote", "a2a:peer", "a2a:bridge"] {
+            let events = lines
+                .iter()
+                .filter(|l| {
+                    l.contains("resource.limit_reached")
+                        && l.contains(&format!("\"component\":\"{source}\""))
+                        && l.contains(&format!("(limit {FRAME})"))
+                })
+                .count();
+            assert_eq!(events, 1, "{source}: {lines:?}");
         }
     });
 }
