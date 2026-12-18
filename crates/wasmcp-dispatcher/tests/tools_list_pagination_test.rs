@@ -380,6 +380,7 @@ fn test_repeated_cursor_skips_the_server() {
                 "{reason}"
             );
             assert_eq!(peer.cursors().len(), 3);
+            assert!(limit_events(&events, peer.source()).is_empty());
         }
     });
 }

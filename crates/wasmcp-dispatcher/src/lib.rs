@@ -5,7 +5,7 @@ pub mod legacy_stdio;
 mod modern;
 pub mod remote_mcp;
 mod secret_refs;
-pub mod tool_pages;
+mod tool_pages;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;

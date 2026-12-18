@@ -299,6 +299,11 @@ impl RemoteMcpClient {
         let timeout = Duration::from_millis(self.config.discovery_timeout_ms);
         let redactor = self.redactor();
 
+        // Only a limit of this discovery counts.
+        *self
+            .limit_hit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         let fut = async {
             match self.detect_era().await? {
                 Era::Modern => {

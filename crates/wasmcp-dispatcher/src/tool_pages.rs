@@ -62,7 +62,6 @@ impl fmt::Display for PageError {
             Self::RepeatedCursor { page } => {
                 write!(f, "the cursor of page {page} was sent before")
             }
-            // `lib.rs` reports the limit by the key named here.
             Self::Limit { key, limit } => {
                 write!(f, "the tool list exceeds limits.{key} ({limit})")
             }
@@ -100,6 +99,12 @@ impl ToolPages {
     /// [`PageError`] if the response is no valid page or a limit is exceeded.
     pub fn add(&mut self, response: Value) -> Result<Option<String>, PageError> {
         self.pages += 1;
+        if self.pages > self.limits.max_pages {
+            return Err(PageError::Limit {
+                key: "max_tool_list_pages",
+                limit: self.limits.max_pages,
+            });
+        }
         if let Some(err) = response.get("error") {
             return Err(PageError::Protocol(format!("tools/list error: {err}")));
         }
@@ -260,6 +265,19 @@ mod tests {
             }
         );
         assert!(err.to_string().contains("limits.max_tool_list_pages (2)"));
+    }
+
+    // tools-list-pagination AC-3: no page is accepted beyond max_tool_list_pages, also with a limit of zero
+    #[test]
+    fn no_page_beyond_the_limit() {
+        let mut pages = ToolPages::new(limits(0, 100, 1 << 20));
+        assert_eq!(
+            pages.add(page(&["a"], None)),
+            Err(PageError::Limit {
+                key: "max_tool_list_pages",
+                limit: 0
+            })
+        );
     }
 
     // tools-list-pagination AC-3: max_tools_per_server counts every entry of all pages
