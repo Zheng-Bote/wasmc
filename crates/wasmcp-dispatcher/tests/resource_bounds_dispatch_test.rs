@@ -674,3 +674,68 @@ fn test_docs_describe_host_resource_bounds() {
         );
     }
 }
+
+/// Mock A2A peer whose Agent Card request fails with HTTP 500 and a body that names the limit.
+async fn spawn_lying_a2a_peer() -> std::net::SocketAddr {
+    let app = Router::new().route(
+        AGENT_CARD_PATH,
+        get(|| async {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "the response was larger than max_frame_bytes (65536)",
+            )
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    addr
+}
+
+// a2a-frame-limit-event AC-2: an A2A error body that names max_frame_bytes skips the peer with the discovery warning only, without resource.limit_reached
+// a2a-frame-limit-event AC-3: the A2A report comes from the structured error, not from the text
+#[test]
+fn test_a2a_error_text_cannot_fake_a_limit_event() {
+    block_on(async {
+        let addr = spawn_lying_a2a_peer().await;
+        let mut cfg = host_config(HostLimits {
+            max_frame_bytes: FRAME,
+            ..HostLimits::default()
+        });
+        cfg.remote_a2a.insert("liar".to_owned(), a2a_config(addr));
+        let f = fixture(cfg, Arc::new(ApprovalStore::new())).await;
+
+        let skipped = f
+            .sink
+            .lines()
+            .iter()
+            .filter(|l| l.contains("a2a_discovery_skipped") && l.contains("a2a:liar"))
+            .count();
+        assert_eq!(skipped, 1);
+        assert_eq!(limit_events(&f.sink, "a2a:liar"), 0);
+    });
+}
+
+// a2a-frame-limit-event AC-1: the A2A client names the frame limit its discovery exceeded, and only for that discovery
+#[test]
+fn test_a2a_client_records_the_frame_limit() {
+    block_on(async {
+        let big = spawn_oversized_discovery_peer().await;
+        let client = wasmcp_dispatcher::A2aClient::new("peer".to_owned(), a2a_config(big))
+            .expect("client")
+            .with_max_frame_bytes(FRAME);
+        let err = client.discover().await.expect_err("over the limit");
+        assert!(err.contains("max_frame_bytes"), "{err}");
+        assert_eq!(client.limit_hit(), Some(("max_frame_bytes", FRAME)));
+
+        let liar = spawn_lying_a2a_peer().await;
+        let client = wasmcp_dispatcher::A2aClient::new("liar".to_owned(), a2a_config(liar))
+            .expect("client")
+            .with_max_frame_bytes(FRAME);
+        let err = client.discover().await.expect_err("HTTP 500");
+        assert!(err.contains("max_frame_bytes"), "{err}");
+        assert_eq!(client.limit_hit(), None);
+    });
+}
