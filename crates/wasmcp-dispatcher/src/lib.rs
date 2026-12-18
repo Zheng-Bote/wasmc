@@ -461,30 +461,17 @@ struct DiscoveredA2aBatch {
     highest: AccessLevel,
 }
 
-/// Emits `resource.limit_reached` when a peer was skipped at discovery because its tool list
-/// exceeded a limit (ADR 0018; the reason names `limits.<key>`) or, with `frame_errors`, a
-/// response exceeded `max_frame_bytes` (ADR 0011 decision 4; the frame errors of the remote MCP
-/// and A2A clients name `max_frame_bytes`). Legacy STDIO bridges report their own frame errors.
-fn report_discovery_limit(
+/// Emits `resource.limit_reached` when an A2A peer was skipped at discovery because a response
+/// exceeded `max_frame_bytes` (ADR 0011 decision 4); its frame errors name `max_frame_bytes`.
+/// Remote MCP servers and Legacy STDIO bridges report from the structured error instead.
+fn report_discovery_frame_limit(
     telemetry: &dyn TelemetrySink,
     source: &str,
-    limits: &HostLimits,
+    max_frame_bytes: usize,
     reason: &str,
-    frame_errors: bool,
 ) {
-    let tool_list = [
-        ("limits.max_tool_list_pages", limits.max_tool_list_pages),
-        ("limits.max_tools_per_server", limits.max_tools_per_server),
-        ("limits.max_frame_bytes", limits.max_frame_bytes),
-    ];
-    if let Some((_, limit)) = tool_list.iter().find(|(key, _)| reason.contains(key)) {
-        telemetry.emit(&resource_limit_event(source, *limit, reason));
-    } else if frame_errors && reason.contains("max_frame_bytes") {
-        telemetry.emit(&resource_limit_event(
-            source,
-            limits.max_frame_bytes,
-            reason,
-        ));
+    if reason.contains("max_frame_bytes") {
+        telemetry.emit(&resource_limit_event(source, max_frame_bytes, reason));
     }
 }
 
@@ -576,7 +563,17 @@ impl Dispatcher {
                             tools: discovery.tools,
                         })
                     }
-                    Err(err_msg) => Err((name_clone, err_msg)),
+                    Err(err_msg) => {
+                        // From the structured error, never from the text (ADR 0011, ADR 0018).
+                        if let Some((_, limit)) = client.limit_hit() {
+                            telemetry.emit(&resource_limit_event(
+                                &format!("remote:{name_clone}"),
+                                limit,
+                                err_msg.clone(),
+                            ));
+                        }
+                        Err((name_clone, err_msg))
+                    }
                 }
             });
         }
@@ -665,13 +662,6 @@ impl Dispatcher {
                         "remote_discovery_skipped",
                     );
                     ev.component = Some(format!("remote:{server_name}"));
-                    report_discovery_limit(
-                        cfg.telemetry.as_ref(),
-                        &format!("remote:{server_name}"),
-                        &cfg.host_config.limits,
-                        &reason,
-                        true,
-                    );
                     ev.message = Some(reason);
                     cfg.telemetry.emit(&ev);
                 }
@@ -702,13 +692,6 @@ impl Dispatcher {
                         "legacy_discovery_skipped",
                     );
                     ev.component = Some(format!("legacy:{bridge_name}"));
-                    report_discovery_limit(
-                        cfg.telemetry.as_ref(),
-                        &format!("legacy:{bridge_name}"),
-                        &cfg.host_config.limits,
-                        &reason,
-                        false,
-                    );
                     ev.message = Some(reason);
                     cfg.telemetry.emit(&ev);
                 }
@@ -739,12 +722,11 @@ impl Dispatcher {
                         "a2a_discovery_skipped",
                     );
                     ev.component = Some(format!("a2a:{server_name}"));
-                    report_discovery_limit(
+                    report_discovery_frame_limit(
                         cfg.telemetry.as_ref(),
                         &format!("a2a:{server_name}"),
-                        &cfg.host_config.limits,
+                        cfg.host_config.limits.max_frame_bytes,
                         &reason,
-                        true,
                     );
                     ev.message = Some(reason);
                     cfg.telemetry.emit(&ev);

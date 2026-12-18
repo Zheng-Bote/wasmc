@@ -44,6 +44,17 @@ pub enum PageError {
     Limit { key: &'static str, limit: usize },
 }
 
+impl PageError {
+    /// The key and value of the limit that was exceeded, if this is a limit error.
+    #[must_use]
+    pub fn limit(&self) -> Option<(&'static str, usize)> {
+        match self {
+            Self::Limit { key, limit } => Some((key, *limit)),
+            Self::Protocol(_) | Self::RepeatedCursor { .. } => None,
+        }
+    }
+}
+
 impl fmt::Display for PageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

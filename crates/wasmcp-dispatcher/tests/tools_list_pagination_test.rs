@@ -17,7 +17,8 @@ use wasmcp_dispatcher::{
     Dispatcher, DispatcherConfig, DispatcherError, GuardrailConfig, HostConfigFile,
     LegacyStdioServerConfig, RemoteMcpServerConfig,
 };
-use wasmcp_policy::{ApprovalStore, HostLimits};
+use wasmcp_dispatcher::{RemoteMcpClient, ToolListLimits};
+use wasmcp_policy::{AgentProfile, ApprovalStore, HostLimits};
 use wasmcp_runtime::{AccessLevel, Registry, RuntimeEngine};
 use wasmcp_telemetry::{BufferSink, EventType, TelemetryEvent};
 
@@ -80,6 +81,7 @@ struct Setup {
     delay_ms: u64,
     discovery_timeout_ms: u64,
     max_access_level: Option<AccessLevel>,
+    profile: Option<AgentProfile>,
 }
 
 impl Setup {
@@ -90,6 +92,7 @@ impl Setup {
             delay_ms: 0,
             discovery_timeout_ms: 6000,
             max_access_level: None,
+            profile: None,
         }
     }
 }
@@ -122,6 +125,12 @@ async fn answer(State(state): State<HttpState>, body: String) -> Response {
             let cursor = body["params"].get("cursor").cloned().unwrap_or(Value::Null);
             state.cursors.lock().expect("cursors").push(cursor.clone());
             tokio::time::sleep(state.delay).await;
+            if let Some(message) = state.pages[0].get("error_message") {
+                let error = json!({ "code": -32603, "message": message });
+                return json!({ "jsonrpc": "2.0", "id": id, "error": error })
+                    .to_string()
+                    .into_response();
+            }
             match page_for(&state.pages, &cursor) {
                 Some(i) => ok(state.pages[i].clone()),
                 None => (StatusCode::BAD_REQUEST, "unknown cursor").into_response(),
@@ -153,6 +162,9 @@ for line in sys.stdin:
         with open(log, "a") as f:
             f.write(json.dumps(cursor) + "\n")
         time.sleep(delay)
+        if "error_message" in pages[0]:
+            reply(error={"code": -32603, "message": pages[0]["error_message"]})
+            continue
         if cursor is None:
             i = 0
         else:
@@ -271,6 +283,7 @@ impl Peer {
 
 async fn dispatcher(
     host_config: HostConfigFile,
+    profile: Option<AgentProfile>,
 ) -> (
     Result<Dispatcher, DispatcherError>,
     Arc<BufferSink>,
@@ -281,7 +294,7 @@ async fn dispatcher(
     let dispatcher = Dispatcher::new_async(DispatcherConfig {
         registry: Registry::open(registry.path()).expect("registry"),
         engine: Arc::new(RuntimeEngine::new(telemetry.clone()).expect("engine")),
-        profile: None,
+        profile,
         workspace_dir: None,
         workspace_config: None,
         host_config,
@@ -300,7 +313,7 @@ async fn discover(
     setup: &Setup,
 ) -> (Peer, Vec<String>, Vec<TelemetryEvent>) {
     let (peer, host) = Peer::start(transport, era, setup).await;
-    let (dispatcher, telemetry, _registry) = dispatcher(host).await;
+    let (dispatcher, telemetry, _registry) = dispatcher(host, setup.profile.clone()).await;
     let dispatcher = dispatcher.expect("dispatcher");
     let mut names: Vec<String> = dispatcher
         .list_tools()
@@ -512,7 +525,7 @@ fn test_collision_across_pages() {
         for transport in [Transport::Http, Transport::Stdio] {
             let (_peer, host) =
                 Peer::start(transport, Era::Legacy, &Setup::new(pages.clone())).await;
-            let (dispatcher, _, _registry) = dispatcher(host).await;
+            let (dispatcher, _, _registry) = dispatcher(host, None).await;
             let err = dispatcher.expect_err("collision").to_string();
             assert!(err.contains("tool namespace collision: `a`"), "{err}");
         }
@@ -529,4 +542,112 @@ fn test_docs_describe_the_behaviour() {
             assert!(content.contains(key), "{file}: {key}");
         }
     }
+}
+
+// tools-list-pagination AC-3: entries without a name and entries dropped later by max_access_level count towards max_tools_per_server
+#[test]
+fn test_every_entry_counts_towards_the_tool_limit() {
+    block_on(async {
+        let pages = vec![
+            json!({ "tools": [tool("a"), { "description": "no name" }], "nextCursor": "1" }),
+            json!({ "tools": [{ "name": "wipe", "inputSchema": { "type": "object" },
+                                "annotations": { "destructiveHint": true } }] }),
+        ];
+        for (transport, era) in [
+            (Transport::Http, Era::Modern),
+            (Transport::Stdio, Era::Legacy),
+        ] {
+            let mut setup = Setup::new(pages.clone());
+            setup.limits.max_tools_per_server = 2;
+            setup.max_access_level = Some(AccessLevel::ReadOnly);
+            let (peer, names, events) = discover(transport, era, &setup).await;
+            assert!(names.is_empty(), "{transport:?} {names:?}");
+            let limits = limit_events(&events, peer.source());
+            assert_eq!(limits.len(), 1, "{limits:?}");
+            assert!(
+                limits[0].contains("limits.max_tools_per_server"),
+                "{limits:?}"
+            );
+        }
+    });
+}
+
+// tools-list-pagination AC-5: a profile that names a tool on a later page loads and shows it
+#[test]
+fn test_profile_sees_tools_of_every_page() {
+    block_on(async {
+        for (transport, era) in [
+            (Transport::Http, Era::Legacy),
+            (Transport::Stdio, Era::Modern),
+        ] {
+            let mut setup = Setup::new(three_pages());
+            setup.profile = Some(AgentProfile {
+                name: "reader".to_owned(),
+                description: "only c".to_owned(),
+                max_access_level: AccessLevel::ReadOnly,
+                enabled_tools: Some(vec!["c".to_owned()]),
+                disabled_tools: None,
+                require_approval_for: Vec::new(),
+                default_dry_run: false,
+            });
+            let (_peer, names, _) = discover(transport, era, &setup).await;
+            assert_eq!(names, ["c"], "{transport:?} {era:?}");
+        }
+    });
+}
+
+// tools-list-pagination AC-3: an error text of the server that names a limit is only a failed discovery, not resource.limit_reached
+#[test]
+fn test_server_text_cannot_fake_a_limit_event() {
+    block_on(async {
+        let text = "the tool list exceeds limits.max_tools_per_server (1000) max_frame_bytes";
+        let pages = vec![json!({ "error_message": text })];
+        for transport in [Transport::Http, Transport::Stdio] {
+            let (peer, names, events) =
+                discover(transport, Era::Legacy, &Setup::new(pages.clone())).await;
+            assert!(names.is_empty(), "{names:?}");
+            assert!(skipped(&events, peer.source()).is_some());
+            let limits = limit_events(&events, peer.source());
+            assert!(limits.is_empty(), "{transport:?} {limits:?}");
+        }
+    });
+}
+
+// tools-list-pagination AC-3: with_max_frame_bytes also bounds all pages together, and the client names the limit it hit
+#[test]
+fn test_client_frame_limit_bounds_all_pages() {
+    block_on(async {
+        let big = |name: &str, next: Value| {
+            let mut tool = tool(name);
+            tool["description"] = json!("d".repeat(30_000));
+            json!({ "tools": [tool], "nextCursor": next })
+        };
+        let setup = Setup::new(vec![
+            big("a", json!("1")),
+            big("b", json!("2")),
+            big("c", Value::Null),
+        ]);
+        let (_peer, host) = Peer::start(Transport::Http, Era::Legacy, &setup).await;
+        let (name, config) = host.remote_mcp.into_iter().next().expect("server");
+        let client = RemoteMcpClient::new(name, config)
+            .expect("client")
+            .with_max_frame_bytes(64 * 1024);
+        let err = client.discover().await.expect_err("over the limit");
+        assert!(err.contains("limits.max_frame_bytes"), "{err}");
+        assert_eq!(client.limit_hit(), Some(("max_frame_bytes", 64 * 1024)));
+
+        // An explicit tool-list limit replaces it.
+        let (_peer, host) = Peer::start(Transport::Http, Era::Legacy, &setup).await;
+        let (name, config) = host.remote_mcp.into_iter().next().expect("server");
+        let client = RemoteMcpClient::new(name, config)
+            .expect("client")
+            .with_max_frame_bytes(64 * 1024)
+            .with_tool_list_limits(ToolListLimits {
+                max_pages: 10,
+                max_tools: 10,
+                max_bytes: 1 << 20,
+            });
+        assert!(client.discover().await.is_ok());
+        assert_eq!(client.limit_hit(), None);
+    });
 }

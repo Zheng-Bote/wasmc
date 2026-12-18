@@ -283,12 +283,19 @@ enum DiscoveryError {
     /// The process ended or closed a pipe.
     ConnectionLost(String),
     Failed(String),
+    /// The tool list exceeded a limit, whose value is `limit`; `message` names it (ADR 0018).
+    Limit {
+        message: String,
+        limit: usize,
+    },
 }
 
 impl From<DiscoveryError> for String {
     fn from(err: DiscoveryError) -> Self {
         match err {
-            DiscoveryError::ConnectionLost(msg) | DiscoveryError::Failed(msg) => msg,
+            DiscoveryError::ConnectionLost(msg)
+            | DiscoveryError::Failed(msg)
+            | DiscoveryError::Limit { message: msg, .. } => msg,
         }
     }
 }
@@ -329,6 +336,17 @@ impl LegacyStdioClient {
         let redactor = build_redactor(&config);
         let timeout_ms = config.discovery_timeout_ms;
 
+        // A tool list over a limit is reported here, from the structured error (ADR 0018).
+        let report = |err: DiscoveryError| {
+            if let DiscoveryError::Limit { message, limit, .. } = &err {
+                telemetry.emit(&resource_limit_event(
+                    &format!("legacy:{name}"),
+                    *limit,
+                    redactor.redact_str(message),
+                ));
+            }
+            String::from(err)
+        };
         let discovery = async {
             let spawn = || Self::spawn(&name, &config, &telemetry, limits);
             let client = spawn().await?;
@@ -342,10 +360,10 @@ impl LegacyStdioClient {
                     }
                     drop(client);
                     let client = spawn().await?;
-                    let tools = client.run_legacy_discovery().await?;
+                    let tools = client.run_legacy_discovery().await.map_err(report)?;
                     Ok((client, tools))
                 }
-                Err(err) => Err(String::from(err)),
+                Err(err) => Err(report(err)),
             }
         };
         match tokio::time::timeout(Duration::from_millis(timeout_ms), discovery).await {
@@ -734,9 +752,14 @@ impl LegacyStdioClient {
                 modern::check_result_type(result, "LEGACY_PROTOCOL_ERROR")
                     .map_err(|err| DiscoveryError::Failed(format!("legacy tools/list: {err}")))?;
             }
-            match pages.add(response).map_err(|err| {
-                DiscoveryError::Failed(format!("legacy STDIO bridge `{}`: {err}", self.name))
-            })? {
+            let next = pages.add(response).map_err(|err| {
+                let message = format!("legacy STDIO bridge `{}`: {err}", self.name);
+                match err.limit() {
+                    Some((_, limit)) => DiscoveryError::Limit { message, limit },
+                    None => DiscoveryError::Failed(message),
+                }
+            })?;
+            match next {
                 Some(next) => cursor = Some(next),
                 None => return Ok(pages.into_tools()),
             }
