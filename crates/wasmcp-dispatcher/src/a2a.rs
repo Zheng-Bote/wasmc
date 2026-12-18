@@ -583,14 +583,14 @@ impl A2aClient {
     /// Discovers the remote Agent Card (`GET /.well-known/agent-card.json`) under `discovery_timeout_ms`
     /// and maps each permitted skill into a unified `A2ATool` entry.
     pub async fn discover(&self) -> Result<A2aDiscovery, String> {
+        // Only a limit of this discovery counts.
+        self.set_limit_hit(None);
         let redactor = self.redactor();
         let url = format!("{}{AGENT_CARD_PATH}", self.base_url());
         let headers = self
             .auth_headers(false)
             .map_err(|e| redactor.redact_str(&e))?;
         let timeout = Duration::from_millis(self.config.discovery_timeout_ms);
-        // Only a limit of this discovery counts.
-        self.set_limit_hit(None);
 
         // The timeout covers the body too: a peer that stalls mid-body cannot hang startup.
         let fetch = async {
