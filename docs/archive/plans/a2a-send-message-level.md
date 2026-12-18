@@ -1,7 +1,8 @@
 ---
 feature: a2a-send-message-level
-status: active
+status: archived
 archive-after:
+release: v0.6.0
 ---
 
 # Plan — Access Level of Messages to A2A Agents

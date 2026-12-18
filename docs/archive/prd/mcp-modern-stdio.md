@@ -1,6 +1,6 @@
 ---
 feature: mcp-modern-stdio
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-mcp/**
@@ -8,6 +8,7 @@ touches:
   - docs/arc42.md
   - README.md
   - CHANGELOG.md
+release: v0.6.0
 ---
 
 # PRD — MCP 2026-07-28 over STDIO

@@ -1,7 +1,8 @@
 ---
 feature: stdio-write-timeout
-status: active
+status: archived
 archive-after:
+release: v0.6.0
 ---
 
 # Plan — Time Limit for Writes to STDIO Servers

@@ -1,6 +1,6 @@
 ---
 feature: call-ownership
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-mcp/**
@@ -10,6 +10,7 @@ touches:
   - docs/arc42.md
   - docs/adr/0016-mcp-2026-07-28-dual-era.md
   - CHANGELOG.md
+release: v0.6.0
 ---
 
 # Tech Spec — Call Ownership

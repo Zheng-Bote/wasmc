@@ -1,7 +1,8 @@
 ---
 feature: mcp-modern-stdio
-status: active
+status: archived
 archive-after:
+release: v0.6.0
 ---
 
 # Plan — MCP 2026-07-28 over STDIO

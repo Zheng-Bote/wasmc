@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-18
+
+MCP `2026-07-28`: `wasmcp serve` speaks the new protocol version next to `2025-11-25`, over STDIO and Streamable HTTP, and talks to other MCP servers in the version they speak. `wasmcp` reads all pages of their tool lists. Security: `wasmtime` 51.0.2 fixes three advisories, other servers can no longer lower the access level of their tools, and calls belong to the client that started them. A Legacy STDIO server that stops reading no longer hangs a call.
+
+**Behaviour changes, please read before updating:** tools of remote MCP servers, Legacy STDIO bridges and A2A agents count as `mutating` unless you trust the server (`trust_annotations`, `access_levels`); read-only modes and profiles may hide them now. `a2a_send_message` needs the level of the skill. An unknown key in a server table stops the start. Details under *Changed*. The tool ABI `wasmcp:tool@0.4.0` and the WIT contracts are unchanged; installed components keep running without a reinstall.
+
 ### Added
 
 - **New `[limits]` keys `max_tool_list_pages` (default 100) and `max_tools_per_server` (default 1000)** for the tool lists of other MCP servers (`crates/wasmcp-policy`, ADR 0018).
@@ -28,6 +34,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **`wasmcp-policy` library API (ADR 0018):** `HostLimits` has the public fields `max_tool_list_pages` and `max_tools_per_server`; code that builds `HostLimits` with a struct literal must set them or use `..Default::default()`. Configuration files are not affected.
 - **`wasmcp-dispatcher` library API (ADR 0018):** `LegacyStdioClient::spawn_and_discover_with_limit(.., max_frame_bytes)` is now `spawn_and_discover_with_limits(.., ToolListLimits)`; `ToolListLimits` is new and public. `RemoteMcpClient` has `with_tool_list_limits` and `limit_hit`; `with_max_frame_bytes` now also bounds the tool list in all pages together. For remote MCP servers, `resource.limit_reached` at discovery now comes from the structured error, so an error text of the server can no longer trigger it.
 - **Behaviour change: access levels of tools of other servers (ADR 0017).** Tools of remote MCP servers, Legacy STDIO bridges and A2A agents are no longer read-only just because the server says so; they count as `mutating`. They disappear from `--read-only-mode` and from connections and profiles with `max_access_level = "read_only"`. A read-only profile that names such a tool in `enabled_tools` no longer loads. With `--shadow`, their calls are only recorded, and profiles with `require_approval_for = ["mutating"]` demand an approval for them. To restore the old behaviour for a server you know, set `trust_annotations = true` in its table in `~/.wasmcp/config.toml`, or set single tools in its table `access_levels`.
   - A tool that `max_access_level` of its connection now hides is unknown to every profile that names it in `enabled_tools` or `disabled_tools`; such a profile no longer loads.
