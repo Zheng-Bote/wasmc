@@ -14,7 +14,7 @@ release: v0.1.0
 
 # Tech Spec — MVP Rust SDK, Host SQLite Capability & Built-in Components (`mvp-sdk-and-builtin-tools`)
 
-Implements [`docs/prd/mvp-sdk-and-builtin-tools.md`](../prd/mvp-sdk-and-builtin-tools.md). [`constitution.md`](../../constitution.md) and ADRs ([0001](../adr/0001-tech-stack-and-workspace-layout.md), [0002](../adr/0002-sandbox-and-capability-isolation.md)) take precedence.
+Implements [`docs/prd/mvp-sdk-and-builtin-tools.md`](../prd/mvp-sdk-and-builtin-tools.md). [`constitution.md`](../../../constitution.md) and ADRs ([0001](../../adr/0001-tech-stack-and-workspace-layout.md), [0002](../../adr/0002-sandbox-and-capability-isolation.md)) take precedence.
 
 ## Architecture
 

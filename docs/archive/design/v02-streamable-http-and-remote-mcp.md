@@ -14,7 +14,7 @@ release: v0.2.0
 
 # Tech Spec — Streamable HTTP Transport, Remote MCP Proxy & Lifecycle Notifications (`v02-streamable-http-and-remote-mcp`)
 
-Implements [`docs/prd/v02-streamable-http-and-remote-mcp.md`](../prd/v02-streamable-http-and-remote-mcp.md) for Issue #15. [`constitution.md`](../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
+Implements [`docs/prd/v02-streamable-http-and-remote-mcp.md`](../prd/v02-streamable-http-and-remote-mcp.md) for Issue #15. [`constitution.md`](../../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
 
 ## Architecture
 

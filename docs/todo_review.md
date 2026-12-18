@@ -57,7 +57,7 @@ Ein einziges, sprachübergreifendes Skript erkennt anhand der Repo-Dateien autom
 
 Da OpenCode die Gates vor jedem Push/PR ausführt, liegt die Arbeitsanweisung direkt bei OpenCode:
 * **Regeldatei:** `~/.config/opencode/instructions/review-gates.md` (eingebunden über `"instructions"` in `~/.config/opencode/opencode.json`).
-* **Berechtigung:** `"shell": "dev-gate *"` (und `"dev-gate"`) in `~/.config/opencode/opencode.json` freigegeben.
+* **Berechtigung:** In `~/.config/opencode/opencode.json` über `permissions` freigegeben: `{ "action": "shell", "resource": "dev-gate *", "effect": "allow" }` (und `{ "action": "shell", "resource": "dev-gate", "effect": "allow" }`).
 * **Aufgabe von OpenCode:**
   1. Vor Push/PR `dev-gate --pr` ausführen.
   2. Offensichtliche Gate-Fehler (Formatierung, simple Lints/Warnings) direkt beheben und Gate erneut laufen lassen.
@@ -89,8 +89,8 @@ Agy (`Gemini 4 Neon`) erhält den PR-Branch + den Gate-Report und prüft gezielt
 - [x] `~/.local/bin/dev-gate` erstellen und lokal testen (Rust + C++ + Go + TS + `trivy` + `osv-scanner` + `--sbom`)
 - [x] OpenCode-`instructions` (`~/.config/opencode/instructions/review-gates.md`) + `permissions` in `~/.config/opencode/opencode.json` hinterlegen
 - [x] Delegation-Verweis auf `dev-gate --pr` in `~/.claude/CLAUDE.md` angleichen
-- [ ] `deny.toml` im `wasmc`-Repo anlegen (Lizenzen, Advisories, Bans, Sources)
-- [ ] Security-Job (`cargo audit`, `cargo deny`, `osv-scanner`, `trivy fs`) in `.github/workflows/ci.yml` ergänzen
-- [ ] Release-Workflow um automatische CycloneDX- & SPDX-SBOM-Erzeugung als Release Assets erweitern
+- [x] `deny.toml` im `wasmc`-Repo anlegen (Lizenzen, Advisories, Bans, Sources) — `deny.toml`
+- [x] Security-Job (`cargo audit`, `cargo deny`, `osv-scanner`, `trivy fs`) in `.github/workflows/ci.yml` ergänzen — umgesetzt in `.github/workflows/security.yml`
+- [x] Release-Workflow um automatische CycloneDX- & SPDX-SBOM-Erzeugung als Release Assets erweitern — `.github/workflows/release-sbom.yml`
 - [ ] Optional für Go-Projekte installieren: `go install golang.org/x/vuln/cmd/govulncheck@latest` und `brew install golangci-lint`
-- [ ] Optional in `.gitignore` prüfen, dass `.sbom/` / `target/sbom/` ignoriert sind
+- [x] Optional in `.gitignore` prüfen, dass `.sbom/` / `target/sbom/` ignoriert sind — `.gitignore` (`/target/`, `.sbom/`)

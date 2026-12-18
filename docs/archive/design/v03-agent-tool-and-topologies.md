@@ -15,7 +15,7 @@ release: v0.3.0
 
 # Tech Spec — `wasmcp:agent` WIT Contract, Local `AgentTool` & Multi-Agent Topologies (`v03-agent-tool-and-topologies`)
 
-Implements [`docs/prd/v03-agent-tool-and-topologies.md`](../prd/v03-agent-tool-and-topologies.md) for Issue #30. [`constitution.md`](../../constitution.md) takes strict precedence; unidirectional layering and all sandbox invariants remain intact.
+Implements [`docs/prd/v03-agent-tool-and-topologies.md`](../prd/v03-agent-tool-and-topologies.md) for Issue #30. [`constitution.md`](../../../constitution.md) takes strict precedence; unidirectional layering and all sandbox invariants remain intact.
 
 ## Architecture
 

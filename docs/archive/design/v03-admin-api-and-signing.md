@@ -14,7 +14,7 @@ release: v0.3.0
 
 # Tech Spec — Isolated Admin & Session API + Ed25519 Component Signing (`v03-admin-api-and-signing`)
 
-Implements [`docs/prd/v03-admin-api-and-signing.md`](../prd/v03-admin-api-and-signing.md) for Issue #32. [`constitution.md`](../../constitution.md) takes strict precedence; unidirectional layering and all existing security invariants remain intact.
+Implements [`docs/prd/v03-admin-api-and-signing.md`](../prd/v03-admin-api-and-signing.md) for Issue #32. [`constitution.md`](../../../constitution.md) takes strict precedence; unidirectional layering and all existing security invariants remain intact.
 
 ## Architecture
 

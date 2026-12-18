@@ -11,7 +11,7 @@ release: v0.1.0
 
 # Tech Spec — MVP WIT Contract, Telemetry, Registry & Wasmtime Sandbox Runtime (`mvp-wit-and-runtime`)
 
-Implements [`docs/prd/mvp-wit-and-runtime.md`](../prd/mvp-wit-and-runtime.md). [`constitution.md`](../../constitution.md) and ADRs ([0001](../adr/0001-tech-stack-and-workspace-layout.md), [0002](../adr/0002-sandbox-and-capability-isolation.md)) take precedence; this Tech Spec refines them without relaxing any rule.
+Implements [`docs/prd/mvp-wit-and-runtime.md`](../prd/mvp-wit-and-runtime.md). [`constitution.md`](../../../constitution.md) and ADRs ([0001](../../adr/0001-tech-stack-and-workspace-layout.md), [0002](../../adr/0002-sandbox-and-capability-isolation.md)) take precedence; this Tech Spec refines them without relaxing any rule.
 
 ## Architecture
 

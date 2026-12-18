@@ -11,11 +11,11 @@ release: v0.2.1
 
 # Tech Spec — Built-in Ollama WASM Connector (`ollama-connect`)
 
-Implements [`docs/prd/ollama-connect.md`](../prd/ollama-connect.md) for Issue #25. [`constitution.md`](../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
+Implements [`docs/prd/ollama-connect.md`](../prd/ollama-connect.md) for Issue #25. [`constitution.md`](../../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
 
 ## Architecture
 
-`components/ollama-connect` reuses the existing host-enforced `wasmcp:http` capability (`world wasmcp-http-tool` in [`wit/wasmcp-tool.wit`](../../wit/wasmcp-tool.wit)) without changing `wit/` or `crates/wasmcp-runtime`:
+`components/ollama-connect` reuses the existing host-enforced `wasmcp:http` capability (`world wasmcp-http-tool` in [`wit/wasmcp-tool.wit`](../../../wit/wasmcp-tool.wit)) without changing `wit/` or `crates/wasmcp-runtime`:
 
 ```text
   MCP Client / CLI -> wasmcp-mcp -> wasmcp-policy -> wasmcp-dispatcher

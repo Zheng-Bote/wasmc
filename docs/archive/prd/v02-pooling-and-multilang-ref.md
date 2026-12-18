@@ -14,7 +14,7 @@ release: v0.2.0
 
 # PRD — Optional Instance Pooling & Multi-Language Reference Component (`v02-pooling-and-multilang-ref`)
 
-Tracks GitHub Issue #19. Implements optional Wasmtime Instance Pooling and a non-Rust multi-language reference component validating WIT contract portability from [`docs/requirements.md`](../requirements.md) §12.1, §15.5, and §22 (v0.2).
+Tracks GitHub Issue #19. Implements optional Wasmtime Instance Pooling and a non-Rust multi-language reference component validating WIT contract portability from [`docs/requirements.md`](../../requirements.md) §12.1, §15.5, and §22 (v0.2).
 
 ## Problem
 

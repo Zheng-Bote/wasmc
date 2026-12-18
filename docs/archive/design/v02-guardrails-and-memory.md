@@ -16,7 +16,7 @@ release: v0.2.0
 
 # Tech Spec — Operational Guardrails & Persistent Memory (`v02-guardrails-and-memory`)
 
-Implements [`docs/prd/v02-guardrails-and-memory.md`](../prd/v02-guardrails-and-memory.md) for Issue #13. [`constitution.md`](../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
+Implements [`docs/prd/v02-guardrails-and-memory.md`](../prd/v02-guardrails-and-memory.md) for Issue #13. [`constitution.md`](../../../constitution.md) takes strict precedence; this specification refines and never weakens constitutional guarantees.
 
 ## Architecture
 

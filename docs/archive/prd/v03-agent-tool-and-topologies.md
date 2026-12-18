@@ -15,7 +15,7 @@ release: v0.3.0
 
 # PRD — `wasmcp:agent` WIT Contract, Local `AgentTool` & Multi-Agent Topologies (`v03-agent-tool-and-topologies`)
 
-Tracks GitHub Issue #30. Delivers Slice 2 of the `v0.3` Multi-Agent & A2A roadmap from [`docs/requirements.md`](../requirements.md) (§8.2, §9.2, §14.2, §14.3, §14.5, §17, §22): local WebAssembly sub-agent components (`AgentTool`) implementing `package wasmcp:agent@0.2.0` alongside declarative multi-agent topology manifests with static DAG cycle and capability-overlap analysis.
+Tracks GitHub Issue #30. Delivers Slice 2 of the `v0.3` Multi-Agent & A2A roadmap from [`docs/requirements.md`](../../requirements.md) (§8.2, §9.2, §14.2, §14.3, §14.5, §17, §22): local WebAssembly sub-agent components (`AgentTool`) implementing `package wasmcp:agent@0.2.0` alongside declarative multi-agent topology manifests with static DAG cycle and capability-overlap analysis.
 
 ## Problem
 

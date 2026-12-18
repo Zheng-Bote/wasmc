@@ -16,7 +16,7 @@ release: v0.2.0
 
 # PRD — Operational Guardrails & Persistent Memory (`v02-guardrails-and-memory`)
 
-Tracks GitHub Issue #13. Implements the operational resilience guardrails and built-in `memory.wasm` component from [`docs/requirements.md`](../requirements.md) §12.2, §13.2, §15.4, §16, and §22 (v0.2).
+Tracks GitHub Issue #13. Implements the operational resilience guardrails and built-in `memory.wasm` component from [`docs/requirements.md`](../../requirements.md) §12.2, §13.2, §15.4, §16, and §22 (v0.2).
 
 ## Problem
 

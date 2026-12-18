@@ -29,7 +29,12 @@
           "adr/0010-host-enforced-dry-runs",
           "adr/0011-host-resource-bounds",
           "adr/0012-hidden-terminal-input",
-          "adr/0013-tool-abi-0-4-and-strict-secret-handles"
+          "adr/0013-tool-abi-0-4-and-strict-secret-handles",
+          "adr/0014-operator-configured-programs",
+          "adr/0015-process-group-termination",
+          "adr/0016-mcp-2026-07-28-dual-era",
+          "adr/0017-access-levels-of-other-servers",
+          "adr/0018-tool-list-pages-of-other-servers"
         ]
       }
     ]
