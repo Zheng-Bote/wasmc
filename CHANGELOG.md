@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- **A2A agents cannot fake a limit event (`crates/wasmcp-dispatcher`, issue #133):** an A2A agent that answered its Agent Card with an error body naming `max_frame_bytes` made `wasmcp` emit a false `resource.limit_reached` warning. The event now comes from the limit the client recorded, as for remote MCP servers and Legacy STDIO bridges.
+
+### Changed
+
+- `wasmcp-dispatcher`: `A2aClient` has the public method `limit_hit()`, which names the limit its last discovery exceeded.
+
 ## [0.6.0] - 2026-12-18
 
 MCP `2026-07-28`: `wasmcp serve` speaks the new protocol version next to `2025-11-25`, over STDIO and Streamable HTTP, and talks to other MCP servers in the version they speak. `wasmcp` reads all pages of their tool lists. Security: `wasmtime` 51.0.2 fixes three advisories, other servers can no longer lower the access level of their tools, and calls belong to the client that started them. A Legacy STDIO server that stops reading no longer hangs a call.

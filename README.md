@@ -617,7 +617,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 
 ### Next
 
-- **A2A frame limits from the structured error (issue #133)** — an A2A agent can no longer cause a false `resource.limit_reached` through an error text.
+- No feature is planned before v1.0; see *Later*.
 
 ### Later
 

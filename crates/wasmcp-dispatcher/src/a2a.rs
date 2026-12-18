@@ -442,6 +442,8 @@ pub struct A2aClient {
     config: RemoteA2aServerConfig,
     http: reqwest::Client,
     max_frame_bytes: usize,
+    /// The limit the last discovery exceeded, as `(key, value)` (ADR 0011 decision 4).
+    limit_hit: Mutex<Option<(&'static str, usize)>>,
 }
 
 impl fmt::Debug for A2aClient {
@@ -485,7 +487,26 @@ impl A2aClient {
             config,
             http,
             max_frame_bytes: HostLimits::default().max_frame_bytes,
+            limit_hit: Mutex::new(None),
         })
+    }
+
+    /// The limit the last discovery of this peer exceeded, as `(key, value)`, so a skipped peer
+    /// is reported from this and not from the error text, which may hold text of the peer
+    /// (ADR 0011 decision 4).
+    #[must_use]
+    pub fn limit_hit(&self) -> Option<(&'static str, usize)> {
+        *self
+            .limit_hit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn set_limit_hit(&self, hit: Option<(&'static str, usize)>) {
+        *self
+            .limit_hit
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = hit;
     }
 
     /// Sets the largest response body read from this peer (ADR 0011 decision 4).
@@ -562,6 +583,8 @@ impl A2aClient {
     /// Discovers the remote Agent Card (`GET /.well-known/agent-card.json`) under `discovery_timeout_ms`
     /// and maps each permitted skill into a unified `A2ATool` entry.
     pub async fn discover(&self) -> Result<A2aDiscovery, String> {
+        // Only a limit of this discovery counts.
+        self.set_limit_hit(None);
         let redactor = self.redactor();
         let url = format!("{}{AGENT_CARD_PATH}", self.base_url());
         let headers = self
@@ -579,7 +602,12 @@ impl A2aClient {
                 .await
                 .map_err(|e| redactor.redact_str(&format!("A2A discovery HTTP error: {e}")))?;
             let status = resp.status();
-            let body = self.read_body(resp).await.map_err(|e| e.message)?;
+            let body = self.read_body(resp).await.map_err(|e| {
+                if e.kind == A2aErrorKind::FrameTooLarge {
+                    self.set_limit_hit(Some(("max_frame_bytes", self.max_frame_bytes)));
+                }
+                e.message
+            })?;
             Ok::<_, String>((status, body))
         };
         let (status, body) = tokio::time::timeout(timeout, fetch).await.map_err(|_| {
