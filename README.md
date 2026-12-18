@@ -597,6 +597,7 @@ All ADRs in [`docs/adr/`](docs/adr/) are accepted:
 - [ADR 0015 — `rustix` for Ending Process Groups](docs/adr/0015-process-group-termination.md)
 - [ADR 0016 — MCP 2026-07-28 Next to 2025-11-25](docs/adr/0016-mcp-2026-07-28-dual-era.md)
 - [ADR 0017 — The Operator Decides the Access Level of Tools of Other Servers](docs/adr/0017-access-levels-of-other-servers.md)
+- [ADR 0018 — Reading All Pages of the Tool List of Other Servers](docs/adr/0018-tool-list-pages-of-other-servers.md)
 
 ---
 
