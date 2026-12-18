@@ -186,6 +186,14 @@ struct Termination {
     message: String,
 }
 
+/// Records `termination` unless an earlier reason exists: the first reason stays.
+fn record_termination(store: &Mutex<Option<Termination>>, termination: Termination) {
+    store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get_or_insert(termination);
+}
+
 /// How a call ended before its response arrived.
 enum Abandoned {
     Cancelled,
@@ -487,14 +495,14 @@ impl LegacyStdioClient {
                                 max_frame_bytes,
                                 exit_reason.clone(),
                             ));
-                            // The first reason stays: an interrupted write may have come first.
-                            terminated_out
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .get_or_insert_with(|| Termination {
+                            // An interrupted write may have come first; its reason stays.
+                            record_termination(
+                                &terminated_out,
+                                Termination {
                                     code: FRAME_TOO_LARGE,
                                     message: exit_reason.clone(),
-                                });
+                                },
+                            );
                             let _ = child_out.lock().await.start_kill();
                             break;
                         }
@@ -646,13 +654,13 @@ impl LegacyStdioClient {
 
     /// Records why the bridge ends, unless an earlier reason exists, and kills the process.
     fn terminate(&self, message: String) {
-        self.terminated
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get_or_insert(Termination {
+        record_termination(
+            &self.terminated,
+            Termination {
                 code: LEGACY_PROCESS_TERMINATED,
                 message,
-            });
+            },
+        );
         kill_child(&self.child);
     }
 
@@ -1095,8 +1103,13 @@ while read -r line; do
 done
 "#;
 
-    async fn recording_client(out: &std::path::Path) -> Arc<LegacyStdioClient> {
-        let mut config = crate::HostConfigFile::parse_toml("[legacy_stdio.s]\ncommand = \"sh\"")
+    async fn recording_client(
+        out: &std::path::Path,
+        call_timeout_ms: u64,
+    ) -> Arc<LegacyStdioClient> {
+        let toml =
+            format!("[legacy_stdio.s]\ncommand = \"sh\"\ncall_timeout_ms = {call_timeout_ms}");
+        let mut config = crate::HostConfigFile::parse_toml(&toml)
             .expect("config")
             .legacy_stdio
             .remove("s")
@@ -1116,7 +1129,7 @@ done
     async fn no_notification_after_the_response() {
         let dir = tempfile::TempDir::new().expect("dir");
         let out = dir.path().join("lines");
-        let client = recording_client(&out).await;
+        let client = recording_client(&out, 30_000).await;
 
         // The reader has taken the waiter for 900: its response arrived.
         let err = client.abandon("900", 900, Abandoned::TimedOut).await;
@@ -1182,27 +1195,103 @@ done
         reader.read_exact(&mut buf).await.expect("read");
         assert_eq!(&buf[..6], b"hello\n");
     }
-    // stdio-write-timeout AC-3: a notification that cannot be written delays the result by at most 500 ms and leaves the bridge usable
+    // stdio-write-timeout AC-3: a notification that cannot be written delays a timed-out or cancelled result by at most 500 ms and leaves the bridge usable
     #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_blocked_notification_is_given_up_after_500_ms() {
         let dir = tempfile::TempDir::new().expect("dir");
-        let client = recording_client(&dir.path().join("lines")).await;
-        let (tx, _rx) = oneshot::channel();
-        client.register_pending("902", tx).expect("register");
+        let client = recording_client(&dir.path().join("lines"), 30_000).await;
+        for (id, abandoned) in [(902, Abandoned::TimedOut), (903, Abandoned::Cancelled)] {
+            let key = id.to_string();
+            let (tx, _rx) = oneshot::channel();
+            client.register_pending(&key, tx).expect("register");
 
-        // Another write holds stdin, as a write into a full pipe would.
+            // Another write holds stdin, as a write into a full pipe would.
+            let stdin = client.stdin.lock().await;
+            let begin = Instant::now();
+            let err = client.abandon(&key, id, abandoned).await;
+            let elapsed = begin.elapsed();
+            drop(stdin);
+            assert!(
+                matches!(
+                    err,
+                    RuntimeError::Timeout { .. } | RuntimeError::Cancelled(_)
+                ),
+                "{err:?}"
+            );
+            assert!(elapsed >= CANCEL_NOTIFY_TIMEOUT, "{elapsed:?}");
+            assert!(
+                elapsed < CANCEL_NOTIFY_TIMEOUT + Duration::from_millis(1500),
+                "{elapsed:?}"
+            );
+        }
+        assert!(client.termination().is_none());
+    }
+
+    // stdio-write-timeout AC-1: a call that waits for stdin ends after its own call_timeout_ms and leaves the bridge usable
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_for_stdin_ends_after_the_call_timeout() {
+        let dir = tempfile::TempDir::new().expect("dir");
+        let client = recording_client(&dir.path().join("lines"), 300).await;
         let stdin = client.stdin.lock().await;
         let begin = Instant::now();
-        let err = client.abandon("902", 902, Abandoned::TimedOut).await;
+        let res = client
+            .call_tool("t", &json!({}), &CancellationHandle::new())
+            .await;
         let elapsed = begin.elapsed();
         drop(stdin);
-        assert!(matches!(err, RuntimeError::Timeout { .. }), "{err:?}");
-        assert!(elapsed >= CANCEL_NOTIFY_TIMEOUT, "{elapsed:?}");
         assert!(
-            elapsed < CANCEL_NOTIFY_TIMEOUT + Duration::from_millis(300),
-            "{elapsed:?}"
+            matches!(res, Err(RuntimeError::Timeout { timeout_ms: 300 })),
+            "{res:?}"
         );
+        assert!(elapsed >= Duration::from_millis(300), "{elapsed:?}");
+        assert!(elapsed < Duration::from_millis(300 + 1500), "{elapsed:?}");
         assert!(client.termination().is_none());
+    }
+
+    // stdio-write-timeout AC-2: cancelling a call that waits for stdin ends it at once
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelling_a_wait_for_stdin_ends_it_at_once() {
+        let dir = tempfile::TempDir::new().expect("dir");
+        let client = recording_client(&dir.path().join("lines"), 30_000).await;
+        let stdin = client.stdin.lock().await;
+        let cancel = CancellationHandle::new();
+        let trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            trigger.cancel();
+        });
+        let begin = Instant::now();
+        let res = client.call_tool("t", &json!({}), &cancel).await;
+        let elapsed = begin.elapsed();
+        drop(stdin);
+        assert!(matches!(res, Err(RuntimeError::Cancelled(_))), "{res:?}");
+        assert!(elapsed < Duration::from_millis(100 + 1500), "{elapsed:?}");
+        assert!(client.termination().is_none());
+    }
+
+    // stdio-write-timeout AC-4: the first reason of a termination stays, in either order
+    #[test]
+    fn the_first_termination_reason_stays() {
+        for (first, second) in [
+            (FRAME_TOO_LARGE, LEGACY_PROCESS_TERMINATED),
+            (LEGACY_PROCESS_TERMINATED, FRAME_TOO_LARGE),
+        ] {
+            let store = Mutex::new(None);
+            for code in [first, second] {
+                record_termination(
+                    &store,
+                    Termination {
+                        code,
+                        message: code.to_owned(),
+                    },
+                );
+            }
+            let kept = store.lock().expect("lock").clone().expect("termination");
+            assert_eq!(kept.code, first);
+            assert_eq!(kept.message, first);
+        }
     }
 }

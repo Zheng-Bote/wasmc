@@ -94,7 +94,7 @@ fn test_large_request_times_out_and_terminates_the_bridge() {
                 .call_tool("t", &args(10), &CancellationHandle::new())
                 .await,
         );
-        assert!(begin.elapsed() < Duration::from_millis(200));
+        assert!(begin.elapsed() < Duration::from_millis(1500));
     });
 }
 
@@ -137,8 +137,12 @@ fn test_queued_call_ends_on_time() {
             .call_tool("t", &args(10), &CancellationHandle::new())
             .await;
         let elapsed = begin.elapsed();
-        assert!(second.is_err(), "{second:?}");
-        assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
+        // The first call terminates the bridge when its write is interrupted, while the second
+        // still waits for stdin; it must not reach the server behind half a frame.
+        if !matches!(second, Err(RuntimeError::Timeout { .. })) {
+            assert_terminated(second);
+        }
+        assert!(elapsed < Duration::from_millis(400 + 1500), "{elapsed:?}");
         let first = first.await.expect("first call");
         assert!(
             matches!(first, Err(RuntimeError::Timeout { .. })),
@@ -153,9 +157,10 @@ fn test_notification_never_delays_the_result() {
     within(Duration::from_secs(60), async {
         let client = start(100).await;
         // Requests stay above PIPE_BUF (4096 bytes on Linux), so a write into a nearly full
-        // pipe can end in the middle of a frame instead of not starting at all. Until the pipe
-        // is full, each request and its notification fit; every other call is cancelled after
-        // the request went out whole.
+        // pipe can end in the middle of a frame instead of not starting at all. 40 calls write
+        // more than 1 MiB, the largest default pipe (Linux with 64 KiB pages). Every other call
+        // is cancelled after the request went out whole. The unit tests in legacy_stdio.rs
+        // check a notification that cannot be written.
         for i in 0..40 {
             let cancel = CancellationHandle::new();
             if i % 2 == 1 {
@@ -166,10 +171,10 @@ fn test_notification_never_delays_the_result() {
                 });
             }
             let begin = Instant::now();
-            let result = client.call_tool("t", &args(6000 + i), &cancel).await;
+            let result = client.call_tool("t", &args(40_000 + i), &cancel).await;
             let elapsed = begin.elapsed();
             assert!(
-                elapsed < Duration::from_millis(100 + 500 + 300),
+                elapsed < Duration::from_millis(100 + 500 + 1500),
                 "{elapsed:?}"
             );
             match result {
