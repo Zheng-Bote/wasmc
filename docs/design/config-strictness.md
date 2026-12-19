@@ -8,6 +8,8 @@ touches:
   - crates/wasmcp-runtime/**
   - crates/wasmcp-cli/**
   - docs/reference/**
+  - docs/how-to/**
+  - docs/tutorial/**
   - CHANGELOG.md
 ---
 
