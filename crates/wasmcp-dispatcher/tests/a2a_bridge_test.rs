@@ -496,22 +496,12 @@ fn test_a2a_tool_prefix_is_trimmed() {
     block_on(async {
         let addr = spawn_mock_a2a_peer("tok-prefix-123").await;
         let mut all_names: Vec<Vec<String>> = Vec::new();
-        for (name, prefix) in [
-            ("peer", Some("peer")),
-            ("peer", Some("  peer  ")),
-            ("fallback", Some("   ")),
-        ] {
-            let config = RemoteA2aServerConfig {
-                url: format!("http://{addr}"),
-                bearer_token: Some("tok-prefix-123".into()),
-                tool_prefix: prefix.map(str::to_owned),
-                discovery_timeout_ms: 3_000,
-                call_timeout_ms: 5_000,
-                max_output_bytes: 4096,
-                max_access_level: None,
-                trust_annotations: false,
-                access_levels: Default::default(),
-            };
+        for (name, prefix) in [("peer", "peer"), ("peer", "  peer  "), ("fallback", "   ")] {
+            let raw = format!(
+                "[remote_a2a.{name}]\nurl = \"http://{addr}\"\nbearer_token = \"tok-prefix-123\"\ntool_prefix = \"{prefix}\"\ndiscovery_timeout_ms = 3000\ncall_timeout_ms = 5000\nmax_output_bytes = 4096\n"
+            );
+            let mut host = HostConfigFile::parse_toml(&raw).expect("parse remote_a2a config");
+            let config = host.remote_a2a.remove(name).expect("remote_a2a entry");
             let client =
                 wasmcp_dispatcher::A2aClient::new(name.to_owned(), config).expect("client");
             let discovery = client.discover().await.expect("discover");

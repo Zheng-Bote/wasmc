@@ -24,11 +24,11 @@ Every configuration file `wasmcp` reads refuses keys it does not know, with an e
 ## Non-goals
 
 - No new configuration keys, no change to the exposure rule, no change to the error format of `config.toml` (line and key name, never values).
-- `registry.lock` and component manifests are not in scope (written by `wasmcp` or already strict).
+- `registry.lock` (written by `wasmcp`) and component manifests are not in scope. Component manifests still ignore unknown keys in several tables; that is a follow-up issue.
 
 ## Acceptance criteria
 
-- **AC-1:** An unknown key at the top level of `config.toml`, in a profile file (`[profile.<name>]` or top level), in a topology manifest (`[topology]`, `[agents.<name>]`, `[profile.<name>]` or top level) or in `trusted_keys.toml` (top level or `[keys.<alias>]`) is refused with an error that names the key; `wasmcp serve` does not start and `wasmcp doctor` fails.
+- **AC-1:** An unknown key at the top level of `config.toml`, in a profile file (`[profile.<name>]` or top level), in a topology manifest (`[topology]`, `[agents.<name>]`, `[profile.<name>]` or top level) or in `trusted_keys.toml` (top level or `[keys.<alias>]`) is refused with an error that names the key, by every command that reads the file: `config.toml` stops `wasmcp serve`, `call`, `list`, `doctor` and `secrets`; a profile fails `wasmcp doctor` and `validate`, and `serve`, `call` and `list` when it is active; a topology fails `wasmcp validate`; `trusted_keys.toml` fails `wasmcp doctor` and the start of `wasmcp serve` (also without installed components), `install` and `info`.
 - **AC-2:** `wasmcp serve --help` says next to `--require-session-token` that the A2A gateway on a non-loopback address still needs `--a2a-bearer-token`.
 - **AC-3:** A `[remote_a2a.<name>]` `tool_prefix` with surrounding spaces yields the same tool names as the trimmed prefix.
 - **AC-4:** docs/reference and CHANGELOG describe the new behaviour, the CHANGELOG as a breaking change for configs with stray keys.
