@@ -111,9 +111,9 @@ enum Commands {
         /// Mandatory Bearer API key protecting Admin API endpoints when `--admin-port` is enabled.
         #[arg(long, env = "WASMCP_ADMIN_BEARER_TOKEN")]
         admin_bearer_token: Option<String>,
-        /// Require valid short-TTL scoped `session_token`s on HTTP MCP requests. This satisfies
-        /// the non-loopback exposure check for MCP HTTP only; the A2A gateway on a non-loopback
-        /// `--a2a-host` still needs `--a2a-bearer-token`.
+        /// Require valid short-TTL scoped `session_token`s on HTTP MCP & A2A endpoints. On a
+        /// non-loopback address it satisfies the exposure check for MCP HTTP only; the A2A
+        /// gateway on a non-loopback `--a2a-host` still needs `--a2a-bearer-token`.
         #[arg(long)]
         require_session_token: bool,
         /// Static Bearer token required on every MCP Streamable HTTP request (`--transport http`).

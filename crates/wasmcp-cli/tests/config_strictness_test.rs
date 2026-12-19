@@ -67,6 +67,7 @@ fn test_cli_serve_help_mentions_a2a_bearer_token() {
         .find("--mcp-bearer-token")
         .map_or(tail, |end| &tail[..end]);
     assert!(block.contains("non-loopback"), "{help}");
+    assert!(block.contains("A2A endpoints"), "{help}");
     assert!(block.contains("--a2a-bearer-token"), "{help}");
 }
 
