@@ -388,6 +388,7 @@ fn test_workspace_config_is_refused() {
     }
 }
 
+// docs-slim-readme AC-4: reads docs/explanation/component-model.md since README.md is a landing page
 // remote-access-levels AC-7: requirements, arc42, README and CHANGELOG describe the rule
 #[test]
 fn test_docs_describe_access_levels() {

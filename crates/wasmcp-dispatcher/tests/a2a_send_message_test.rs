@@ -440,6 +440,7 @@ fn test_refusals_do_not_tell_more() {
     });
 }
 
+// docs-slim-readme AC-4: reads docs/explanation/component-model.md since README.md is a landing page
 // a2a-send-message-level AC-6: requirements, arc42, README and CHANGELOG describe the rule
 #[test]
 fn test_docs_describe_the_rule() {

@@ -409,6 +409,7 @@ fn test_real_agy() {
     assert!(!host.workspace.path().join("shell.txt").exists());
 }
 
+// docs-slim-readme AC-4: reads docs/explanation/component-model.md since README.md is a landing page
 // agy-cli-connect AC-9: the documentation describes the CLI connector and no longer the HTTP one
 #[test]
 fn test_docs_describe_programs() {

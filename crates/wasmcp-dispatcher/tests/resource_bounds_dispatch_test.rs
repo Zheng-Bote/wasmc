@@ -677,6 +677,7 @@ fn test_docs_describe_connector_loopback_ports() {
     );
 }
 
+// docs-slim-readme AC-4: reads docs/explanation/component-model.md since README.md is a landing page
 // host-resource-bounds AC-7: ADR 0011 is accepted and requirements, arc42, README and CHANGELOG describe the host resource bounds
 #[test]
 fn test_docs_describe_host_resource_bounds() {

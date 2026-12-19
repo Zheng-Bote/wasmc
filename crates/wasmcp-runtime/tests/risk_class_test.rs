@@ -136,6 +136,7 @@ fn test_printable_escapes_only_unsafe_characters() {
     assert_eq!(wasmcp_runtime::printable(harmless), harmless);
 }
 
+// docs-slim-readme AC-4: reads docs/explanation/security-model.md since README.md is a landing page
 // component-risk-class AC-4: the README explains every class with the meaning that the CLI prints
 #[test]
 fn test_docs_document_every_risk_class() {

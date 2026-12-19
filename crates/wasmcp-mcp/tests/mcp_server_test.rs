@@ -750,6 +750,7 @@ fn test_list_changed_only_after_legacy_initialize() {
     }
 }
 
+// docs-slim-readme AC-4: reads docs/roadmap.md since README.md is a landing page
 // mcp-modern-stdio AC-7: requirements, arc42, README and CHANGELOG describe the new version
 #[test]
 fn test_docs_describe_modern_stdio() {

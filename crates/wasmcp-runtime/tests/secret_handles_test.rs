@@ -583,6 +583,7 @@ fn test_connectors_never_read_their_credentials() {
     }
 }
 
+// docs-slim-readme AC-4: reads docs/explanation/security-model.md since README.md is a landing page
 // secret-handles AC-8: the documentation describes both ABI versions and the manifest field
 #[test]
 fn test_docs_describe_secret_handles() {
