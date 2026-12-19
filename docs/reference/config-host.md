@@ -6,7 +6,7 @@ Sources: `crates/wasmcp-dispatcher/src/lib.rs`, `crates/wasmcp-dispatcher/src/se
 
 ## Top-Level Structure (`HostConfigFile`)
 
-Unknown keys are refused at the top level of `config.toml` (`HostConfigFile` sets `#[serde(deny_unknown_fields)]`). An unknown top-level key fails startup (`wasmcp serve`, `wasmcp call`, `wasmcp list`) and `wasmcp doctor` with `invalid host config.toml (line N): unknown field ...`, naming the key and never echoing values. `[components.<id>]` remains an open map whose keys are checked against each component manifest's `required_keys` and `optional_keys`.
+Unknown keys are refused at the top level of `config.toml` (`HostConfigFile` sets `#[serde(deny_unknown_fields)]`). An unknown top-level key fails startup (`wasmcp serve`, `wasmcp call`, `wasmcp list`), `wasmcp doctor`, and every `wasmcp secrets` subcommand (`init`, `set`, `rm`, `list`) with `invalid host config.toml (line N): unknown field ...`, naming the key and never echoing values; `config.toml` must be fixed before `wasmcp secrets` can run. `[components.<id>]` remains an open map whose keys are checked against each component manifest's `required_keys` and `optional_keys`.
 
 Every nested string value in the TOML document is scanned for `secret:<name>` references before deserialization, so a `secret:` value in a disallowed or unknown key is rejected. Parse errors report only the line number and safe message text (field names for `missing field` / `unknown field`, otherwise a generic message) so plaintext secrets in `config.toml` are not echoed.
 
