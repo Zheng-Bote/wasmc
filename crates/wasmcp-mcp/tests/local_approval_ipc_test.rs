@@ -449,7 +449,8 @@ async fn test_client_without_servers() {
     assert!(scan.replies.is_empty());
 }
 
-// local-approval-ipc AC-7: ADR 0009 is accepted and requirements, arc42, README and CHANGELOG describe the implemented local channel
+// docs-slim-readme AC-4: reads docs/explanation/security-model.md since README.md is a landing page
+// local-approval-ipc AC-7: ADR 0009 is accepted and requirements, arc42, the security model explanation and CHANGELOG describe the implemented local channel
 #[test]
 fn test_docs_describe_local_channel() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -470,8 +471,8 @@ fn test_docs_describe_local_channel() {
     assert!(!arc42.contains("No STDIO Out-of-Band Approval Channel"));
     assert!(arc42.contains("ADR 0009"));
     assert!(arc42.contains("security.approval_channel"));
-    let readme = read("README.md");
-    assert!(readme.contains("wasmcp approvals"));
+    let security_model = read("docs/explanation/security-model.md");
+    assert!(security_model.contains("wasmcp approvals"));
     let changelog = read("CHANGELOG.md");
     assert!(changelog.contains("wasmcp approvals list"));
     assert!(changelog.contains("ADR 0009"));

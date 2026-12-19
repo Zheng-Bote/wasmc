@@ -388,14 +388,15 @@ fn test_workspace_config_is_refused() {
     }
 }
 
-// remote-access-levels AC-7: requirements, arc42, README and CHANGELOG describe the rule
+// docs-slim-readme AC-4: reads docs/explanation/component-model.md since README.md is a landing page
+// remote-access-levels AC-7: requirements, arc42, the component model explanation and CHANGELOG describe the rule
 #[test]
 fn test_docs_describe_access_levels() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [
         "docs/requirements.md",
         "docs/arc42.md",
-        "README.md",
+        "docs/explanation/component-model.md",
         "CHANGELOG.md",
     ] {
         let content = std::fs::read_to_string(root.join(file)).expect(file);

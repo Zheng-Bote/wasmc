@@ -1,0 +1,25 @@
+# Roadmap
+
+Release status and planned milestones for `wasmcp` (`wasmc`), aligned with [`CHANGELOG.md`](../CHANGELOG.md) and [`docs/requirements.md`](requirements.md).
+
+## Done
+
+- **v0.6.0 (Released 2026-12-18):** MCP `2026-07-28` next to `2025-11-25` for `wasmcp serve` over STDIO and Streamable HTTP and for remote MCP servers and Legacy STDIO bridges (`server/discover`, `_meta`, `Mcp-*` headers; [ADR 0016](adr/0016-mcp-2026-07-28-dual-era.md); `wasmcp` asks other MCP servers with `server/discover` first and uses `2026-07-28` if they speak it, otherwise `initialize`), calls bound to their client, access levels of tools of other servers decided by the operator (`trust_annotations`, `access_levels`; [ADR 0017](adr/0017-access-levels-of-other-servers.md)), `a2a_send_message` with the level of the skill, all pages of `tools/list` within `max_tool_list_pages` and `max_tools_per_server` ([ADR 0018](adr/0018-tool-list-pages-of-other-servers.md)), the call timeout for writes to Legacy STDIO servers, serial child starts on macOS, and `wasmtime` 51.0.2.
+- **v0.5.1 (Released 2026-12-17):** Security fix: the host never opens files or URLs because of a `$ref` in a tool schema.
+- **v0.5.0 (Released 2026-12-17):** Operator-configured programs (`wasmcp:program@0.1.0`, `[[permissions.process.programs]]`, `[programs.<name>]`, `program.run` telemetry; [ADR 0014](adr/0014-operator-configured-programs.md) and [ADR 0015](adr/0015-process-group-termination.md)) and `agy-connect` 0.3.0 through the `agy` CLI (`agy_ask`, `agy_edit`, `agy_list_models`). The HTTP connector is removed. `wasmcp serve` (`policy.no_profile`) and `wasmcp doctor` show when no agent profile is active ([ADR 0006](adr/0006-policy-without-active-profile.md)).
+- **v0.4.0 (Released 2026-12-16):** Least-privilege `.wasmcp.toml` with manifest `workspace_overridable_keys`, fail-closed non-loopback listeners with `--mcp-bearer-token`, `.cwasm` and manifest digest pinning with manifest-bound `wasmcp-v2` signatures, two-sided HITL decisions with the local out-of-band approval channel (`wasmcp approvals`), the encrypted host secret store (`wasmcp secrets`, `secret:<name>` references), secret handles with tool ABI `wasmcp:tool@0.4.0` next to frozen `0.3.0`, host-enforced dry runs with mode-bound approvals, host resource limits (`[limits]`), component risk classes (`L0`–`L4`), the oMLX connector (`components/omlx-connect`), concrete loopback ports and strict connector base addresses, and the `git` component for cloned, packed, and larger repositories with ignore rules (`agy-connect` HTTP connector was deprecated in this release and replaced in v0.5.0).
+- **v0.3.1 (Released 2026-12-11):** Host-enforced `wasmcp:postgres` (`world wasmcp-postgres-tool`, local TCP & Cloud TLS) and built-in `components/postgres`, deny-by-default `read_only` + opt-in `wasmcp install --db-mode` and 7 granular tools for both PostgreSQL and SQLite, built-in `components/openrouter-connect`, unified Cloud & Local support across all 5 HTTP connectors (`--allow-outbound`), and complete component guides (`components/README.md`).
+- **v0.3.0 (Released 2026-12-11):** Native A2A Gateway (`/.well-known/agent-card.json`, JSON-RPC 2.0 + SSE), host-managed `A2ATool` & task lifecycle bridge, `wasmcp:agent@0.2.0` local `AgentTool` components (`components/ref-agent`), declarative multi-agent topology static validation (DAG cycles & capability overlaps), isolated Admin & Session API (two-layer Bearer + `session_token` auth), and pure-Rust Ed25519 component signing (`wasmcp keygen` / `wasmcp sign` / `trusted_keys.toml`).
+- **v0.2.1 (Released 2026-12-11):** Host-enforced `wasmcp:http` WIT capability (`world wasmcp-http-tool`, SSRF no-redirect egress allowlisting, deadline/cancellation/size caps) and four built-in `wasm32-wasip2` agent & model connectors (`agy-connect`, `opencode-connect`, `claude-connect`, `ollama-connect`).
+- **v0.2.0 (Released 2026-12-10):** Circuit Breakers, Rate Limiters, Runtime Read-Only Kill Switch, Tool Shadowing (`--shadow`), persistent `memory.wasm`, Streamable HTTP MCP transport (`2025-11-25`) + lifecycle notifications, Remote MCP Server Proxy, Legacy STDIO MCP Wrapper Bridge, optional Wasmtime Instance Pooling (`--pooling`), and TypeScript reference component (`components/ref-ts`).
+- **v0.1.0 (Released 2026-12-10):** Local STDIO MCP server, `wasmcp:tool@0.3.0` WIT contract, Wasmtime fresh-store + AOT `.cwasm` runtime, SHA-256 pinning, Agent Profiles & `.wasmcp.toml`, JSON Schema & `max_output_bytes` guardrails, HITL tokens, redacted `stderr` telemetry, Rust SDK, and `filesystem.wasm` / `git.wasm` / `sqlite.wasm`.
+
+## Next
+
+- No feature is planned before v1.0; see [Later](#later).
+
+## Later
+
+- **v1.0:** Enterprise RBAC & policy governance, OTLP tracing & deterministic trace replay, runtime TTL resource leases, hot-reload, and OCI component distribution (Kubernetes deployment blueprints are explicitly out of scope for v1.0).
+
+Full requirements and architecture details live in [`docs/requirements.md`](requirements.md) and [`docs/arc42.md`](arc42.md).

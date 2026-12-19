@@ -750,14 +750,15 @@ fn test_list_changed_only_after_legacy_initialize() {
     }
 }
 
-// mcp-modern-stdio AC-7: requirements, arc42, README and CHANGELOG describe the new version
+// docs-slim-readme AC-4: reads docs/roadmap.md since README.md is a landing page
+// mcp-modern-stdio AC-7: requirements, arc42, the roadmap and CHANGELOG describe the new version
 #[test]
 fn test_docs_describe_modern_stdio() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [
         "docs/requirements.md",
         "docs/arc42.md",
-        "README.md",
+        "docs/roadmap.md",
         "CHANGELOG.md",
     ] {
         let content = std::fs::read_to_string(root.join(file)).expect(file);

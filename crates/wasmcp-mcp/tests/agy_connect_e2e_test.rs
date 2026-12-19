@@ -409,6 +409,7 @@ fn test_real_agy() {
     assert!(!host.workspace.path().join("shell.txt").exists());
 }
 
+// docs-slim-readme AC-4: reads docs/explanation/component-model.md since README.md is a landing page
 // agy-cli-connect AC-9: the documentation describes the CLI connector and no longer the HTTP one
 #[test]
 fn test_docs_describe_programs() {
@@ -420,7 +421,7 @@ fn test_docs_describe_programs() {
         }
     };
     let program = ["[programs.agy]", "wasmcp:program@0.1.0"];
-    check("README.md", &program);
+    check("docs/explanation/component-model.md", &program);
     check(
         "docs/arc42.md",
         &["[programs.", "wasmcp:program@0.1.0", "program.run", "0015"],
@@ -449,7 +450,7 @@ fn test_docs_describe_programs() {
         &["agy_list_conversations", "[programs.", "program.run"],
     );
     for path in [
-        "README.md",
+        "docs/explanation/component-model.md",
         "components/README.md",
         "components/agy-connect/README.md",
     ] {

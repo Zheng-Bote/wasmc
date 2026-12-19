@@ -440,14 +440,15 @@ fn test_refusals_do_not_tell_more() {
     });
 }
 
-// a2a-send-message-level AC-6: requirements, arc42, README and CHANGELOG describe the rule
+// docs-slim-readme AC-4: reads docs/explanation/component-model.md since README.md is a landing page
+// a2a-send-message-level AC-6: requirements, arc42, the component model explanation and CHANGELOG describe the rule
 #[test]
 fn test_docs_describe_the_rule() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for file in [
         "docs/requirements.md",
         "docs/arc42.md",
-        "README.md",
+        "docs/explanation/component-model.md",
         "CHANGELOG.md",
     ] {
         let content = std::fs::read_to_string(root.join(file)).expect(file);

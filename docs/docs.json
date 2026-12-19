@@ -48,13 +48,17 @@
       {
         "group": "Explanation",
         "pages": [
+          "explanation/security-model",
+          "explanation/component-model",
           "arc42",
-          "requirements"
+          "requirements",
+          "roadmap"
         ]
       },
       {
         "group": "Architecture Decision Records",
         "pages": [
+          "adr/README",
           "adr/0001-tech-stack-and-workspace-layout",
           "adr/0002-sandbox-and-capability-isolation",
           "adr/0003-network-transports-and-authentication",

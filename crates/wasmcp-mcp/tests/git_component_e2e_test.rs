@@ -897,6 +897,7 @@ fn test_unsupported_formats() {
     );
 }
 
+// docs-slim-readme AC-4: guards docs/explanation/component-model.md since README.md is a landing page
 // git-real-repositories AC-7: the documentation names error codes and limits
 #[test]
 fn test_docs_describe_supported_repositories() {
@@ -914,6 +915,6 @@ fn test_docs_describe_supported_repositories() {
         assert!(guide.contains(needed), "components/git/README.md: {needed}");
     }
     assert!(read("components/git/manifest.toml").contains("max_fuel = 2_000_000_000"));
-    assert!(!read("README.md").contains("reads only loose Git objects"));
     assert!(read("CHANGELOG.md").contains("git-real-repositories"));
+    assert!(!read("docs/explanation/component-model.md").contains("reads only loose Git objects"));
 }

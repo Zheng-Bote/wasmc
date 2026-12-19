@@ -2295,13 +2295,14 @@ fn test_cli_doctor_rejects_unknown_default_profile() {
     );
 }
 
-// no-profile-notice AC-5: requirements, README, arc42 and CHANGELOG describe the event
+// docs-slim-readme AC-4: reads docs/explanation/component-model.md since README.md is a landing page
+// no-profile-notice AC-5: requirements, the component model explanation, arc42 and CHANGELOG describe the event
 #[test]
 fn test_docs_describe_no_profile_notice() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for doc in [
         "docs/requirements.md",
-        "README.md",
+        "docs/explanation/component-model.md",
         "docs/arc42.md",
         "CHANGELOG.md",
     ] {

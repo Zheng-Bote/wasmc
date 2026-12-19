@@ -58,6 +58,19 @@ A component manifest (`[config] workspace_overridable_keys`) controls which conf
 
 `_api_key`, `_key`, `_token`, `_password`, `_secret`, `_dsn`, `_url`, `_address`, `_host`, `_port`, `_mode`, `_username`, `_user`.
 
+### Built-in Component `workspace_overridable_keys`
+
+| Component | `workspace_overridable_keys` |
+| :--- | :--- |
+| `claude-connect` | `claude_default_model`, `anthropic_version` |
+| `git` | `default_branch` |
+| `ollama-connect` | `ollama_default_model`, `ollama_embed_model` |
+| `omlx-connect` | `omlx_default_model`, `omlx_embed_model`, `omlx_rerank_model` |
+| `openrouter-connect` | `openrouter_default_model`, `openrouter_embed_model`, `openrouter_app_name` |
+| `ref-agent` | `agent_persona` |
+| `ref-ts` | `greeting_prefix` |
+| `agy-connect`, `filesystem`, `memory`, `opencode-connect`, `postgres`, `sqlite` | *(none)* |
+
 ## What Is Refused (Fail-Closed)
 
 Validation aborts `Dispatcher` construction, `wasmcp doctor`, and `wasmcp validate` on the first violation; nothing is silently ignored.

@@ -136,14 +136,16 @@ fn test_printable_escapes_only_unsafe_characters() {
     assert_eq!(wasmcp_runtime::printable(harmless), harmless);
 }
 
-// component-risk-class AC-4: the README explains every class with the meaning that the CLI prints
+// docs-slim-readme AC-4: reads docs/explanation/security-model.md since README.md is a landing page
+// component-risk-class AC-4: the security model explanation explains every class with the meaning that the CLI prints
 #[test]
-fn test_readme_documents_every_risk_class() {
+fn test_docs_document_every_risk_class() {
     use RiskClass::{L0, L1, L2, L3, L4};
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
-    let readme = std::fs::read_to_string(path).expect("readme");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/explanation/security-model.md");
+    let doc = std::fs::read_to_string(path).expect("security model");
     for class in [L0, L1, L2, L3, L4] {
         let row = format!("| `{}` | {} |", class.as_str(), class.meaning());
-        assert!(readme.contains(&row), "{row}");
+        assert!(doc.contains(&row), "{row}");
     }
 }
