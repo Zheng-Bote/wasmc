@@ -1,7 +1,8 @@
 ---
 feature: config-strictness
-status: active
+status: archived
 archive-after:
+release: v0.7.0
 ---
 
 # Plan — Refuse Unknown Config Keys and Align A2A Details

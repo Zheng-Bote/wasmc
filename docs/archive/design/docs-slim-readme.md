@@ -1,6 +1,6 @@
 ---
 feature: docs-slim-readme
-status: active
+status: archived
 archive-after:
 touches:
   - README.md
@@ -15,6 +15,7 @@ touches:
   - crates/wasmcp-mcp/tests/**
   - crates/wasmcp-dispatcher/tests/**
   - crates/wasmcp-runtime/tests/**
+release: v0.7.0
 ---
 
 # Tech Spec — Slim README and Move Its Content

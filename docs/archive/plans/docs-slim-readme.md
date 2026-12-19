@@ -1,7 +1,8 @@
 ---
 feature: docs-slim-readme
-status: active
+status: archived
 archive-after:
+release: v0.7.0
 ---
 
 # Plan — Slim README and Move Its Content

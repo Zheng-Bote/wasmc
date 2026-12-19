@@ -22,7 +22,7 @@ Before replacing the binary, review [Release notes that need action](#release-no
    ```bash
    cd /path/to/wasmc
    git fetch --tags
-   git checkout <tag>   # for example v0.6.0
+   git checkout <tag>   # for example v0.7.0
    cargo install --path crates/wasmcp-cli --locked
    ```
 
@@ -72,11 +72,11 @@ wasmcp list
 
 ## Release notes that need action
 
-Only entries from [`CHANGELOG.md`](../../CHANGELOG.md) (`v0.4.0` through `v0.6.0` and `Unreleased`) that require operator action are listed here.
+Only entries from [`CHANGELOG.md`](../../CHANGELOG.md) (`v0.4.0` through `v0.7.0`) that require operator action are listed here.
 
-### Unreleased
+### v0.7.0
 
-See [`CHANGELOG.md` — Unreleased](../../CHANGELOG.md#unreleased). Component reinstall is **not** required.
+See [`CHANGELOG.md` — 0.7.0](../../CHANGELOG.md#070---2026-12-19). Component reinstall is **not** required.
 
 - **Breaking — Unknown keys are refused in `config.toml`, profiles, topologies, and `trusted_keys.toml`:** Stray or misspelled keys at the top level of `~/.wasmcp/config.toml` (`[components.<id>]` remains an open map), in `~/.wasmcp/profiles/*.toml` (top level and `[profile.<name>]`), in multi-agent topology manifests (top level, `[topology]`, `[agents.<name>]`, and inline `[profile.<name>]`), or in `~/.wasmcp/trusted_keys.toml` (top level and `[keys.<alias>]`) are now refused instead of being ignored: `config.toml` fails startup (`wasmcp serve`, `wasmcp call`, `wasmcp list`), `wasmcp doctor`, and every `wasmcp secrets` subcommand; profiles fail `wasmcp doctor`, `wasmcp validate`, and startup when active; topologies fail `wasmcp validate`; and `trusted_keys.toml` is checked by `wasmcp doctor` (also without installed components) and at the start of `wasmcp serve`, besides `wasmcp install`, `wasmcp info`, and component load. Remove or fix any unknown key named in the error message (for `config.toml`, the error reports only the line number and key names without echoing values, and `config.toml` must be fixed before `wasmcp secrets` can run), then verify with `wasmcp doctor` and `wasmcp validate`.
 

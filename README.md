@@ -12,7 +12,7 @@
 `wasmcp` (`wasmc`) runs MCP tools and local sub-agents as portable `*.wasm` components (WASI Preview 2) in one shared Wasmtime host. It is for developers and operators who run MCP clients or multi-agent setups locally and want capability sandboxing, agent profiles, guardrails, and out-of-band HITL approvals instead of full-privilege OS subprocesses.
 
 > [!NOTE]
-> **Release status:** **Ready now: `v0.6.0`** (2026-12-18) — MCP `2026-07-28` next to `2025-11-25` over STDIO and Streamable HTTP (ADR 0016), all pages of the tool lists of other servers (ADR 0018), and `wasmtime` 51.0.2 with three security fixes. **Behaviour change:** tools of other servers count as `mutating` unless the operator trusts the server (ADR 0017), and an unknown key in a server table stops the start. Details: [`CHANGELOG.md`](CHANGELOG.md).
+> **Release status:** **Ready now: `v0.7.0`** (2026-12-19) — strict unknown-key checks across remaining operator configs, host-only frame-limit events that guests and A2A peers cannot fake, and Diátaxis documentation under `docs/`. **Breaking / behaviour change:** unknown keys are refused in `config.toml`, profiles, topologies, and `trusted_keys.toml`, and `trusted_keys.toml` is checked by `wasmcp doctor` and before `wasmcp serve` starts. Details: [`CHANGELOG.md`](CHANGELOG.md).
 >
 > Installed components keep running without a reinstall.
 
@@ -80,7 +80,7 @@ Follow the full end-to-end walkthrough—including all four core components and 
 | **ADRs** | [Architectural Decision Records](docs/adr/README.md) — index of all accepted ADRs (`0001`–`0018`) |
 | **Changelog** | [Changelog](CHANGELOG.md) — release history and breaking/behaviour changes |
 | **Components** | [Built-in & Reference Components](components/README.md) — catalog of all 13 components and authoring guide |
-| **Roadmap** | [Roadmap](docs/roadmap.md) — completed milestones (`v0.1.0`–`v0.6.0`) and `v1.0` scope |
+| **Roadmap** | [Roadmap](docs/roadmap.md) — completed milestones (`v0.1.0`–`v0.7.0`) and `v1.0` scope |
 | **Contributing** | [Contributing](CONTRIBUTING.md) — platforms, CI, workspace layout, quality gates, and SDD workflow |
 
 ## License

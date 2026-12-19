@@ -1,6 +1,6 @@
 ---
 feature: a2a-frame-limit-event
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
@@ -8,6 +8,7 @@ touches:
   - docs/arc42.md
   - README.md
   - CHANGELOG.md
+release: v0.7.0
 ---
 
 # PRD — A2A Frame Limits From the Structured Error

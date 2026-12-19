@@ -1,6 +1,6 @@
 ---
 feature: guest-frame-limit-event
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
@@ -8,6 +8,7 @@ touches:
   - docs/requirements.md
   - docs/arc42.md
   - CHANGELOG.md
+release: v0.7.0
 ---
 
 # Tech Spec — Frame Limits Only for Remote Peers
