@@ -170,13 +170,13 @@ sequenceDiagram
 
     Guest->>Host: programs.run(program, operation, params)
     Host->>Host: checks in order: dry run, declared in manifest, mapped for this component, build params, WASMCP_PROGRAM_DEPTH marker, workspace, free slot, executable path
-    Host->>Host: build fixed argument list; refuse on invalid parameter (no value echoed)
+    Host->>Host: build fixed argument list, refuse on invalid parameter (no value echoed)
     Host->>Proc: start without shell, own process group, cwd = workspace, cleared env + PATH, HOME, inherit_env, WASMCP_PROGRAM_DEPTH=1
     Host->>Proc: read stdout (max 1 MiB) and stderr (max 64 KiB), set truncated on overflow
     Proc-->>Host: exit code and output
-    Host->>Host: kill remaining process group; wait for bounded drain (2s); redact stdout/stderr
+    Host->>Host: kill remaining process group, wait for bounded drain (2s), redact stdout/stderr
     Host-->>Guest: run-output {exit_code, stdout, stderr, truncated} or run-error denied/invalid-param/busy/failed
-    Host->>Host: emit telemetry program.run (program, operation, duration, exit code/status; no parameter values, no output)
+    Host->>Host: emit telemetry program.run (program, operation, duration, exit code/status - no parameter values, no output)
 ```
 
 A time limit (`timeout_ms` of the tool), cancellation (`notifications/cancelled`) or host exit drops the future and the `GroupGuard` calls `kill_process_group` with `SIGKILL`, ending `agy` together with its children. A busy program is never waited for: `run-error.busy` becomes the retryable tool error `AGY_BUSY`. The working directory must be the workspace; without `--workspace` the run is refused. `stdout`/`stderr` are redacted before the component receives them.
