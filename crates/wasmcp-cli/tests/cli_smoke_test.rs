@@ -2301,7 +2301,7 @@ fn test_docs_describe_no_profile_notice() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for doc in [
         "docs/requirements.md",
-        "README.md",
+        "docs/explanation/component-model.md",
         "docs/arc42.md",
         "CHANGELOG.md",
     ] {

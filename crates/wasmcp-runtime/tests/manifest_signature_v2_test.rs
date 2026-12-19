@@ -338,5 +338,8 @@ fn test_docs_describe_signature_v2() {
     let arc42 = read("docs/arc42.md");
     assert!(!arc42.contains("Manifest Not Covered by Component Signatures"));
     assert!(arc42.contains("security.signature_deprecated"));
-    assert!(read("README.md").contains("`wasmcp sign` produces `wasmcp-v2` signatures"));
+    assert!(
+        read("docs/explanation/security-model.md")
+            .contains("`wasmcp sign` produces `wasmcp-v2` signatures")
+    );
 }

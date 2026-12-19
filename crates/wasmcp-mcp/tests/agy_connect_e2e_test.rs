@@ -420,7 +420,7 @@ fn test_docs_describe_programs() {
         }
     };
     let program = ["[programs.agy]", "wasmcp:program@0.1.0"];
-    check("README.md", &program);
+    check("docs/explanation/component-model.md", &program);
     check(
         "docs/arc42.md",
         &["[programs.", "wasmcp:program@0.1.0", "program.run", "0015"],

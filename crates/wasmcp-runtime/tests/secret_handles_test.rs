@@ -587,7 +587,7 @@ fn test_connectors_never_read_their_credentials() {
 #[test]
 fn test_docs_describe_secret_handles() {
     for doc in [
-        "README.md",
+        "docs/explanation/security-model.md",
         "CHANGELOG.md",
         "docs/arc42.md",
         "docs/requirements.md",

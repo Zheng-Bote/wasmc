@@ -470,8 +470,8 @@ fn test_docs_describe_local_channel() {
     assert!(!arc42.contains("No STDIO Out-of-Band Approval Channel"));
     assert!(arc42.contains("ADR 0009"));
     assert!(arc42.contains("security.approval_channel"));
-    let readme = read("README.md");
-    assert!(readme.contains("wasmcp approvals"));
+    let security_model = read("docs/explanation/security-model.md");
+    assert!(security_model.contains("wasmcp approvals"));
     let changelog = read("CHANGELOG.md");
     assert!(changelog.contains("wasmcp approvals list"));
     assert!(changelog.contains("ADR 0009"));

@@ -689,7 +689,7 @@ fn test_docs_describe_host_resource_bounds() {
     for doc in [
         "docs/requirements.md",
         "docs/arc42.md",
-        "README.md",
+        "docs/explanation/component-model.md",
         "CHANGELOG.md",
     ] {
         let text = read(doc);

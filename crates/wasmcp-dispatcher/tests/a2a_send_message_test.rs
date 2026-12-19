@@ -447,7 +447,7 @@ fn test_docs_describe_the_rule() {
     for file in [
         "docs/requirements.md",
         "docs/arc42.md",
-        "README.md",
+        "docs/explanation/component-model.md",
         "CHANGELOG.md",
     ] {
         let content = std::fs::read_to_string(root.join(file)).expect(file);

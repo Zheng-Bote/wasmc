@@ -573,7 +573,7 @@ fn test_docs_describe_host_enforced_dry_runs() {
     for doc in [
         "docs/requirements.md",
         "docs/arc42.md",
-        "README.md",
+        "docs/explanation/security-model.md",
         "CHANGELOG.md",
     ] {
         let text = read(doc);
