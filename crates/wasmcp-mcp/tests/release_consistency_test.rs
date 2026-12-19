@@ -1,5 +1,5 @@
 //! Version, changelog, README, architecture documentation and component lockfiles name the
-//! same release (PRDs `release-v0-4-0`, `release-v0-5-0` and `release-v0-6-0`).
+//! same release (PRDs `release-v0-4-0`, `release-v0-5-0`, `release-v0-6-0` and `release-v0-7-0`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -86,6 +86,29 @@ fn test_component_lockfiles_match_version() {
         checked > 0,
         "no component lockfile contains the wasmcp SDK crates"
     );
+}
+
+// release-v0-7-0 AC-2: the 0.7.0 changelog section names the breaking config change
+#[test]
+fn test_changelog_0_7_0_names_breaking_config_change() {
+    let changelog = fs::read_to_string(workspace_root().join("CHANGELOG.md")).expect("changelog");
+    let mut lines = changelog
+        .lines()
+        .skip_while(|line| !line.starts_with("## [0.7.0]"));
+    assert!(
+        lines.next().is_some(),
+        "CHANGELOG.md has no section starting with `## [0.7.0]`"
+    );
+    let section: String = lines
+        .take_while(|line| !line.starts_with("## ["))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for expected in ["Breaking", "unknown keys are refused", "trusted_keys.toml"] {
+        assert!(
+            section.contains(expected),
+            "CHANGELOG.md section [0.7.0] does not contain `{expected}`"
+        );
+    }
 }
 
 // release-v0-7-0 AC-3: see release-v0-6-0 AC-3

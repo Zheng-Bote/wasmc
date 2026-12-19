@@ -25,7 +25,7 @@ Implements `docs/prd/release-v0-7-0.md`. No new dependency, no architectural cha
 
 ## 2. Consistency test — AC-1, AC-3
 
-`crates/wasmcp-mcp/tests/release_consistency_test.rs` keeps its checks of changelog, arc42, README, lockfiles and archive; its tests also name the acceptance criteria of this release. AC-2 is checked in review.
+`crates/wasmcp-mcp/tests/release_consistency_test.rs` keeps its checks of changelog, arc42, README, lockfiles and archive; its tests also name the acceptance criteria of this release. A new test checks AC-2: the changelog section `[0.7.0]` contains a Breaking entry that says unknown keys are refused, and names `trusted_keys.toml`.
 
 ## 3. Archiving this feature
 

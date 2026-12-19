@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-19
+
+Configuration strictness, host-only frame-limit events that components and A2A peers cannot fake, and reorganized Diátaxis documentation under `docs/`.
+
+**Breaking, please read before updating:** unknown keys are refused at the top level of `~/.wasmcp/config.toml`, in agent profiles, multi-agent topologies, and `~/.wasmcp/trusted_keys.toml`, and `trusted_keys.toml` is now checked by `wasmcp doctor` and before `wasmcp serve` starts. Run `wasmcp doctor` (and `wasmcp validate` for profiles and topologies) and fix any reported unknown keys before upgrading. Details under *Changed*. The tool ABI `wasmcp:tool@0.4.0` and the WIT contracts are unchanged; installed components keep running without a reinstall.
+
 ### Security
 
 - **Components cannot fake a limit event (`crates/wasmcp-dispatcher`, issue #136):** a local Wasm component or agent that returned an error with code `FRAME_TOO_LARGE` made `wasmcp` emit a false `resource.limit_reached` warning. After a call, the dispatcher now emits the event for this code only for remote MCP and A2A tools, whose clients set it themselves; Legacy STDIO bridges keep reporting their own frames. The error of the component or agent still reaches the client unchanged.
@@ -15,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Breaking — Unknown keys are refused across remaining configuration files (`crates/wasmcp-dispatcher`, `crates/wasmcp-policy`, `crates/wasmcp-runtime`, `crates/wasmcp-cli`, issue #142):** the top level of `~/.wasmcp/config.toml` (`[components.<id>]` remains an open map checked against each component manifest), agent profile files (top level and `[profile.<name>]`), multi-agent topology manifests (top level, `[topology]`, `[agents.<name>]`, and inline `[profile.<name>]`), and `~/.wasmcp/trusted_keys.toml` (top level and `[keys.<alias>]`) now refuse unknown keys instead of silently ignoring them. `config.toml` stops `wasmcp serve`, `call`, `list`, `doctor`, and every `wasmcp secrets` subcommand (`config.toml` must be fixed before `wasmcp secrets` can run); profiles fail `doctor`, `validate`, and `serve`/`call`/`list` when active; topologies fail `validate`; and `trusted_keys.toml` is now checked by `wasmcp doctor` (also without installed components) and at the start of `wasmcp serve`, besides `wasmcp install`, `wasmcp info`, and component load. A typo such as `require_signd`, `max_acess_level`, or `defualt_profile` no longer silently weakens policy; `wasmcp` refuses the file and names the offending key (without echoing values from `config.toml`). Remove or fix any unknown keys before upgrading.
+- **Documentation (issues #138, #140, #143, #145, #147):** reorganized documentation into a Diátaxis structure under `docs/` (`tutorial/`, `how-to/`, `reference/`, `explanation/`, `docs/README.md`, `docs/docs.json`, `docs/adr/README.md`, `docs/roadmap.md`, and `CONTRIBUTING.md`), turned `README.md` into a concise landing page, and refreshed `docs/arc42.md` (including Mermaid diagram fixes).
 - `wasmcp-cli`, `wasmcp-dispatcher` (issue #142): `wasmcp serve --help` now states next to `--require-session-token` that a non-loopback A2A gateway still needs `--a2a-bearer-token`, and `[remote_a2a.<name>].tool_prefix` trims surrounding whitespace when building tool names (matching `[remote_mcp.*]` and `[legacy_stdio.*]`).
 - `wasmcp-dispatcher`: `A2aClient` has the public method `limit_hit()`, which names the limit its last discovery exceeded.
 
