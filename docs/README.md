@@ -4,11 +4,26 @@ Documentation is organized using the four Diátaxis quadrants plus project gover
 
 ## Tutorials
 
-Planned: step-by-step introductory tutorials.
+Step-by-step introductory paths verified end to end.
+
+| Page | Covers |
+| :--- | :--- |
+| [Getting Started](tutorial/getting-started.md) | Build the CLI and core components, install them, run `doctor`, `list`, `call`, and `serve` over STDIO, and connect an MCP client |
 
 ## How-to guides
 
-Planned: task-focused how-to guides.
+Task-focused guides for installing, upgrading, connecting clients and external servers, and troubleshooting.
+
+| Page | Covers |
+| :--- | :--- |
+| [Install and Remove](how-to/install-and-remove.md) | Install `wasmcp` to `PATH`, build and install additional components (including `ref-ts`), uninstall a component, or remove `wasmcp` completely |
+| [Upgrade](how-to/upgrade.md) | Pull, rebuild, when component reinstalls are needed, AOT cache recompilation, and release notes requiring operator action (`v0.4.0`–`v0.6.0` and Unreleased) |
+| [Connect Claude Code](how-to/connect-claude-code.md) | Connect Claude Code over STDIO (`claude mcp add`, `.mcp.json`, user scope) or Streamable HTTP with Bearer authentication |
+| [Connect OpenCode](how-to/connect-opencode.md) | Configure `opencode.json` for a local STDIO `wasmcp` server or a remote Streamable HTTP server with headers |
+| [Connect a Remote MCP Server](how-to/connect-remote-mcp.md) | Add `[remote_mcp.<name>]` with `secret:<name>` auth, `tool_prefix`, access levels, and startup notice diagnostics |
+| [Bridge a Legacy STDIO MCP Server](how-to/bridge-legacy-stdio.md) | Wrap a local STDIO MCP subprocess with `[legacy_stdio.<name>]`, `env`, `secrets`, and access-level controls |
+| [Connect A2A Agents](how-to/connect-a2a-agents.md) | Federate `[remote_a2a.<name>]` peers, use host A2A lifecycle tools, and enable the native A2A Gateway with Bearer auth |
+| [Troubleshoot](how-to/troubleshoot.md) | Diagnose build errors, `doctor` findings, structured error categories, limits, approvals, and `stderr` telemetry |
 
 ## Reference
 
