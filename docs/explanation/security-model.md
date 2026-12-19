@@ -54,7 +54,7 @@ A dry run (`dry_run: true` / `--dry-run`) waives HITL approval only when the hos
 - **Remote MCP servers and Legacy STDIO servers:** never host-enforced; a dry run of an approval-bound tool still returns `ApprovalRequiredError` and, once approved, runs as the remote side implements it.
 - **Operator-configured programs:** every dry run refuses program calls.
 
-Approval challenges are bound to the execution mode: an `approval_id` confirmed for a dry run never authorizes a real call (and the reverse). A mode mismatch is refused while the approval stays unconsumed.
+Approval challenges are bound to the execution mode: an `approval_id` confirmed for a dry run never authorizes a real call (and the reverse). A mode mismatch is refused while the approval stays unconsumed. The execution mode (dry run vs. real) is shown by `wasmcp approvals list`, the local approval channel, and the Admin API (`GET /approvals`).
 
 ## Local HITL Approvals
 
@@ -79,16 +79,11 @@ Credentials can be stored encrypted at rest in `<registry>/secrets.wcfg` (`WCFG`
 2. Key file: `[secrets] key_file` (absolute path) or default `<registry>/secrets.key` (regular non-symlink file, mode at most `0600`, 64 hex characters).
 3. Interactive terminal passphrase (Argon2id, only for stores created with `wasmcp secrets init --passphrase`; unattended launches such as `wasmcp serve` started by an MCP client cannot prompt).
 
-**Moving an existing plaintext credential into the store:**
-
-1. Run `wasmcp secrets init` and back up the generated key file separately (keep it out of backups or syncs that contain `secrets.wcfg`).
-2. Store the credential with `wasmcp secrets set <name>` (hidden terminal prompt or standard input, never a CLI argument).
-3. Replace the plaintext value in `~/.wasmcp/config.toml` with `"secret:<name>"`.
-4. Verify permissions and resolution with `wasmcp doctor`.
+Plaintext credentials in `~/.wasmcp/config.toml` are replaced by `"secret:<name>"` references resolved from `secrets.wcfg`. Secret values are entered via a hidden terminal prompt or standard input—never as a CLI argument—and `wasmcp doctor` checks permissions and resolution. The key file must be backed up separately from backups or syncs that contain `secrets.wcfg`; see [CLI Reference (`wasmcp secrets`)](../reference/cli.md#wasmcp-secrets) for the initialization and store commands.
 
 **Scope and limits:** The store protects against copied files (backups, cloud or dotfile sync, copied `config.toml` or `secrets.wcfg` without the key). It does **not** protect against another process running as the same OS user that can read the key file or `WASMCP_SECRETS_KEY`. To also keep credentials out of WASM guest memory, use secret handles below.
 
-For exact `wasmcp secrets` commands, see [CLI Reference (`wasmcp secrets`)](../reference/cli.md#wasmcp-secrets); for allowed `secret:<name>` fields and syntax rules, see [Host Configuration Reference (`secret:<name>` Reference Rules)](../reference/config-host.md#secretname-reference-rules).
+For allowed `secret:<name>` fields and syntax rules, see [Host Configuration Reference (`secret:<name>` Reference Rules)](../reference/config-host.md#secretname-reference-rules).
 
 ## Secret Handles and Tool ABI 0.4.0
 

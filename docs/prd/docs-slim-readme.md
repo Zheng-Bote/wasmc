@@ -10,6 +10,7 @@ touches:
   - docs/adr/README.md
   - docs/explanation/**
   - docs/roadmap.md
+  - docs/reference/config-workspace.md
   - crates/wasmcp-cli/tests/**
   - crates/wasmcp-mcp/tests/**
   - crates/wasmcp-dispatcher/tests/**

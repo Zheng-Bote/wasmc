@@ -52,18 +52,7 @@ A repository's `.wasmcp.toml` is treated as **untrusted input** and validated ag
 - **Fail-closed strict schema:** any unknown table, key, or database field, unknown component, non-overridable key, secret reference, undeclared alias, path escape, or mode widening stops startup with an error naming the component, key/alias, and `.wasmcp.toml`.
 - **Profile precedence and no-profile notice:** `--profile` → host `default_profile` (`~/.wasmcp/config.toml`) → workspace `default_profile` (`.wasmcp.toml`) → none ([ADR 0006](../adr/0006-policy-without-active-profile.md)). Profile names resolve exclusively among host-defined profiles in `~/.wasmcp/profiles/`. Without an active profile, `wasmcp serve` emits one `INFO` `policy.no_profile` event naming the highest reachable access level, and `wasmcp doctor` reports the active default profile (or "no profile active") and fails if a configured default profile does not exist.
 
-Built-in component `workspace_overridable_keys`:
-
-| Component | `workspace_overridable_keys` |
-| :--- | :--- |
-| `claude-connect` | `claude_default_model`, `anthropic_version` |
-| `git` | `default_branch` |
-| `ollama-connect` | `ollama_default_model`, `ollama_embed_model` |
-| `omlx-connect` | `omlx_default_model`, `omlx_embed_model`, `omlx_rerank_model` |
-| `openrouter-connect` | `openrouter_default_model`, `openrouter_embed_model`, `openrouter_app_name` |
-| `ref-agent` | `agent_persona` |
-| `ref-ts` | `greeting_prefix` |
-| `agy-connect`, `filesystem`, `memory`, `opencode-connect`, `postgres`, `sqlite` | *(none)* |
+Because a repository's `.wasmcp.toml` is untrusted input, built-in components allowlist only non-sensitive behavioral defaults (such as default model names or `default_branch`)—never credentials, endpoints, or access-mode switches. See [Built-in Component `workspace_overridable_keys`](../reference/config-workspace.md#built-in-component-workspace_overridable_keys) for the per-component table.
 
 For the full `.wasmcp.toml` and profile schemas, see [Workspace Configuration Reference](../reference/config-workspace.md) and [Profiles and Topologies Reference](../reference/profiles-and-topologies.md).
 
