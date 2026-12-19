@@ -48,7 +48,7 @@ wasmcp serve [OPTIONS]
 | `--admin-port <ADMIN_PORT>` | integer (`u16`) | no | none | `0..=65535` | Enables Admin & Session API (`POST/GET/DELETE /sessions`, approvals). Requires `--admin-bearer-token`. |
 | `--admin-host <ADMIN_HOST>` | string (IP) | no | `127.0.0.1` | valid IPv4/IPv6 `IpAddr` | Used when `--admin-port` is set. |
 | `--admin-bearer-token <ADMIN_BEARER_TOKEN>` | string | conditional | none | whitespace-only treated as unset | Env binding: `WASMCP_ADMIN_BEARER_TOKEN`. Mandatory when `--admin-port` is set. |
-| `--require-session-token` | flag | no | `false` | boolean | Requires valid short-TTL scoped `session_token` on HTTP MCP and A2A endpoints. |
+| `--require-session-token` | flag | no | `false` | boolean | Require valid short-TTL scoped `session_token`s on HTTP MCP & A2A endpoints. On a non-loopback address it satisfies the exposure check for MCP HTTP only; the A2A gateway on a non-loopback `--a2a-host` still needs `--a2a-bearer-token`. |
 | `--mcp-bearer-token <MCP_BEARER_TOKEN>` | string | no | none | whitespace-only treated as unset | Env binding: `WASMCP_MCP_BEARER_TOKEN`. Static Bearer token required on `--transport http` requests. |
 | `--insecure-bind` | flag | no | `false` | boolean | Allows non-loopback MCP HTTP / A2A listeners without auth; emits `WARN` `security.insecure_bind` per overridden listener. |
 

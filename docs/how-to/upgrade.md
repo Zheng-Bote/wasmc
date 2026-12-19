@@ -76,7 +76,9 @@ Only entries from [`CHANGELOG.md`](../../CHANGELOG.md) (`v0.4.0` through `v0.6.0
 
 ### Unreleased
 
-- See [`CHANGELOG.md` — Unreleased](../../CHANGELOG.md#unreleased). No operator configuration, protocol, or component changes are required.
+See [`CHANGELOG.md` — Unreleased](../../CHANGELOG.md#unreleased). Component reinstall is **not** required.
+
+- **Breaking — Unknown keys are refused in `config.toml`, profiles, topologies, and `trusted_keys.toml`:** Stray or misspelled keys at the top level of `~/.wasmcp/config.toml` (`[components.<id>]` remains an open map), in `~/.wasmcp/profiles/*.toml` (top level and `[profile.<name>]`), in multi-agent topology manifests (top level, `[topology]`, `[agents.<name>]`, and inline `[profile.<name>]`), or in `~/.wasmcp/trusted_keys.toml` (top level and `[keys.<alias>]`) now fail startup, `wasmcp doctor`, `wasmcp validate`, or component install/verification instead of being ignored. Remove or fix any unknown key named in the error message (for `config.toml`, the error reports the line number and key name without echoing values), then verify with `wasmcp doctor` and `wasmcp validate`.
 
 ### v0.6.0
 

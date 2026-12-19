@@ -61,7 +61,7 @@ Proxies a remote A2A peer agent. Discovers skills via `GET <url>/.well-known/age
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `url` | string | yes | — | trimmed value must start with `http://` or `https://` | Base URL of the remote A2A agent. Must not be a `secret:` reference. |
 | `bearer_token` | string | no | none | accepts `secret:<name>` | Sent in `Authorization: Bearer <token>`. Registered with `Redactor`. |
-| `tool_prefix` | string | no | `<name>` (the server table key) | must not be a `secret:` reference | Prepends `<prefix>_` to each `skill.id`. Unlike MCP/legacy bridges, a blank/absent `tool_prefix` defaults to `<name>`, and non-blank values are not trimmed. |
+| `tool_prefix` | string | no | `<name>` (the server table key) | must not be a `secret:` reference | Prepends `<trimmed_prefix>_` to each `skill.id` when non-blank (surrounding whitespace is trimmed, matching `remote_mcp` and `legacy_stdio`); a blank or absent `tool_prefix` defaults to `<name>`. |
 | `discovery_timeout_ms` | integer (`u64`) | no | `5000` | `>= 1` | Agent Card discovery timeout in milliseconds. |
 | `call_timeout_ms` | integer (`u64`) | no | `30000` | `>= 1` | Per-call timeout in milliseconds (tightened by `.wasmcp.toml` via `min`). |
 | `max_output_bytes` | integer (`usize`) | no | `65536` | `>= 1` | Max output bytes retained (tightened by `.wasmcp.toml` via `min`). |
@@ -84,7 +84,7 @@ Proxies a remote A2A peer agent. Discovers skills via `GET <url>/.well-known/age
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `remote_mcp` | string | no | `<remote_tool_name>` | non-blank trimmed | `<prefix.trim()>_<remote_tool_name>` when set and non-blank. |
 | `legacy_stdio` | string | no | `<remote_tool_name>` | non-blank trimmed | `<prefix.trim()>_<remote_tool_name>` when set and non-blank. |
-| `remote_a2a` | string | no | `<server_name>_<skill_id>` | non-blank | `<prefix>_<skill_id>` when set and non-blank; otherwise `<server_name>_<skill_id>`. |
+| `remote_a2a` | string | no | `<server_name>_<skill_id>` | non-blank trimmed | `<prefix.trim()>_<skill_id>` when set and non-blank; otherwise `<server_name>_<skill_id>`. |
 
 ---
 

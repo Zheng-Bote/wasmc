@@ -21,7 +21,7 @@ When `Registry::open` creates a missing root directory on Unix, it sets mode `07
 | `config.toml` | file (TOML) | optional | absent | Unix: `mode & 0o177 == 0` (at most `0600`) | Host configuration. See [config-host.md](config-host.md). |
 | `registry.lock` | file (TOML) | created on first install | version `1` | mode `0600` (atomic write) | Pins SHA-256 digests and cached tool metadata for installed components. |
 | `registry.lock.guard` | file (lock) | created on lock write | empty | advisory exclusive lock | Serializes concurrent `install`, `remove`, and digest re-pinning. |
-| `trusted_keys.toml` | file (TOML) | optional | absent (`require_signed = false`) | valid 64-hex Ed25519 keys | Trusted component signer policy. |
+| `trusted_keys.toml` | file (TOML) | optional | absent (`require_signed = false`) | `deny_unknown_fields`; valid 64-hex Ed25519 keys | Trusted component signer policy. |
 | `secrets.wcfg` | file (binary `WCFG`) | optional | absent | mode `0600`; Unix check `mode & 0o177 == 0`; `<= 1 MiB` | AES-256-GCM encrypted secret store. |
 | `secrets.key` | file (text) | optional | absent | mode `0600`; Unix check `mode & 0o177 == 0` (registry/`doctor` check), `mode & 0o077 == 0` when unlocking via `read_key_file`; regular file, not symlink, `<= 256` bytes, 64 hex chars | Default master key file (overridable via `[secrets] key_file` or `WASMCP_SECRETS_KEY`). |
 | `secrets.lock` | file (lock) | created on secret write | empty | mode `0600`; advisory exclusive lock | Serializes `wasmcp secrets init/set/rm`. Transient `secrets.wcfg.tmp-<16-hex>` files are renamed atomically over `secrets.wcfg`. |
@@ -68,7 +68,7 @@ Current `REGISTRY_LOCK_VERSION` is `1`. Other versions are rejected.
 
 ## `trusted_keys.toml` Schema (`TrustedKeyStore`)
 
-`TrustedKeyStore` and `TrustedKeyEntry` do not set `#[serde(deny_unknown_fields)]`.
+Unknown keys are refused at the top level and in `[keys.<alias>]` (`TrustedKeyStore` and `TrustedKeyEntry` set `#[serde(deny_unknown_fields)]`), failing with `invalid trusted_keys.toml: ...` naming the unknown key whenever `wasmcp` loads the trust store (`wasmcp install`, `wasmcp doctor`, `wasmcp info`, and component verification in `wasmcp serve` / `wasmcp call`).
 
 | key | type | required | default | range/validation | notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |

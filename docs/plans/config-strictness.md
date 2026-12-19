@@ -10,4 +10,4 @@ archive-after:
 - [x] Explain the A2A bearer requirement in the `--require-session-token` help (AC-2)
 - [x] Trim the `remote_a2a` `tool_prefix` (AC-3)
 - [x] Tests for AC-1 to AC-4
-- [ ] Reference pages and CHANGELOG (AC-4)
+- [x] Reference pages and CHANGELOG (AC-4)

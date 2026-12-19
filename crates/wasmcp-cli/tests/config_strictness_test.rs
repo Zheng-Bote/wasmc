@@ -73,7 +73,6 @@ fn test_cli_serve_help_mentions_a2a_bearer_token() {
 
 // config-strictness AC-4: reference pages and CHANGELOG say that unknown keys are refused
 #[test]
-#[ignore = "docs pending (config-strictness AC-4)"]
 fn test_docs_state_unknown_keys_are_refused() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     for doc in [
