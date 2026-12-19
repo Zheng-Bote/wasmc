@@ -1,7 +1,8 @@
 ---
 feature: guest-frame-limit-event
-status: active
+status: archived
 archive-after:
+release: v0.7.0
 ---
 
 # Plan — Frame Limits Only for Remote Peers

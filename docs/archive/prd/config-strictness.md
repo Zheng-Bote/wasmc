@@ -1,6 +1,6 @@
 ---
 feature: config-strictness
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-dispatcher/**
@@ -11,6 +11,7 @@ touches:
   - docs/how-to/**
   - docs/tutorial/**
   - CHANGELOG.md
+release: v0.7.0
 ---
 
 # PRD — Refuse Unknown Config Keys and Align A2A Details

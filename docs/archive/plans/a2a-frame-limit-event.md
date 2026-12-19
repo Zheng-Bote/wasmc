@@ -1,7 +1,8 @@
 ---
 feature: a2a-frame-limit-event
-status: active
+status: archived
 archive-after:
+release: v0.7.0
 ---
 
 # Plan — A2A Frame Limits From the Structured Error
