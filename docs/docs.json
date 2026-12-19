@@ -14,6 +14,25 @@
         ]
       },
       {
+        "group": "Tutorials",
+        "pages": [
+          "tutorial/getting-started"
+        ]
+      },
+      {
+        "group": "How-to guides",
+        "pages": [
+          "how-to/install-and-remove",
+          "how-to/upgrade",
+          "how-to/connect-claude-code",
+          "how-to/connect-opencode",
+          "how-to/connect-remote-mcp",
+          "how-to/bridge-legacy-stdio",
+          "how-to/connect-a2a-agents",
+          "how-to/troubleshoot"
+        ]
+      },
+      {
         "group": "Reference",
         "pages": [
           "reference/cli",
