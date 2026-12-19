@@ -1,6 +1,6 @@
 # Getting Started with `wasmcp`
 
-Build `wasmcp` and its core WebAssembly components from a fresh checkout, install them into a local registry, verify integrity, run two tool calls, and start the MCP server over STDIO.
+Build `wasmcp` and its core WebAssembly components from a fresh checkout, install them into a local registry, verify integrity, run two tool calls, start the MCP server over STDIO, and connect Claude Code over STDIO.
 
 By default, every command uses `~/.wasmcp` as the component registry. To use a separate or temporary registry instead, pass `--registry <dir>` or set `WASMCP_HOME`.
 
@@ -135,7 +135,7 @@ Print the unified tool catalog (columns: tool name, component, access level, ris
 ./target/release/wasmcp list
 ```
 
-Expected output (shortened; 19 tools total):
+Expected output (shortened; 19 tools total; tab-separated, aligned here for readability):
 
 ```text
 delete          sqlite      [destructive] L1  Delete matching rows from a SQLite table ...
@@ -195,15 +195,26 @@ wasmcp: approval channel on /Users/you/.wasmcp/run/approvals-12345.sock (wasmcp 
 
 Press `Ctrl-C` to stop the server.
 
-## 8. Connect an MCP client
+## 8. Connect Claude Code over STDIO
 
-Your MCP client normally launches `wasmcp serve` for you over STDIO. Follow the guide for your client:
+Register the built binary as a user-scope MCP server so Claude Code launches `wasmcp serve` over STDIO:
 
-- [Connect Claude Code](../how-to/connect-claude-code.md)
-- [Connect OpenCode](../how-to/connect-opencode.md)
+```bash
+claude mcp add --transport stdio --scope user wasmcp -- \
+  /path/to/wasmc/target/release/wasmcp serve --workspace /path/to/workspace
+```
+
+Check that the server is registered:
+
+```bash
+claude mcp list
+```
+
+Confirm `wasmcp` is listed.
 
 ## Next steps
 
+- Connect MCP clients: [Connect Claude Code](../how-to/connect-claude-code.md), [Connect OpenCode](../how-to/connect-opencode.md)
 - Put `wasmcp` on your `PATH`, build more components, or uninstall cleanly: [Install and Remove `wasmcp`](../how-to/install-and-remove.md)
 - Connect remote MCP servers, legacy STDIO servers, or A2A peers:
   - [Connect a Remote MCP Server](../how-to/connect-remote-mcp.md)

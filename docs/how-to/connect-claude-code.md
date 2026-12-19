@@ -47,7 +47,7 @@ Claude Code launches `wasmcp serve` directly over STDIO. Use `--` to separate Cl
 
 ## Option 3: Streamable HTTP (`wasmcp serve --transport http`)
 
-`wasmcp serve --transport http` binds to `127.0.0.1:8080` (`/mcp`) by default and serves both MCP `2026-07-28` (stateless; no `Mcp-Session-Id`) and `2025-11-25` (session via `Mcp-Session-Id`, expiring after `mcp_http_session_idle_secs`, default `3600` s). Loopback binds (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.0/104`) allow unauthenticated connections, whereas non-loopback binds refuse to start unless `--mcp-bearer-token` (`WASMCP_MCP_BEARER_TOKEN`) or `--require-session-token` is set (and TLS must be terminated at a reverse proxy).
+`wasmcp serve --transport http` binds to `127.0.0.1:8080` (`/mcp`) by default and serves both MCP `2026-07-28` (stateless) and `2025-11-25` (session via `Mcp-Session-Id`). Loopback binds allow unauthenticated connections, whereas non-loopback binds refuse to start without client authentication (terminate TLS at a reverse proxy). See [CLI Reference — `wasmcp serve`](../reference/cli.md#wasmcp-serve) for the full exposure rules and [Host Configuration — `[limits]`](../reference/config-host.md#limits) for `mcp_http_session_idle_secs`.
 
 1. Start `wasmcp` on loopback with a static Bearer token:
 
@@ -101,5 +101,6 @@ Claude Code launches `wasmcp serve` directly over STDIO. Use `--` to separate Cl
 
 - [CLI Reference](../reference/cli.md)
 - [Environment Variables Reference](../reference/environment-variables.md)
+- [Host Configuration Reference](../reference/config-host.md)
 - [Workspace Configuration Reference](../reference/config-workspace.md)
 - [Troubleshoot `wasmcp`](troubleshoot.md)

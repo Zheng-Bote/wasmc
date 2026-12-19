@@ -79,7 +79,7 @@ All examples assume components are installed in `~/.wasmcp`; add `"--registry", 
    }
    ```
 
-   If `wasmcp` runs on `127.0.0.1` without `--mcp-bearer-token`, omit `"headers"`. If you also enable `--require-session-token`, add `"X-Wasmcp-Session-Token": "{env:WASMCP_SESSION_TOKEN}"` to `"headers"`.
+   If `wasmcp` runs on `127.0.0.1` without `--mcp-bearer-token`, omit `"headers"`. If you also enable `--require-session-token`, add `"X-Wasmcp-Session-Token": "{env:CLIENT_SESSION_TOKEN}"` to `"headers"` (a client-side shell variable holding the Admin-issued scoped session token; `wasmcp` does not read it).
 
 ## Verify
 

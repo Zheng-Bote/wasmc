@@ -75,7 +75,7 @@ See [`components/README.md`](../../components/README.md) for the full catalog of
    - Component state directory: `~/.wasmcp/state/<id>/`
    - Older AOT artifacts in `~/.wasmcp/cache/<id>-*.cwasm` from previous upgrades
    - Host config entries under `[components.<id>]` and references in `[programs.<name>].components` in `~/.wasmcp/config.toml`
-   - Tool names referenced in `~/.wasmcp/profiles/*.toml` (otherwise `wasmcp doctor` and `wasmcp serve` fail on dangling tool names)
+   - Tool names referenced in `~/.wasmcp/profiles/*.toml` (otherwise `wasmcp doctor` fails, and `wasmcp serve` / `call` / `list` fail whenever that profile is active)
    - Secret entries in `~/.wasmcp/secrets.wcfg` (`wasmcp secrets rm <name>`)
 
    See [Registry Directory Reference](../reference/wasmcp-home.md#wasmcp-remove-behavior) for the full list of deleted vs. retained files.

@@ -42,13 +42,10 @@ All commands use `~/.wasmcp` by default; pass `--registry <dir>` or set `WASMCP_
 
    At startup, `wasmcp` fetches `GET <url>/.well-known/agent-card.json`, registers each permitted skill as `<prefix>_<skill_id>`, and automatically registers the four host A2A lifecycle tools (`a2a_list_tasks`, `a2a_task_status`, `a2a_send_message`, `a2a_cancel_task`) under component `a2a:bridge`.
 
-4. Call peer skills directly or via the host A2A lifecycle tools:
-   - **Direct skill tool** (`reviewer_summarize_diff`): accepts `{"message": "...", "task_id": "...", "arguments": {...}}` (`task_id` and `arguments` are optional).
-   - **Host lifecycle tools:**
-     - `a2a_send_message`: requires `server` and `message`; optional `skill`, `task_id`, `arguments`. Naming `skill` enforces that skill's access level and refuses hidden or unknown skills. Omitting `skill` or passing `task_id` elevates the required level to the agent's highest skill level (or `destructive` if startup discovery failed).
-     - `a2a_list_tasks`: lists tasks tracked by the host bridge (optional `server`, `state`).
-     - `a2a_task_status`: calls `tasks/get` (requires `server`, `task_id`).
-     - `a2a_cancel_task`: calls `tasks/cancel` (requires `server`, `task_id`).
+4. Call peer skills directly or via the host A2A lifecycle tools (full parameters and metadata: [Host A2A Lifecycle Tools](../reference/remote-servers.md#host-a2a-lifecycle-tools)):
+   - **Direct skill tool** (`reviewer_summarize_diff`): accepts `{"message": "...", "task_id": "...", "arguments": {...}}` (`task_id` and `arguments` are optional). Passing `task_id` on a direct skill tool elevates the required access level to the agent's highest skill level.
+   - **`a2a_send_message`**: has a `mutating` floor, so naming a `read_only` skill still requires `mutating` (blocked in `--read-only-mode` or a `read_only` profile; call the direct skill tool instead). Naming `skill` enforces `max(mutating, skill.access_level)` and refuses hidden or unknown skills. Omitting `skill` or passing `task_id` elevates the required level to the agent's highest skill level (or `destructive` if startup discovery failed).
+   - **Other host lifecycle tools:** `a2a_list_tasks`, `a2a_task_status`, and `a2a_cancel_task` (see the reference table linked above).
    - Dry runs (`--dry-run` / `_meta.dry_run: true`) on remote A2A skills, `a2a_send_message`, and `a2a_cancel_task` return a local preview without contacting the peer.
 
 ## Part 2: Enable the `wasmcp` A2A Gateway
