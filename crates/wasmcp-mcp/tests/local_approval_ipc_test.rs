@@ -450,7 +450,7 @@ async fn test_client_without_servers() {
 }
 
 // docs-slim-readme AC-4: reads docs/explanation/security-model.md since README.md is a landing page
-// local-approval-ipc AC-7: ADR 0009 is accepted and requirements, arc42, README and CHANGELOG describe the implemented local channel
+// local-approval-ipc AC-7: ADR 0009 is accepted and requirements, arc42, the security model explanation and CHANGELOG describe the implemented local channel
 #[test]
 fn test_docs_describe_local_channel() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -325,7 +325,7 @@ fn test_canonical_digest_is_stable() {
 }
 
 // docs-slim-readme AC-4: reads docs/explanation/security-model.md since README.md is a landing page
-// manifest-signature-v2 AC-6: requirements, arc42 and README describe wasmcp-v2 and the v1 deprecation
+// manifest-signature-v2 AC-6: requirements, arc42 and the security model explanation describe wasmcp-v2 and the v1 deprecation
 #[test]
 fn test_docs_describe_signature_v2() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

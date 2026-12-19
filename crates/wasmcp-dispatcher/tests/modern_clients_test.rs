@@ -843,7 +843,7 @@ fn test_results_and_errors() {
 }
 
 // docs-slim-readme AC-4: reads docs/roadmap.md since README.md is a landing page
-// mcp-modern-clients AC-8: requirements, arc42, README and CHANGELOG describe the detection
+// mcp-modern-clients AC-8: requirements, arc42, the roadmap and CHANGELOG describe the detection
 #[test]
 fn test_docs_describe_modern_clients() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

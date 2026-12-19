@@ -22,7 +22,7 @@ Component artifacts are verified both by content digest and optional Ed25519 sig
 - **Manifest-bound `wasmcp-v2` signatures:** `wasmcp sign` produces `wasmcp-v2` signatures over both the `.wasm` binary digest and the canonical manifest digest (all fields except `signature`), so a signed component's capabilities cannot be widened by editing its manifest.
 - **Deprecated `wasmcp-v1` signatures:** Binary-only `v1` signatures still install with a deprecation warning while `trusted_keys.toml` sets `require_signed = false`, and are rejected when `require_signed = true`. Re-sign them with `wasmcp sign`.
 - **Trusted keys and downgrade protection:** Whenever `trusted_keys.toml` lists any key, signed components must use a listed key; `require_signed = true` also rejects unsigned components. Independently, an installed `wasmcp-v2` component is never replaced by an unsigned or `v1`-signed manifest of the same ID unless removed first. Changes to `trusted_keys.toml` take effect on the next call, including in a running `wasmcp serve`. See [Registry Directory Reference](../reference/wasmcp-home.md#trusted_keystoml-schema-trustedkeystore) and [CLI Reference (`wasmcp sign`)](../reference/cli.md#wasmcp-sign).
-- **Outbound allowlist validation:** `wasmcp validate`, `wasmcp sign`, and `wasmcp install` refuse invalid `permissions.network.outbound` entries. Loading already-installed components intentionally skips this check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. Built-in HTTP connectors ship concrete loopback ports (`11434` for `ollama-connect`, `claude-connect`, `openrouter-connect`; `8000` for `omlx-connect`; `49374` for `opencode-connect`); `agy-connect` has `outbound = []` because it runs the `agy` CLI through operator-configured programs. Using another local port requires `wasmcp install ... --allow-outbound 127.0.0.1:<port>`; loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) remain valid for development manifests and explicit `--allow-outbound` grants.
+- **Outbound allowlist validation:** `wasmcp validate`, `wasmcp sign`, and `wasmcp install` refuse invalid `permissions.network.outbound` entries. Loading already-installed components intentionally skips this check so one bad manifest cannot stop `wasmcp serve`, while invocation still refuses it. Built-in HTTP connectors ship concrete loopback ports (`11434` for `ollama-connect`, `claude-connect`, `openrouter-connect`; `8000` for `omlx-connect`; `49374` for `opencode-connect`); `agy-connect` has `outbound = []` because it runs the `agy` CLI through operator-configured programs. Using another local port requires `wasmcp install ... --allow-outbound 127.0.0.1:<port>`; loopback wildcards (`127.0.0.1:*`, `localhost:*`, `[::1]:*`) remain valid for development manifests and explicit `--allow-outbound` grants. Already-installed components keep their manifest until reinstalled.
 
 ## Component Risk Classes
 
@@ -64,7 +64,7 @@ On Unix, STDIO deployments do not need a network listener ([ADR 0008](../adr/000
 
 - Each `wasmcp serve` process listens on `<registry>/run/approvals-<pid>.sock`.
 - `run/` is a verified non-symlink `0700` directory owned by the registry owner, the socket is `0600`, and every connection checks the peer UID against the registry owner.
-- `wasmcp approvals list | confirm | reject` fans out to all live approval sockets in the registry and reports the server PID for each entry or decision.
+- `wasmcp approvals list | confirm | reject` fans out to all live approval sockets in the registry and reports the server PID for each entry or decision; `wasmcp approvals confirm` and `reject` exit non-zero when no server accepts the decision.
 - **Unix only:** on Windows, operators use the Admin API (`--admin-port`, `GET /approvals`, `POST /approvals/{id}/confirm|reject`) instead.
 
 For exact commands, flags, and output columns, see [CLI Reference (`wasmcp approvals`)](../reference/cli.md#wasmcp-approvals) and [Registry Directory Reference](../reference/wasmcp-home.md).
@@ -88,7 +88,7 @@ Credentials can be stored encrypted at rest in `<registry>/secrets.wcfg` (`WCFG`
 
 **Scope and limits:** The store protects against copied files (backups, cloud or dotfile sync, copied `config.toml` or `secrets.wcfg` without the key). It does **not** protect against another process running as the same OS user that can read the key file or `WASMCP_SECRETS_KEY`. To also keep credentials out of WASM guest memory, use secret handles below.
 
-For exact `wasmcp secrets` commands and allowed `secret:<name>` fields, see [CLI Reference (`wasmcp secrets`)](../reference/cli.md#wasmcp-secrets) and [Host Configuration Reference](../reference/config-host.md#secrets).
+For exact `wasmcp secrets` commands, see [CLI Reference (`wasmcp secrets`)](../reference/cli.md#wasmcp-secrets); for allowed `secret:<name>` fields and syntax rules, see [Host Configuration Reference (`secret:<name>` Reference Rules)](../reference/config-host.md#secretname-reference-rules).
 
 ## Secret Handles and Tool ABI 0.4.0
 
@@ -121,7 +121,7 @@ Network listeners follow a fail-closed exposure model ([ADR 0003](../adr/0003-ne
 - **Two-layer authentication:** `--mcp-bearer-token` (env `WASMCP_MCP_BEARER_TOKEN`) requires `Authorization: Bearer <token>` on `POST`/`GET`/`DELETE /mcp` (constant-time SHA-256 digest comparison via `subtle`). When combined with `--require-session-token`, clients pass the short-TTL session token in `X-Wasmcp-Session-Token`.
 - **Isolated test override (`--insecure-bind`):** Permits unauthenticated non-loopback binds on isolated test networks only and emits a `WARN` `security.insecure_bind` telemetry event per listener at startup.
 - **Request body and `Origin` hardening:** MCP HTTP, A2A, and Admin listeners reject request bodies over `1 MiB` with `413 Payload Too Large` before parsing and reject disallowed or unreadable `Origin` headers with `403 Forbidden`.
-- **Public endpoints:** MCP HTTP `GET /healthz` (status, version, tool count, read-only flag) and the A2A Agent Card (`GET /.well-known/agent-card.json`) stay unauthenticated by design; they execute nothing. Admin API `GET /healthz` requires the Admin Bearer token. Embedders using `wasmcp-mcp` directly must call `check_exposure` themselves; `wasmcp serve` enforces the fail-closed rule automatically.
+- **Public endpoints:** MCP HTTP `GET /healthz` (status, version, tool count, read-only flag) and the A2A Agent Card (`GET /.well-known/agent-card.json`, which lists the exposed skills) stay unauthenticated by design; they execute nothing. Admin API `GET /healthz` requires the Admin Bearer token. Embedders using `wasmcp-mcp` directly must call `check_exposure` themselves; `wasmcp serve` enforces the fail-closed rule automatically.
 - **TLS:** Native TLS is not built in; terminate TLS at a reverse proxy for non-loopback deployments (`wasmcp doctor` prints this reminder).
 
 For listener flags and environment variable bindings, see [CLI Reference (`wasmcp serve`)](../reference/cli.md#wasmcp-serve) and [Environment Variables Reference](../reference/environment-variables.md).

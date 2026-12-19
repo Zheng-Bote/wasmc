@@ -562,7 +562,7 @@ write = ["$WORKSPACE"]
 }
 
 // docs-slim-readme AC-4: reads docs/explanation/security-model.md since README.md is a landing page
-// dry-run-hitl-waiver AC-6: ADR 0010 is accepted and requirements, arc42, README and CHANGELOG describe host-enforced dry runs
+// dry-run-hitl-waiver AC-6: ADR 0010 is accepted and requirements, arc42, the security model explanation and CHANGELOG describe host-enforced dry runs
 #[test]
 fn test_docs_describe_host_enforced_dry_runs() {
     let read = |p: &str| fs::read_to_string(workspace_root().join(p)).expect("read doc");

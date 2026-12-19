@@ -36,5 +36,5 @@ README.md is a short landing page; every other fact lives in the documentation p
 
 - **AC-1:** README.md has at most about 150 lines and contains only title, badges, description, release status, a short "Why", the architecture diagram, a minimal quick start, a documentation table and the license.
 - **AC-2:** Every fact removed from README.md is present in docs/explanation/security-model.md, docs/explanation/component-model.md, CONTRIBUTING.md, docs/adr/README.md, docs/roadmap.md or the existing reference, tutorial and how-to pages, or is outdated and named in the PR.
-- **AC-3:** No link in the repository points to a removed README anchor; the new pages are listed in docs/README.md and docs/docs.json; `doc-gate --all` reports no failures in tracked files.
-- **AC-4:** Each documentation test that read README.md reads the page that now holds the content, with the same asserted strings, and passes.
+- **AC-3:** No link in the repository points to a removed README anchor; the new pages are listed in docs/README.md, and those under docs/ also in docs/docs.json (which lists only pages under docs/); `doc-gate --all` reports no failures in tracked files.
+- **AC-4:** Each documentation test that read README.md for content that moved reads the page that now holds the content, with the same asserted strings, and passes. Tests for content that stays in README.md keep reading it.

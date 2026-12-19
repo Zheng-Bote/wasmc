@@ -449,11 +449,7 @@ fn test_docs_describe_programs() {
         "CHANGELOG.md",
         &["agy_list_conversations", "[programs.", "program.run"],
     );
-    for path in [
-        "README.md",
-        "components/README.md",
-        "components/agy-connect/README.md",
-    ] {
+    for path in ["components/README.md", "components/agy-connect/README.md"] {
         let text = read(path);
         for old in [
             "agy_csrf_token",

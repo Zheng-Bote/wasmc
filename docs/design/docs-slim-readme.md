@@ -45,4 +45,6 @@ For AC-4 each test keeps its asserted strings; only the file it reads changes:
 | `test_docs_describe_host_enforced_dry_runs`, `test_docs_describe_local_channel`, `test_docs_describe_secret_handles`, `test_docs_describe_signature_v2`, `test_docs_document_every_risk_class` (renamed from `test_readme_documents_every_risk_class`) | `docs/explanation/security-model.md` |
 | `test_docs_describe_modern_clients`, `test_docs_describe_modern_stdio` | `docs/roadmap.md` |
 
-`release_consistency_test.rs` keeps reading README.md: the release status note stays there.
+Two tests keep reading README.md because their content stays on the landing page: `release_consistency_test.rs` (the release status note) and `test_docs_describe_modern_http` in `modern_http_test.rs` (the "Why" bullet on Streamable HTTP `2026-07-28` and `2025-11-25`). Negative checks that only guarded old README text (`agy_connect_e2e_test.rs`, `git_component_e2e_test.rs`) drop the README leg, since the landing page no longer describes components.
+
+`docs/docs.json` lists only pages under `docs/`; `CONTRIBUTING.md` is listed in `docs/README.md` (AC-3).

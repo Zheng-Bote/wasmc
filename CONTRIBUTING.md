@@ -97,10 +97,10 @@ Thank you for contributing to `wasmcp`. Every change follows the permanent rules
 
 ### Local Quality Gates
 
-Run these checks before opening or updating a pull request (see [`AGENTS.md`](AGENTS.md) and [`.github/workflows/ci.yml`](.github/workflows/ci.yml)):
+Run these checks before opening or updating a pull request. These gate commands are the exact commands of CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml), plus the `sdd` checks) and a superset of the short list in [`AGENTS.md`](AGENTS.md):
 
 ```bash
-npm --prefix components/ref-ts ci && npm --prefix components/ref-ts run build
+npm --prefix components/ref-ts ci --no-audit --no-fund && npm --prefix components/ref-ts run build
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
@@ -108,7 +108,7 @@ sdd lint
 sdd gate pre-merge
 ```
 
-Keep STDIO `stdout` strictly for compact newline-delimited JSON-RPC 2.0 frames (emit all logs to `stderr`), and never place real secrets in tests, logs, docs, or committed config files.
+Keep STDIO `stdout` strictly for compact newline-delimited JSON-RPC 2.0 frames (emit all logs to `stderr`), and never place secrets in LLM inputs, tests, logs, docs, or committed config files.
 
 ## Spec-Driven Development (SDD) Governance
 
