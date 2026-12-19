@@ -36,7 +36,7 @@ cargo build --release -p wasmcp-cli
 Expected output (shortened):
 
 ```text
-   Compiling wasmcp-cli v0.6.0 (/path/to/wasmc/crates/wasmcp-cli)
+   Compiling wasmcp-cli v0.7.0 (/path/to/wasmc/crates/wasmcp-cli)
     Finished `release` profile [optimized] target(s) in 9.35s
 ```
 
@@ -49,7 +49,7 @@ Verify the binary version:
 Expected output:
 
 ```text
-wasmcp 0.6.0
+wasmcp 0.7.0
 ```
 
 ## 2. Build the core components
