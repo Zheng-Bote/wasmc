@@ -53,6 +53,7 @@ pub use tool_pages::ToolListLimits;
 
 /// Host-managed component configuration, secrets, remote MCP, legacy STDIO bridges, and remote A2A peers (`~/.wasmcp/config.toml`).
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct HostConfigFile {
     /// Host-wide default Agent Profile; takes precedence over a workspace `default_profile`
     /// (ADR 0006 decision 3, requirements §7.5 rule 6).

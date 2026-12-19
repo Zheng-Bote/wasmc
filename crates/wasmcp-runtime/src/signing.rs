@@ -199,6 +199,7 @@ fn verify_payload(
 
 /// Single trusted signer public key entry in `trusted_keys.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TrustedKeyEntry {
     pub public_key: String,
     #[serde(default)]
@@ -207,6 +208,7 @@ pub struct TrustedKeyEntry {
 
 /// Host-managed trusted component signer policy (`~/.wasmcp/trusted_keys.toml`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TrustedKeyStore {
     /// When `true`, unsigned components or components signed by unlisted keys are rejected.
     #[serde(default)]

@@ -489,3 +489,50 @@ fn test_a2a_bridge_guardrails_circuit_breaker_and_redaction() {
         }
     });
 }
+
+// config-strictness AC-3: [remote_a2a.<name>] tool_prefix is trimmed when tool names are built and a blank prefix falls back to the server name
+#[test]
+fn test_a2a_tool_prefix_is_trimmed() {
+    block_on(async {
+        let addr = spawn_mock_a2a_peer("tok-prefix-123").await;
+        let mut all_names: Vec<Vec<String>> = Vec::new();
+        for (name, prefix) in [
+            ("peer", Some("peer")),
+            ("peer", Some("  peer  ")),
+            ("fallback", Some("   ")),
+        ] {
+            let config = RemoteA2aServerConfig {
+                url: format!("http://{addr}"),
+                bearer_token: Some("tok-prefix-123".into()),
+                tool_prefix: prefix.map(str::to_owned),
+                discovery_timeout_ms: 3_000,
+                call_timeout_ms: 5_000,
+                max_output_bytes: 4096,
+                max_access_level: None,
+                trust_annotations: false,
+                access_levels: Default::default(),
+            };
+            let client =
+                wasmcp_dispatcher::A2aClient::new(name.to_owned(), config).expect("client");
+            let discovery = client.discover().await.expect("discover");
+            all_names.push(
+                discovery
+                    .skills
+                    .into_iter()
+                    .map(|skill| skill.metadata.name)
+                    .collect(),
+            );
+        }
+        assert_eq!(all_names[1], all_names[0]);
+        assert!(
+            all_names[0].contains(&"peer_diagnose".to_owned()),
+            "{:?}",
+            all_names[0]
+        );
+        assert!(
+            all_names[2].contains(&"fallback_diagnose".to_owned()),
+            "{:?}",
+            all_names[2]
+        );
+    });
+}
