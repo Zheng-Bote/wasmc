@@ -42,19 +42,23 @@ Factual, code-verified specifications for the CLI, configuration files, registry
 
 ## Explanation
 
-Architecture, design decisions, and system requirements.
+Security concepts, component trust boundaries, architecture, design decisions, and system requirements.
 
 | Document | Covers |
 | :--- | :--- |
+| [Security Model](explanation/security-model.md) | Defense-in-depth layers, signing, risk classes (`L0`–`L4`), dry runs, HITL approvals, encrypted secret store, secret handles (`ABI 0.4.0`), and listener authentication |
+| [Component Model and Trust Boundaries](explanation/component-model.md) | Single source of truth, operator-configured programs, access levels of other servers, `.wasmcp.toml` trust model, host vs. workspace limits, and component overview |
 | [Architecture (arc42)](arc42.md) | System architecture, building blocks, runtime view, and security concepts |
-| [Architecture Decision Records](adr/) | Accepted ADRs documenting binding architectural and security decisions |
+| [Architecture Decision Records](adr/README.md) | Index of accepted ADRs documenting binding architectural and security decisions |
 | [Requirements Specification](requirements.md) | Product vision and full functional and non-functional requirements |
 
 ## Project Governance
 
 | Document | Covers |
 | :--- | :--- |
+| [Contributing](../CONTRIBUTING.md) | Target platforms, CI workflows, workspace layout, local quality gates, and PR workflow |
 | [Constitution](../constitution.md) | Highest-ranking permanent rules for layering, security, and governance |
 | [Agent Guidelines](../AGENTS.md) | Spec-Driven Development workflow, branching, PR rules, and quality gates |
+| [Roadmap](roadmap.md) | Release milestones (`Done`, `Next`, `Later`) |
 | [Changelog](../CHANGELOG.md) | Release history and notable changes |
 | [Components](../components/README.md) | Built-in and connector WASM components catalog |
