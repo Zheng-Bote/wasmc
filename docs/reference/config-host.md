@@ -6,14 +6,14 @@ Sources: `crates/wasmcp-dispatcher/src/lib.rs`, `crates/wasmcp-dispatcher/src/se
 
 ## Top-Level Structure (`HostConfigFile`)
 
-Unknown top-level keys are **ignored** (`HostConfigFile` does not set `#[serde(deny_unknown_fields)]`). However, every nested string value in the TOML document is scanned for `secret:<name>` references before deserialization, so a `secret:` value in an unknown top-level key is still rejected.
+Unknown keys are refused at the top level of `config.toml` (`HostConfigFile` sets `#[serde(deny_unknown_fields)]`). An unknown top-level key fails startup (`wasmcp serve`, `wasmcp call`, `wasmcp list`), `wasmcp doctor`, and every `wasmcp secrets` subcommand (`init`, `set`, `rm`, `list`) with `invalid host config.toml (line N): unknown field ...`, naming the key and never echoing values; `config.toml` must be fixed before `wasmcp secrets` can run. `[components.<id>]` remains an open map whose keys are checked against each component manifest's `required_keys` and `optional_keys`.
 
-Parse errors report only the line number and safe message text (field names for `missing field` / `unknown field`, otherwise a generic message) so plaintext secrets in `config.toml` are not echoed.
+Every nested string value in the TOML document is scanned for `secret:<name>` references before deserialization, so a `secret:` value in a disallowed or unknown key is rejected. Parse errors report only the line number and safe message text (field names for `missing field` / `unknown field`, otherwise a generic message) so plaintext secrets in `config.toml` are not echoed.
 
 | key | type | required | default | range/validation | notes |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `default_profile` | string | no | none | must exist in `<registry>/profiles/*.toml` when resolved | Overrides `.wasmcp.toml` `default_profile`; overridden by `--profile`. Must not be a `secret:` reference. |
-| `[components.<id>]` | table of `string = string` | no | `{}` | `<id>` is the component ID | Host-injected config values delivered via `wasmcp:config` (or host secret handles for `secret_keys` on `wasmcp:tool@0.4.0`). |
+| `[components.<id>]` | table of `string = string` | no | `{}` | `<id>` is the component ID; open map (keys checked against the component manifest) | Host-injected config values delivered via `wasmcp:config` (or host secret handles for `secret_keys` on `wasmcp:tool@0.4.0`). |
 | `[secrets]` | table | no | `{}` | `deny_unknown_fields` | Encrypted secret store settings. |
 | `[limits]` | table | no | defaults | `deny_unknown_fields` | Host-only in-memory store and frame limits (12 keys). |
 | `[programs.<name>]` | table | no | `{}` | `deny_unknown_fields` | Operator-authorized host executables. |

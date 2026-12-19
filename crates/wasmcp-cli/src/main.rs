@@ -24,7 +24,7 @@ use wasmcp_policy::{
 };
 use wasmcp_runtime::{
     AccessLevel, ComponentManifest, EngineConfig, PoolingConfig, Registry, RiskAssessment,
-    RiskClass, RuntimeEngine, SigningKeyPair, canonical_manifest_sha256,
+    RiskClass, RuntimeEngine, SigningKeyPair, TrustedKeyStore, canonical_manifest_sha256,
     canonical_manifest_sha256_of_value, compute_sha256_hex, printable,
 };
 use wasmcp_telemetry::{
@@ -111,7 +111,9 @@ enum Commands {
         /// Mandatory Bearer API key protecting Admin API endpoints when `--admin-port` is enabled.
         #[arg(long, env = "WASMCP_ADMIN_BEARER_TOKEN")]
         admin_bearer_token: Option<String>,
-        /// Require valid short-TTL scoped `session_token`s on HTTP MCP & A2A endpoints.
+        /// Require valid short-TTL scoped `session_token`s on HTTP MCP & A2A endpoints. On a
+        /// non-loopback address it satisfies the exposure check for MCP HTTP only; the A2A
+        /// gateway on a non-loopback `--a2a-host` still needs `--a2a-bearer-token`.
         #[arg(long)]
         require_session_token: bool,
         /// Static Bearer token required on every MCP Streamable HTTP request (`--transport http`).
@@ -605,6 +607,7 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
                 }
             }
             emit_registry_permission_warnings(telemetry.as_ref(), &registry_root);
+            TrustedKeyStore::load_optional(&registry_root).map_err(|e| e.to_string())?;
 
             let guardrails = GuardrailConfig {
                 read_only_mode,
@@ -1164,6 +1167,13 @@ async fn run_cli(cli: Cli) -> Result<(), String> {
             let (host_config, resolved) = secrets::load_host_config(&registry_root)?;
             secrets::check_configured_key_file(&host_config)?;
             println!("secrets:  ok ({} references resolved)", resolved.len());
+            let trusted_keys = TrustedKeyStore::load_optional(&registry_root)
+                .map_err(|e| format!("trusted_keys check failed: {e}"))?;
+            println!(
+                "trusted_keys: ok ({} trusted keys, require_signed = {})",
+                trusted_keys.keys.len(),
+                trusted_keys.require_signed
+            );
             let workspace_config = match workspace.as_deref() {
                 Some(dir) => WorkspaceConfig::discover(dir).map_err(|e| e.to_string())?,
                 None => None,

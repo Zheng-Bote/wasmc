@@ -637,7 +637,8 @@ impl A2aClient {
             .config
             .tool_prefix
             .as_deref()
-            .filter(|p| !p.trim().is_empty())
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
             .unwrap_or(&self.name);
 
         let mut tools = Vec::new();

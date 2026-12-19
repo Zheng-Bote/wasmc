@@ -39,6 +39,7 @@ impl TopologyPattern {
 
 /// Top-level `[topology]` metadata header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TopologyHeader {
     pub name: String,
     pub pattern: TopologyPattern,
@@ -52,6 +53,7 @@ pub struct TopologyHeader {
 
 /// Single agent node definition under `[agents.<name>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentNodeSpec {
     /// Named `AgentProfile` resolved from inline `[profile.*]` or registry profiles.
     pub profile: String,
@@ -70,6 +72,7 @@ pub struct AgentNodeSpec {
 
 /// Declarative multi-agent topology manifest (`docs/requirements.md` §9.2 & §14.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TopologyManifest {
     pub topology: TopologyHeader,
     #[serde(default)]

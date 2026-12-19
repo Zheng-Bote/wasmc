@@ -10,7 +10,11 @@ Sources: `crates/wasmcp-policy/src/profile.rs`, `crates/wasmcp-policy/src/topolo
 
 - A single `.toml` file may contain one or more `[profile.<name>]` tables, and must contain at least one.
 - Duplicate profile names across files are a load-time error.
-- `ProfileBundle` and `AgentProfileSpec` do not set `#[serde(deny_unknown_fields)]`.
+- Unknown keys are refused at the top level and in `[profile.<name>]` (`ProfileBundle` and `AgentProfileSpec` set `#[serde(deny_unknown_fields)]`), failing with `PolicyError::Manifest` naming the unknown key:
+  - `wasmcp doctor` loads every file in `<registry>/profiles/*.toml` and fails on an unknown key in any profile file.
+  - `wasmcp serve`, `wasmcp call`, and `wasmcp list` fail when an active profile is resolved (`--profile` or `default_profile`, which loads `<registry>/profiles/*.toml`).
+  - `wasmcp validate` fails on a profile bundle with an unknown key (and when validating a topology against `<registry>/profiles/*.toml`).
+- Because profile files hold no secrets, parse errors (including unknown-key errors) keep the full TOML diagnostic and quote the offending TOML source line—unlike `config.toml`, whose errors give only the line number and key names.
 
 ### Schema (`[profile.<name>]`)
 
@@ -66,7 +70,7 @@ When **no profile is active**:
 
 ## Multi-Agent Topologies
 
-Declarative TOML manifests describing static delegation graphs across agents. `TopologyManifest`, `TopologyHeader`, and `AgentNodeSpec` do not set `#[serde(deny_unknown_fields)]`.
+Declarative TOML manifests describing static delegation graphs across agents. Unknown keys are refused at the top level, in `[topology]`, in `[agents.<name>]`, and in inline `[profile.<name>]` (`TopologyManifest`, `TopologyHeader`, `AgentNodeSpec`, and `AgentProfileSpec` set `#[serde(deny_unknown_fields)]`), failing `wasmcp validate` with `PolicyError::Manifest` (`invalid topology manifest: ...`) naming the unknown key. Because topology manifests hold no secrets, parse errors keep the full TOML diagnostic and quote the offending TOML source line—unlike `config.toml`, whose errors give only the line number and key names.
 
 ### `[topology]` (`TopologyHeader`)
 

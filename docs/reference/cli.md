@@ -48,7 +48,7 @@ wasmcp serve [OPTIONS]
 | `--admin-port <ADMIN_PORT>` | integer (`u16`) | no | none | `0..=65535` | Enables Admin & Session API (`POST/GET/DELETE /sessions`, approvals). Requires `--admin-bearer-token`. |
 | `--admin-host <ADMIN_HOST>` | string (IP) | no | `127.0.0.1` | valid IPv4/IPv6 `IpAddr` | Used when `--admin-port` is set. |
 | `--admin-bearer-token <ADMIN_BEARER_TOKEN>` | string | conditional | none | whitespace-only treated as unset | Env binding: `WASMCP_ADMIN_BEARER_TOKEN`. Mandatory when `--admin-port` is set. |
-| `--require-session-token` | flag | no | `false` | boolean | Requires valid short-TTL scoped `session_token` on HTTP MCP and A2A endpoints. |
+| `--require-session-token` | flag | no | `false` | boolean | Require valid short-TTL scoped `session_token`s on HTTP MCP & A2A endpoints. On a non-loopback address it satisfies the exposure check for MCP HTTP only; the A2A gateway on a non-loopback `--a2a-host` still needs `--a2a-bearer-token`. |
 | `--mcp-bearer-token <MCP_BEARER_TOKEN>` | string | no | none | whitespace-only treated as unset | Env binding: `WASMCP_MCP_BEARER_TOKEN`. Static Bearer token required on `--transport http` requests. |
 | `--insecure-bind` | flag | no | `false` | boolean | Allows non-loopback MCP HTTP / A2A listeners without auth; emits `WARN` `security.insecure_bind` per overridden listener. |
 
@@ -209,7 +209,7 @@ wasmcp validate <PATH>
 
 ### `wasmcp doctor`
 
-Verify Wasmtime engine initialization, permissions, secret references, installed component integrity, required config keys, workspace config, profiles, bridges, and configured programs. Stops on the first error and exits with `1`.
+Verify Wasmtime engine initialization, permissions, secret references, `trusted_keys.toml`, installed component integrity, required config keys, workspace config, profiles, bridges, and configured programs. Stops on the first error and exits with `1`.
 
 ```text
 wasmcp doctor [OPTIONS]
@@ -225,14 +225,15 @@ wasmcp doctor [OPTIONS]
 1. `engine: ok (allocator=<pooling|on-demand>, fingerprint=<16-hex-prefix>)`
 2. `permissions: ok (registry root 0700, config.toml at most 0600)` — checks registry root mode (`mode & 0o077 == 0`) and `config.toml`, `secrets.wcfg`, `secrets.key` (`mode & 0o177 == 0`) on Unix.
 3. `secrets:  ok (<n> references resolved)` — also verifies `[secrets] key_file` via `read_key_file` if set.
-4. `workspace: ok (.wasmcp.toml within host-approved limits)` — omitted if `--workspace` is unset or no `.wasmcp.toml` exists.
-5. `registry: ok (<n> components verified, <m> tools)` — verifies `.wasm` SHA-256, manifest digest, signature policy, pinned `.cwasm` digest (if present), and that every `required_keys` entry is satisfied by `config.toml` or an overridable workspace key.
-6. `signatures: <v2> wasmcp-v2, <v1> deprecated wasmcp-v1, <unsigned> unsigned` — followed by a two-space-indented `` warning: component `<id>`: <deprecation notice>` `` line for each `v1` component.
-7. `profiles: ok (<n> profiles verified)` — loads `<registry>/profiles/*.toml` and validates each against the installed local tool catalog.
-8. ``profile:  `<name>` active by default (from config.toml)`` / ``profile:  `<name>` active by default (from .wasmcp.toml)`` / ``profile:  no profile active (all installed tools are exposed, highest access level: <level>; set `default_profile` in config.toml or use --profile)`` — fails if the resolved default profile does not exist.
-9. `bridges:  ok (<r> remote_mcp, <l> legacy_stdio configured; <a> remote_a2a)`
-10. `programs: ok (none configured)` or `programs: ok (<entries joined by "; ">)` — verifies each configured program path is an executable regular file and notes any manifest-declared program not enabled for its component.
-11. `network:  listeners default to loopback; non-loopback binds require client authentication (ADR 0003); TLS is not built in, terminate TLS at a reverse proxy`
+4. `trusted_keys: ok (<n> trusted keys, require_signed = <bool>)` — loads and validates `<registry>/trusted_keys.toml` if present, independent of installed components.
+5. `workspace: ok (.wasmcp.toml within host-approved limits)` — omitted if `--workspace` is unset or no `.wasmcp.toml` exists.
+6. `registry: ok (<n> components verified, <m> tools)` — verifies `.wasm` SHA-256, manifest digest, signature policy, pinned `.cwasm` digest (if present), and that every `required_keys` entry is satisfied by `config.toml` or an overridable workspace key.
+7. `signatures: <v2> wasmcp-v2, <v1> deprecated wasmcp-v1, <unsigned> unsigned` — followed by a two-space-indented `` warning: component `<id>`: <deprecation notice>` `` line for each `v1` component.
+8. `profiles: ok (<n> profiles verified)` — loads `<registry>/profiles/*.toml` and validates each against the installed local tool catalog.
+9. ``profile:  `<name>` active by default (from config.toml)`` / ``profile:  `<name>` active by default (from .wasmcp.toml)`` / ``profile:  no profile active (all installed tools are exposed, highest access level: <level>; set `default_profile` in config.toml or use --profile)`` — fails if the resolved default profile does not exist.
+10. `bridges:  ok (<r> remote_mcp, <l> legacy_stdio configured; <a> remote_a2a)`
+11. `programs: ok (none configured)` or `programs: ok (<entries joined by "; ">)` — verifies each configured program path is an executable regular file and notes any manifest-declared program not enabled for its component.
+12. `network:  listeners default to loopback; non-loopback binds require client authentication (ADR 0003); TLS is not built in, terminate TLS at a reverse proxy`
 
 ---
 

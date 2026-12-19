@@ -9,6 +9,7 @@ use crate::error::PolicyError;
 
 /// Raw TOML table layout for `~/.wasmcp/profiles/*.toml` (`docs/requirements.md` §9.2).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProfileBundle {
     #[serde(default)]
     pub profile: BTreeMap<String, AgentProfileSpec>,
@@ -16,6 +17,7 @@ pub struct ProfileBundle {
 
 /// Profile definition as written under `[profile.<name>]` in a profile TOML file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AgentProfileSpec {
     #[serde(default)]
     pub description: String,

@@ -118,6 +118,7 @@ Expected output:
 engine: ok (allocator=on-demand, fingerprint=c4b0ece4636bd666)
 permissions: ok (registry root 0700, config.toml at most 0600)
 secrets:  ok (0 references resolved)
+trusted_keys: ok (0 trusted keys, require_signed = false)
 registry: ok (4 components verified, 19 tools)
 signatures: 0 wasmcp-v2, 0 deprecated wasmcp-v1, 4 unsigned
 profiles: ok (0 profiles verified)
