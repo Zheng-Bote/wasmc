@@ -107,6 +107,8 @@ wasmcp install [OPTIONS] <COMPONENT>
 | `--allow-outbound <HOST:PORT>` | string (repeatable) | no | none | valid `host:port` or loopback `host:*` | Appended to stored manifest `permissions.network.outbound` (deduplicated). |
 | `--db-mode <ALIAS=MODE>` | string (repeatable) | no | none | non-empty alias; `read_only` or `read_write` (case-insensitive) | Overrides mode for a declared SQLite or PostgreSQL alias. |
 
+Component manifests refuse unknown keys in every table (top level, `[permissions]` and its sub-tables, `[limits]`, `[config]`, and `[tool_overrides.<tool>]`); `wasmcp install` refuses such a manifest with an error naming the key and installs nothing.
+
 **Output format:**
 - `stdout`:
   - ``installed component `<id>` v<version> (sha256: <hex>, <n> tools)`` (with `; `-joined `extra outbound: ...` and/or `db modes: ...` appended when overrides are given).
@@ -203,6 +205,7 @@ wasmcp validate <PATH>
    - `valid agent profile bundle: <path>`
 4. Otherwise → parses `ComponentManifest` and runs `validate_outbound()`:
    - `valid component manifest: <path> (id=<id>)`
+   - Component manifests refuse unknown keys in every table (top level, `[permissions]` and its sub-tables, `[limits]`, `[config]`, and `[tool_overrides.<tool>]`) with an error naming the key.
    - Prints `hint:` lines to `stderr` for declared config keys ending in `_key`, `_token`, `_password`, or `_secret` that are not listed in `[config] secret_keys`.
 
 ---
@@ -340,7 +343,9 @@ wasmcp sign [OPTIONS] --key <KEY> <COMPONENT>
 | `<COMPONENT>` | path (arg) | yes | — | readable `.wasm` file | Binary being signed. |
 | `--key <KEY>` | path | yes | — | readable file with 64 hex chars (32-byte seed) | Private key file (`signing.key`). |
 | `--manifest <MANIFEST>` | path | no | `<component_stem>.toml` | readable valid manifest TOML | Outbound allowlist is also validated. |
-| `--in-place` | flag | no | `false` | boolean | Rewrites the manifest in normalized pretty TOML (drops comments and unknown fields) with `sha256`, `signer_public_key`, and `signature`. |
+| `--in-place` | flag | no | `false` | boolean | Rewrites the manifest in normalized pretty TOML (drops comments) with `sha256`, `signer_public_key`, and `signature`. |
+
+Component manifests refuse unknown keys in every table (top level, `[permissions]` and its sub-tables, `[limits]`, `[config]`, and `[tool_overrides.<tool>]`); `wasmcp sign` refuses such a manifest with an error naming the key and signs nothing (`--in-place` leaves the manifest unchanged).
 
 **Output format:**
 - If the manifest already declares a `sha256` that differs from the given binary, prints a `warning:` line to `stderr` and signs the given binary.

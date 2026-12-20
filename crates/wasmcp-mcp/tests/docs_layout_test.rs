@@ -276,7 +276,6 @@ fn markdown_links(text: &str) -> Vec<&str> {
 
 // manifest-strictness AC-4: docs state that component manifests refuse unknown keys and CHANGELOG marks it Breaking
 #[test]
-#[ignore = "docs pending (manifest-strictness AC-4)"]
 fn test_docs_state_component_manifests_refuse_unknown_keys() {
     for doc in [
         "CHANGELOG.md",

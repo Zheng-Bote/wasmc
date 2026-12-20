@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking — Component manifests refuse unknown keys, also when loaded (`crates/wasmcp-runtime`, `crates/wasmcp-cli`, issue #150, ADR 0019):** every table of a component manifest (top level, `[permissions]` and all its sub-tables, `[limits]`, `[config]`, and `[tool_overrides.<tool>]`) now refuses unknown keys instead of silently ignoring them. `wasmcp install`, `validate`, and `sign` refuse such a manifest with an error naming the key; an already installed component whose stored manifest has such a key is refused when loaded, stopping `wasmcp serve`, `call`, `list`, `info`, and `doctor` with an error naming the component, the manifest file, and the key. Fix the manifest and reinstall the component (if signed, sign it again with `wasmcp sign`), or remove it with `wasmcp remove <component-id>` (which does not read the manifest and keeps working). See [`docs/how-to/upgrade.md`](docs/how-to/upgrade.md).
+
 ## [0.7.0] - 2026-12-19
 
 Configuration strictness, host-only frame-limit events that components and A2A peers cannot fake, and reorganized Diátaxis documentation under `docs/`.

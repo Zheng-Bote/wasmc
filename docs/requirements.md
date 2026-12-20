@@ -612,6 +612,8 @@ interface a2a-client {
 
 To eliminate schema drift, tool definitions (`name`, `description`, `input_schema`, `access_level`) live exclusively inside the component via `get-tools()`. The TOML manifest declares **scoped security capabilities, resource limits, host-injected config keys, and optional host policy overrides**:
 
+Every table of a component manifest refuses unknown keys (ADR 0019): the top level, `[permissions]` and all its sub-tables, `[limits]`, `[config]`, `[tool_overrides.<tool>]`, and the program tables. `wasmcp install`, `wasmcp validate`, and `wasmcp sign` refuse such a manifest with an error naming the key, and an installed component whose stored manifest has an unknown key is refused when loaded (stopping `serve`, `call`, `list`, `info`, and `doctor`) until it is reinstalled with a corrected manifest or removed with `wasmcp remove`.
+
 ```toml
 id = "git"
 version = "0.3.0"

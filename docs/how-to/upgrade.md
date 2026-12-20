@@ -72,7 +72,11 @@ wasmcp list
 
 ## Release notes that need action
 
-Only entries from [`CHANGELOG.md`](../../CHANGELOG.md) (`v0.4.0` through `v0.7.0`) that require operator action are listed here.
+Only entries from [`CHANGELOG.md`](../../CHANGELOG.md) (`Unreleased` and `v0.4.0` through `v0.7.0`) that require operator action are listed here.
+
+### Unreleased
+
+See [`CHANGELOG.md` — Unreleased](../../CHANGELOG.md#unreleased). Component manifests refuse unknown keys, also when an installed manifest is loaded. After the upgrade, run `wasmcp doctor`; for each installed component it names in an `invalid stored manifest of component ...` error, fix the unknown key in the manifest and reinstall the component (if it is signed, sign it again with `wasmcp sign`), or remove it with `wasmcp remove <component-id>` (`wasmcp remove` does not read the manifest and keeps working). Built-in component manifests are unchanged.
 
 ### v0.7.0
 
