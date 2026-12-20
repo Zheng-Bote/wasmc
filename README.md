@@ -77,7 +77,7 @@ Follow the full end-to-end walkthrough—including all four core components and 
 | **Explanation** | [Security Model](docs/explanation/security-model.md) · [Component Model and Trust Boundaries](docs/explanation/component-model.md) |
 | **Architecture** | [Architecture (arc42)](docs/arc42.md) — system context, building blocks, runtime flows, deployment, and security concepts |
 | **Requirements** | [Requirements Specification](docs/requirements.md) — product vision and normative requirements |
-| **ADRs** | [Architectural Decision Records](docs/adr/README.md) — index of all accepted ADRs (`0001`–`0018`) |
+| **ADRs** | [Architectural Decision Records](docs/adr/README.md) — index of all accepted ADRs (`0001`–`0019`) |
 | **Changelog** | [Changelog](CHANGELOG.md) — release history and breaking/behaviour changes |
 | **Components** | [Built-in & Reference Components](components/README.md) — catalog of all 13 components and authoring guide |
 | **Roadmap** | [Roadmap](docs/roadmap.md) — completed milestones (`v0.1.0`–`v0.8.0`) and `v1.0` scope |
