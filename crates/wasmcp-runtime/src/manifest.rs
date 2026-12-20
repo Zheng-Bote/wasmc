@@ -434,8 +434,23 @@ pub struct ToolOverride {
 impl ComponentManifest {
     /// Parses and validates a `manifest.toml` document.
     pub fn parse_toml(raw: &str) -> Result<Self, RuntimeError> {
-        let manifest: Self =
-            toml::from_str(raw).map_err(|e| RuntimeError::Manifest(e.to_string()))?;
+        // The parser quotes the source line, and serde quotes the offending value. Both may be
+        // a plaintext secret, so only the line and texts without values are reported.
+        let manifest: Self = toml::from_str(raw).map_err(|e| {
+            let line = e
+                .span()
+                .and_then(|span| raw.get(..span.start))
+                .map_or(1, |before| before.matches('\n').count() + 1);
+            let message = e.message();
+            let names_only =
+                message.starts_with("unknown field") || message.starts_with("missing field");
+            let text = if names_only {
+                message
+            } else {
+                "a value has the wrong type or is not allowed here"
+            };
+            RuntimeError::Manifest(format!("invalid manifest (line {line}): {text}"))
+        })?;
         manifest.validate()?;
         Ok(manifest)
     }
@@ -761,5 +776,40 @@ mod tests {
         let msg =
             parse_error("[config]\nrequired_keys = [\"api_key\"]\nsecret_key = [\"api_key\"]\n");
         assert!(msg.contains("secret_key"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: a parse error names the unknown key and line but does not echo the literal value
+    #[test]
+    fn test_parse_error_does_not_echo_literal_value() {
+        let raw = format!("{BASE}[config]\napi_key = \"sk-live-secret-value\"\n");
+        let err = ComponentManifest::parse_toml(&raw).expect_err("unknown key must be refused");
+        assert!(
+            matches!(&err, RuntimeError::Manifest(_)),
+            "wrong error type: {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("invalid manifest (line "), "{msg}");
+        assert!(msg.contains("api_key"), "{msg}");
+        assert!(msg.contains("unknown field"), "{msg}");
+        assert!(!msg.contains("sk-live-secret-value"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: a wrong-typed value is refused without echoing the value
+    #[test]
+    fn test_parse_error_does_not_echo_wrong_typed_value() {
+        let raw = format!("{BASE}[limits]\ntimeout_ms = \"secret-ish\"\n");
+        let err =
+            ComponentManifest::parse_toml(&raw).expect_err("wrong-typed value must be refused");
+        assert!(
+            matches!(&err, RuntimeError::Manifest(_)),
+            "wrong error type: {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("invalid manifest (line "), "{msg}");
+        assert!(
+            msg.contains("a value has the wrong type or is not allowed here"),
+            "{msg}"
+        );
+        assert!(!msg.contains("secret-ish"), "{msg}");
     }
 }

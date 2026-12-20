@@ -302,7 +302,12 @@ impl Registry {
                 manifest_path.display()
             ))
         })?;
-        let mut manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+        let mut manifest = ComponentManifest::parse_toml(&manifest_raw).map_err(|e| {
+            RuntimeError::Manifest(format!(
+                "invalid manifest file `{}`: {e}",
+                manifest_path.display()
+            ))
+        })?;
         manifest.validate_outbound()?;
         // Digest of the manifest exactly as the publisher shipped (and possibly signed) it,
         // before any host-side install override (ADR 0005 decision 4).

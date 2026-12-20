@@ -106,6 +106,12 @@ fn test_cli_validate_rejects_unknown_manifest_key() {
     );
     assert!(combined.contains("outboud"), "{combined}");
     assert!(combined.contains("unknown field"), "{combined}");
+    let path_str = manifest_path.display().to_string();
+    assert!(
+        combined.contains(&format!("invalid manifest file `{path_str}`:")),
+        "{combined}"
+    );
+    assert!(combined.contains("invalid manifest (line "), "{combined}");
 }
 
 // manifest-strictness AC-1: wasmcp sign refuses an unknown manifest key and names it
@@ -139,6 +145,12 @@ fn test_cli_sign_rejects_unknown_manifest_key() {
     );
     assert!(combined.contains("outboud"), "{combined}");
     assert!(combined.contains("unknown field"), "{combined}");
+    let path_str = manifest_path.display().to_string();
+    assert!(
+        combined.contains(&format!("invalid manifest file `{path_str}`:")),
+        "{combined}"
+    );
+    assert!(combined.contains("invalid manifest (line "), "{combined}");
 }
 
 // manifest-strictness AC-1: wasmcp sign --in-place refuses an unknown manifest key and leaves the file unchanged
@@ -174,6 +186,11 @@ fn test_cli_sign_in_place_leaves_manifest_unchanged() {
     );
     assert!(combined.contains("outboud"), "{combined}");
     assert!(combined.contains("unknown field"), "{combined}");
+    let path_str = manifest_path.display().to_string();
+    assert!(
+        combined.contains(&format!("invalid manifest file `{path_str}`:")),
+        "{combined}"
+    );
     assert_eq!(
         fs::read_to_string(&manifest_path).expect("read manifest"),
         original,
@@ -298,10 +315,211 @@ component = "wasmcp_test_tool.wasm"
     assert!(serve_err.contains(&expected_prefix), "{serve_err}");
     assert!(serve_err.contains("secret_key"), "{serve_err}");
 
+    let info = wasmcp_cmd(reg.path())
+        .args(["info", "test-tool"])
+        .output()
+        .expect("run info");
+    assert!(
+        !info.status.success(),
+        "info must refuse a stored manifest with an unknown key"
+    );
+    let info_combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&info.stdout),
+        String::from_utf8_lossy(&info.stderr)
+    );
+    assert!(info_combined.contains(&expected_prefix), "{info_combined}");
+    assert!(info_combined.contains("secret_key"), "{info_combined}");
+
+    let doctor = wasmcp_cmd(reg.path())
+        .arg("doctor")
+        .output()
+        .expect("run doctor");
+    assert!(
+        !doctor.status.success(),
+        "doctor must refuse a stored manifest with an unknown key"
+    );
+    let doctor_combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&doctor.stdout),
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    assert!(
+        doctor_combined.contains(&expected_prefix),
+        "{doctor_combined}"
+    );
+    assert!(doctor_combined.contains("secret_key"), "{doctor_combined}");
+    assert!(doctor_combined.contains("test-tool"), "{doctor_combined}");
+
+    let call = wasmcp_cmd(reg.path())
+        .args(["call", "bump_counter", "--input", "{}"])
+        .output()
+        .expect("run call");
+    assert!(
+        !call.status.success(),
+        "call must refuse a stored manifest with an unknown key"
+    );
+    let call_combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&call.stdout),
+        String::from_utf8_lossy(&call.stderr)
+    );
+    assert!(call_combined.contains(&expected_prefix), "{call_combined}");
+    assert!(call_combined.contains("secret_key"), "{call_combined}");
+
     assert!(
         registry.remove("test-tool").expect("remove component"),
         "remove must succeed"
     );
     assert!(registry.get("test-tool").expect("load lock").is_none());
     assert!(!stored_path.exists());
+}
+
+fn valid_test_tool_manifest(dir: &Path) -> PathBuf {
+    let manifest_path = dir.join("test-tool.toml");
+    fs::write(
+        &manifest_path,
+        r#"
+id = "test-tool"
+version = "0.1.0"
+component = "wasmcp_test_tool.wasm"
+"#,
+    )
+    .expect("write manifest");
+    manifest_path
+}
+
+fn install_test_tool(reg: &Path, manifest_path: &Path) {
+    let registry = Registry::open(reg).expect("open registry");
+    let engine = RuntimeEngine::new(Arc::new(BufferSink::new())).expect("engine");
+    block_on(registry.install(&engine, fixture_wasm(), manifest_path))
+        .expect("install valid component");
+}
+
+fn store_broken_manifest(reg: &Path) -> PathBuf {
+    let registry = Registry::open(reg).expect("open registry");
+    let entry = registry
+        .get("test-tool")
+        .expect("load lock")
+        .expect("installed component");
+    let old_digest = entry
+        .manifest_sha256
+        .clone()
+        .expect("pinned manifest digest");
+    let stored_path = registry.resolve_path(&entry.manifest_file);
+    let stored = fs::read_to_string(&stored_path).expect("read stored manifest");
+    let tampered = format!("{stored}\n[config]\nsecret_key = [\"api_key\"]\n");
+    fs::write(&stored_path, &tampered).expect("write tampered manifest");
+    let new_digest = canonical_manifest_sha256(&tampered).expect("canonical digest");
+    let lock_path = registry.lock_path();
+    let lock_raw = fs::read_to_string(&lock_path).expect("read registry.lock");
+    assert!(lock_raw.contains(&old_digest), "{lock_raw}");
+    let updated = lock_raw.replace(&old_digest, &new_digest);
+    fs::write(&lock_path, updated).expect("update registry.lock");
+    stored_path
+}
+
+// manifest-strictness AC-1: wasmcp install refuses an unknown manifest key, names the file, and installs nothing
+#[test]
+fn test_cli_install_rejects_unknown_manifest_key() {
+    let reg = private_registry();
+    let manifest_dir = TempDir::new().expect("manifest dir");
+    let manifest_path = manifest_dir.path().join("unknown.toml");
+    fs::write(&manifest_path, unknown_key_manifest()).expect("write manifest");
+
+    let out = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run install");
+    assert!(
+        !out.status.success(),
+        "install must refuse an unknown manifest key"
+    );
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(combined.contains("outboud"), "{combined}");
+    assert!(combined.contains("unknown field"), "{combined}");
+    let path_str = manifest_path.display().to_string();
+    assert!(
+        combined.contains(&format!("invalid manifest file `{path_str}`:")),
+        "{combined}"
+    );
+    assert!(combined.contains("invalid manifest (line "), "{combined}");
+
+    let list = wasmcp_cmd(reg.path())
+        .arg("list")
+        .output()
+        .expect("run list");
+    assert!(
+        list.status.success(),
+        "list after refused install failed: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let list_out = format!(
+        "{}{}",
+        String::from_utf8_lossy(&list.stdout),
+        String::from_utf8_lossy(&list.stderr)
+    );
+    assert!(!list_out.contains("demo"), "{list_out}");
+    let lock_path = reg.path().join("registry.lock");
+    if lock_path.exists() {
+        let lock = fs::read_to_string(&lock_path).expect("read registry.lock");
+        assert!(!lock.contains("demo"), "{lock}");
+    }
+}
+
+// manifest-strictness AC-2: installing a corrected manifest over a broken component succeeds and list works again
+#[test]
+fn test_reinstall_over_broken_stored_manifest_restores_list() {
+    let reg = private_registry();
+    let manifest_dir = TempDir::new().expect("manifest dir");
+    let manifest_path = valid_test_tool_manifest(manifest_dir.path());
+    install_test_tool(reg.path(), &manifest_path);
+    let stored_path = store_broken_manifest(reg.path());
+
+    let broken_list = wasmcp_cmd(reg.path())
+        .arg("list")
+        .output()
+        .expect("run list");
+    assert!(
+        !broken_list.status.success(),
+        "list must fail on a stored manifest with an unknown key"
+    );
+
+    let reinstall = wasmcp_cmd(reg.path())
+        .args([
+            "install",
+            fixture_wasm().to_str().expect("utf8"),
+            "--manifest",
+            manifest_path.to_str().expect("utf8"),
+        ])
+        .output()
+        .expect("run install");
+    assert!(
+        reinstall.status.success(),
+        "reinstall over broken component failed: {}",
+        String::from_utf8_lossy(&reinstall.stderr)
+    );
+    let stored_after = fs::read_to_string(&stored_path).expect("read stored manifest");
+    assert!(!stored_after.contains("secret_key"), "{stored_after}");
+
+    let list = wasmcp_cmd(reg.path())
+        .arg("list")
+        .output()
+        .expect("run list");
+    assert!(
+        list.status.success(),
+        "list after reinstall failed: {}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let list_stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(list_stdout.contains("bump_counter"), "{list_stdout}");
 }

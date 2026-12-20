@@ -290,6 +290,17 @@ fn test_docs_state_component_manifests_refuse_unknown_keys() {
             "{doc} does not state that component manifests refuse unknown keys"
         );
     }
+    let requirements = read("docs/requirements.md");
+    let manifest_section = requirements
+        .split_once("## 9.1 Component Manifest")
+        .map(|(_, rest)| rest.split("\n## ").next().unwrap_or(rest))
+        .expect("docs/requirements.md has a §9.1 section");
+    assert!(
+        manifest_section
+            .to_lowercase()
+            .contains("refuses unknown keys"),
+        "docs/requirements.md §9.1 does not state that component manifests refuse unknown keys"
+    );
     let changelog = read("CHANGELOG.md");
     let unreleased = changelog
         .split_once("## [Unreleased]")
