@@ -18,6 +18,7 @@
     "docs/adr/0015-process-group-termination.md": "53d1fc7b147eae4fc753446b3ba8f2e0005514ba2a0e8c5af160d40d9b14218d",
     "docs/adr/0016-mcp-2026-07-28-dual-era.md": "26b8b39c4fd196c55e303a61c808dd742c5f6c017d02085a9bd1a976f0e0896c",
     "docs/adr/0017-access-levels-of-other-servers.md": "339498ad9eecd90073eb4afb3b0684783b85d9c97def1bf2a169ece4901e057e",
-    "docs/adr/0018-tool-list-pages-of-other-servers.md": "d963c51082488369a62eb7d047fea18b725493ecabc89a8dbf0304909676d7fd"
+    "docs/adr/0018-tool-list-pages-of-other-servers.md": "d963c51082488369a62eb7d047fea18b725493ecabc89a8dbf0304909676d7fd",
+    "docs/adr/0019-strict-component-manifests.md": "c179d8d67bf185125e679147a0b9c80aca812cb1271b327d205c91cf83dc3ee3"
   }
 }
