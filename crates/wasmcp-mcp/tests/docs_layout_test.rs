@@ -274,6 +274,34 @@ fn markdown_links(text: &str) -> Vec<&str> {
     links
 }
 
+// manifest-strictness AC-4: docs state that component manifests refuse unknown keys and CHANGELOG marks it Breaking
+#[test]
+#[ignore = "docs pending (manifest-strictness AC-4)"]
+fn test_docs_state_component_manifests_refuse_unknown_keys() {
+    for doc in [
+        "CHANGELOG.md",
+        "docs/how-to/upgrade.md",
+        "docs/how-to/troubleshoot.md",
+        "docs/reference/cli.md",
+    ] {
+        let text = read(doc);
+        assert!(
+            text.to_lowercase()
+                .contains("component manifests refuse unknown keys"),
+            "{doc} does not state that component manifests refuse unknown keys"
+        );
+    }
+    let changelog = read("CHANGELOG.md");
+    let unreleased = changelog
+        .split_once("## [Unreleased]")
+        .map(|(_, rest)| rest.split("\n## ").next().unwrap_or(rest))
+        .expect("CHANGELOG.md has an [Unreleased] section");
+    assert!(
+        unreleased.contains("Breaking"),
+        "CHANGELOG.md Unreleased section is not marked Breaking"
+    );
+}
+
 /// Resolves a relative Markdown link target from the file that contains it.
 fn resolve_link(file: &Path, target: &str) -> PathBuf {
     let mut resolved = file.parent().map(Path::to_path_buf).unwrap_or_default();

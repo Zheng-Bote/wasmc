@@ -91,6 +91,7 @@ impl ComponentKind {
 
 /// Component manifest declaring scoped capabilities, limits, config keys, and tightening-only overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ComponentManifest {
     pub id: String,
     pub version: String,
@@ -118,6 +119,7 @@ pub struct ComponentManifest {
 
 /// Scoped deny-by-default capability declarations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Permissions {
     #[serde(default)]
     pub filesystem: FilesystemPermissions,
@@ -135,6 +137,7 @@ pub struct Permissions {
 
 /// Workspace-scoped filesystem read/write directory allowlists.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FilesystemPermissions {
     #[serde(default)]
     pub read: Vec<String>,
@@ -144,6 +147,7 @@ pub struct FilesystemPermissions {
 
 /// Outbound network `host:port` allowlist.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NetworkPermissions {
     #[serde(default)]
     pub outbound: Vec<String>,
@@ -151,6 +155,7 @@ pub struct NetworkPermissions {
 
 /// Host-enforced SQLite database alias declarations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SqlitePermissions {
     #[serde(default)]
     pub databases: Vec<SqliteDatabasePermission>,
@@ -176,6 +181,7 @@ pub enum SqliteMode {
 
 /// Host-enforced PostgreSQL database alias declarations.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PostgresPermissions {
     #[serde(default)]
     pub databases: Vec<PostgresDatabasePermission>,
@@ -183,6 +189,7 @@ pub struct PostgresPermissions {
 
 /// Single scoped PostgreSQL database access entry (host resolves URI via `config_key`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PostgresDatabasePermission {
     pub alias: String,
     pub config_key: String,
@@ -210,6 +217,7 @@ impl From<SqliteMode> for PostgresMode {
 
 /// Component-private persistent state directory access (`~/.wasmcp/state/<id>/`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StatePermissions {
     #[serde(default)]
     pub enabled: bool,
@@ -217,6 +225,7 @@ pub struct StatePermissions {
 
 /// Process execution capability (denied by default).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProcessPermissions {
     /// Free process execution. Always refused; see `programs`.
     #[serde(default)]
@@ -228,6 +237,7 @@ pub struct ProcessPermissions {
 
 /// Deterministic execution resource caps.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Limits {
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
@@ -268,6 +278,7 @@ impl Default for Limits {
 
 /// Host-injected configuration and secret keys accessible via `wasmcp:config/get`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ConfigSpec {
     #[serde(default)]
     pub required_keys: Vec<String>,
@@ -404,6 +415,7 @@ pub fn is_host_only_config_key(key: &str) -> bool {
 
 /// Optional host policy overrides for a specific tool (may only tighten safety hints).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolOverride {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_level: Option<AccessLevel>,
@@ -632,4 +644,122 @@ fn is_valid_component_id(id: &str) -> bool {
         return false;
     }
     bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: &str = "id = \"demo\"\nversion = \"0.1.0\"\ncomponent = \"demo.wasm\"\n";
+
+    fn parse_error(extra: &str) -> String {
+        let raw = format!("{BASE}{extra}");
+        let err = ComponentManifest::parse_toml(&raw).expect_err("unknown key must be refused");
+        assert!(
+            matches!(&err, RuntimeError::Manifest(_)),
+            "wrong error type: {err:?}"
+        );
+        err.to_string()
+    }
+
+    // manifest-strictness AC-1: an unknown key at the top level is refused and named
+    #[test]
+    fn test_component_manifest_refuses_unknown_top_level_key() {
+        let msg = parse_error("bogus_top = true\n");
+        assert!(msg.contains("bogus_top"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [permissions] is refused and named
+    #[test]
+    fn test_permissions_refuses_unknown_key() {
+        let msg = parse_error("[permissions]\nbogus_permission = true\n");
+        assert!(msg.contains("bogus_permission"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [permissions.filesystem] is refused and named
+    #[test]
+    fn test_filesystem_permissions_refuse_unknown_key() {
+        let msg = parse_error("[permissions.filesystem]\nread = []\nbogus_filesystem = true\n");
+        assert!(msg.contains("bogus_filesystem"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [permissions.network] is refused and named
+    #[test]
+    fn test_network_permissions_refuse_unknown_key() {
+        let msg = parse_error("[permissions.network]\noutbound = []\nbogus_network = true\n");
+        assert!(msg.contains("bogus_network"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [permissions.sqlite] is refused and named
+    #[test]
+    fn test_sqlite_permissions_refuse_unknown_key() {
+        let msg = parse_error("[permissions.sqlite]\ndatabases = []\nbogus_sqlite = true\n");
+        assert!(msg.contains("bogus_sqlite"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [permissions.postgres] is refused and named
+    #[test]
+    fn test_postgres_permissions_refuse_unknown_key() {
+        let msg = parse_error("[permissions.postgres]\ndatabases = []\nbogus_postgres = true\n");
+        assert!(msg.contains("bogus_postgres"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key in a [[permissions.postgres.databases]] entry is refused and named
+    #[test]
+    fn test_postgres_database_permission_refuses_unknown_key() {
+        let msg = parse_error(
+            "[permissions.postgres]\ndatabases = [{ alias = \"main\", config_key = \"db_url\", mode = \"read_only\", bogus_postgres_db = true }]\n",
+        );
+        assert!(msg.contains("bogus_postgres_db"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [permissions.state] is refused and named
+    #[test]
+    fn test_state_permissions_refuse_unknown_key() {
+        let msg = parse_error("[permissions.state]\nenabled = false\nbogus_state = true\n");
+        assert!(msg.contains("bogus_state"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [permissions.process] is refused and named
+    #[test]
+    fn test_process_permissions_refuse_unknown_key() {
+        let msg = parse_error("[permissions.process]\nexecute = false\nbogus_process = true\n");
+        assert!(msg.contains("bogus_process"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [limits] is refused and named
+    #[test]
+    fn test_limits_refuse_unknown_key() {
+        let msg = parse_error("[limits]\nmax_fuel = 1000\nbogus_limit = true\n");
+        assert!(msg.contains("bogus_limit"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [config] is refused and named
+    #[test]
+    fn test_config_spec_refuses_unknown_key() {
+        let msg = parse_error("[config]\nrequired_keys = []\nbogus_config = true\n");
+        assert!(msg.contains("bogus_config"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: an unknown key under [tool_overrides.<tool>] is refused and named
+    #[test]
+    fn test_tool_override_refuses_unknown_key() {
+        let msg = parse_error("[tool_overrides.echo]\ntimeout_ms = 1000\nbogus_override = true\n");
+        assert!(msg.contains("bogus_override"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: the issue example `outboud` under [permissions.network] is refused and named
+    #[test]
+    fn test_unknown_outboud_under_network_is_refused() {
+        let msg = parse_error("[permissions.network]\noutboud = [\"example.com:443\"]\n");
+        assert!(msg.contains("outboud"), "{msg}");
+    }
+
+    // manifest-strictness AC-1: the issue example `secret_key` under [config] is refused and named
+    #[test]
+    fn test_unknown_secret_key_under_config_is_refused() {
+        let msg =
+            parse_error("[config]\nrequired_keys = [\"api_key\"]\nsecret_key = [\"api_key\"]\n");
+        assert!(msg.contains("secret_key"), "{msg}");
+    }
 }
