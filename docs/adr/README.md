@@ -22,3 +22,4 @@ Binding architectural and security decisions for `wasmcp` (`wasmc`), subordinate
 | 0016 | [MCP 2026-07-28 Next to 2025-11-25](0016-mcp-2026-07-28-dual-era.md) | `accepted` | 2026-12-17 |
 | 0017 | [The Operator Decides the Access Level of Tools of Other Servers](0017-access-levels-of-other-servers.md) | `accepted` | 2026-12-17 |
 | 0018 | [Reading All Pages of the Tool List of Other Servers](0018-tool-list-pages-of-other-servers.md) | `accepted` | 2026-12-18 |
+| 0019 | [Component Manifests Refuse Unknown Keys, Also When Loaded](0019-strict-component-manifests.md) | `accepted` | 2026-12-20 |
