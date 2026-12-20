@@ -301,14 +301,19 @@ fn test_docs_state_component_manifests_refuse_unknown_keys() {
             .contains("refuses unknown keys"),
         "docs/requirements.md §9.1 does not state that component manifests refuse unknown keys"
     );
+    // The entry moves from [Unreleased] to a release section, so look for the section that holds it.
     let changelog = read("CHANGELOG.md");
-    let unreleased = changelog
-        .split_once("## [Unreleased]")
-        .map(|(_, rest)| rest.split("\n## ").next().unwrap_or(rest))
-        .expect("CHANGELOG.md has an [Unreleased] section");
+    let section = changelog
+        .split("\n## [")
+        .find(|section| {
+            section
+                .to_lowercase()
+                .contains("component manifests refuse unknown keys")
+        })
+        .expect("CHANGELOG.md has a section stating that component manifests refuse unknown keys");
     assert!(
-        unreleased.contains("Breaking"),
-        "CHANGELOG.md Unreleased section is not marked Breaking"
+        section.contains("Breaking"),
+        "the CHANGELOG.md section about strict component manifests is not marked Breaking"
     );
 }
 
