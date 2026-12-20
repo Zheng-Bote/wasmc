@@ -1,5 +1,6 @@
 //! Version, changelog, README, architecture documentation and component lockfiles name the
-//! same release (PRDs `release-v0-4-0`, `release-v0-5-0`, `release-v0-6-0` and `release-v0-7-0`).
+//! same release (PRDs `release-v0-4-0`, `release-v0-5-0`, `release-v0-6-0`, `release-v0-7-0` and
+//! `release-v0-8-0`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+// release-v0-8-0 AC-1: see release-v0-7-0 AC-1
 // release-v0-7-0 AC-1: see release-v0-6-0 AC-1
 // release-v0-6-0 AC-1: see release-v0-4-0 AC-1
 // release-v0-5-0 AC-2: see release-v0-4-0 AC-1
@@ -30,6 +32,7 @@ fn test_changelog_has_dated_section_for_version() {
     );
 }
 
+// release-v0-8-0 AC-1: see release-v0-7-0 AC-1
 // release-v0-7-0 AC-1: see release-v0-6-0 AC-1
 // release-v0-6-0 AC-1: see release-v0-4-0 AC-2
 // release-v0-5-0 AC-2: see release-v0-4-0 AC-2
@@ -44,6 +47,7 @@ fn test_arc42_release_matches_version() {
     assert_eq!(release.trim(), format!("v{VERSION}"));
 }
 
+// release-v0-8-0 AC-1: see release-v0-7-0 AC-1
 // release-v0-7-0 AC-1: see release-v0-6-0 AC-1
 // release-v0-6-0 AC-1: see release-v0-5-0 AC-1
 // release-v0-5-0 AC-1: the release status of the README names the workspace version
@@ -60,6 +64,7 @@ fn test_readme_release_status_matches_version() {
     );
 }
 
+// release-v0-8-0 AC-1: see release-v0-7-0 AC-1
 // release-v0-7-0 AC-1: see release-v0-6-0 AC-1
 // release-v0-6-0 AC-1: see release-v0-4-0 AC-3
 // release-v0-5-0 AC-2: see release-v0-4-0 AC-3
@@ -111,6 +116,35 @@ fn test_changelog_0_7_0_names_breaking_config_change() {
     }
 }
 
+// release-v0-8-0 AC-2: the 0.8.0 changelog section names the breaking manifest change
+#[test]
+fn test_changelog_0_8_0_names_breaking_manifest_change() {
+    let changelog = fs::read_to_string(workspace_root().join("CHANGELOG.md")).expect("changelog");
+    let mut lines = changelog
+        .lines()
+        .skip_while(|line| !line.starts_with("## [0.8.0]"));
+    assert!(
+        lines.next().is_some(),
+        "CHANGELOG.md has no section starting with `## [0.8.0]`"
+    );
+    let section: String = lines
+        .take_while(|line| !line.starts_with("## ["))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let lower = section.to_lowercase();
+    for expected in [
+        "breaking",
+        "component manifests refuse unknown keys",
+        "wasmcp doctor",
+    ] {
+        assert!(
+            lower.contains(expected),
+            "CHANGELOG.md section [0.8.0] does not contain `{expected}`"
+        );
+    }
+}
+
+// release-v0-8-0 AC-3: see release-v0-7-0 AC-3
 // release-v0-7-0 AC-3: see release-v0-6-0 AC-3
 // release-v0-6-0 AC-3: see release-v0-4-0 AC-4
 // release-v0-5-0 AC-3: see release-v0-4-0 AC-4

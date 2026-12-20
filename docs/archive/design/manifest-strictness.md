@@ -1,6 +1,6 @@
 ---
 feature: manifest-strictness
-status: active
+status: archived
 archive-after:
 touches:
   - crates/wasmcp-runtime/**
@@ -9,6 +9,7 @@ touches:
   - components/**
   - docs/**
   - CHANGELOG.md
+release: v0.8.0
 ---
 
 # Tech Spec — Component Manifests Refuse Unknown Keys
