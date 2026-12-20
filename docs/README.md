@@ -17,7 +17,7 @@ Task-focused guides for installing, upgrading, connecting clients and external s
 | Page | Covers |
 | :--- | :--- |
 | [Install and Remove](how-to/install-and-remove.md) | Install `wasmcp` to `PATH`, build and install additional components (including `ref-ts`), uninstall a component, or remove `wasmcp` completely |
-| [Upgrade](how-to/upgrade.md) | Pull, rebuild, when component reinstalls are needed, AOT cache recompilation, and release notes requiring operator action (`Unreleased` and `v0.4.0`–`v0.7.0`) |
+| [Upgrade](how-to/upgrade.md) | Pull, rebuild, when component reinstalls are needed, AOT cache recompilation, and release notes requiring operator action (`v0.4.0`–`v0.8.0`) |
 | [Connect Claude Code](how-to/connect-claude-code.md) | Connect Claude Code over STDIO (`claude mcp add`, `.mcp.json`, user scope) or Streamable HTTP with Bearer authentication |
 | [Connect OpenCode](how-to/connect-opencode.md) | Configure `opencode.json` for a local STDIO `wasmcp` server or a remote Streamable HTTP server with headers |
 | [Connect a Remote MCP Server](how-to/connect-remote-mcp.md) | Add `[remote_mcp.<name>]` with `secret:<name>` auth, `tool_prefix`, access levels, and startup notice diagnostics |

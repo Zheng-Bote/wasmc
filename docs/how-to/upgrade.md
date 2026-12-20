@@ -22,7 +22,7 @@ Before replacing the binary, review [Release notes that need action](#release-no
    ```bash
    cd /path/to/wasmc
    git fetch --tags
-   git checkout <tag>   # for example v0.7.0
+   git checkout <tag>   # for example v0.8.0
    cargo install --path crates/wasmcp-cli --locked
    ```
 
@@ -72,11 +72,11 @@ wasmcp list
 
 ## Release notes that need action
 
-Only entries from [`CHANGELOG.md`](../../CHANGELOG.md) (`Unreleased` and `v0.4.0` through `v0.7.0`) that require operator action are listed here.
+Only entries from [`CHANGELOG.md`](../../CHANGELOG.md) (`v0.4.0` through `v0.8.0`) that require operator action are listed here.
 
-### Unreleased
+### v0.8.0
 
-See [`CHANGELOG.md` — Unreleased](../../CHANGELOG.md#unreleased). Component manifests refuse unknown keys, also when an installed manifest is loaded. After the upgrade, run `wasmcp doctor`; it stops at the first broken component and names it in an `invalid stored manifest of component ...` error. Fix the unknown key in the manifest and reinstall the component (if it is signed, sign it again with `wasmcp sign`), or remove it with `wasmcp remove <component-id>` (`wasmcp remove` does not read the manifest and keeps working). Run `wasmcp doctor` again after each fix until it passes. Built-in component manifests are unchanged.
+See [`CHANGELOG.md` — 0.8.0](../../CHANGELOG.md#080---2026-12-20). Component manifests refuse unknown keys, also when an installed manifest is loaded. After the upgrade, run `wasmcp doctor`; it stops at the first broken component and names it in an `invalid stored manifest of component ...` error. Fix the unknown key in the manifest and reinstall the component (if it is signed, sign it again with `wasmcp sign`), or remove it with `wasmcp remove <component-id>` (`wasmcp remove` does not read the manifest and keeps working). Run `wasmcp doctor` again after each fix until it passes. Built-in component manifests are unchanged.
 
 ### v0.7.0
 

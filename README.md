@@ -12,9 +12,9 @@
 `wasmcp` (`wasmc`) runs MCP tools and local sub-agents as portable `*.wasm` components (WASI Preview 2) in one shared Wasmtime host. It is for developers and operators who run MCP clients or multi-agent setups locally and want capability sandboxing, agent profiles, guardrails, and out-of-band HITL approvals instead of full-privilege OS subprocesses.
 
 > [!NOTE]
-> **Release status:** **Ready now: `v0.7.0`** (2026-12-19) — strict unknown-key checks across remaining operator configs, host-only frame-limit events that guests and A2A peers cannot fake, and Diátaxis documentation under `docs/`. **Breaking / behaviour change:** unknown keys are refused in `config.toml`, profiles, topologies, and `trusted_keys.toml`, and `trusted_keys.toml` is checked by `wasmcp doctor` and before `wasmcp serve` starts. Details: [`CHANGELOG.md`](CHANGELOG.md).
+> **Release status:** **Ready now: `v0.8.0`** (2026-12-20) — component manifests refuse unknown keys in every table, also when an installed component is loaded, and manifest parse errors report only the line and key names, never values. **Breaking / behaviour change:** an installed component whose manifest has an unknown key stops `wasmcp serve`, `call`, `list`, `info`, and `doctor`; run `wasmcp doctor` after the update, fix and reinstall each named component (re-signing signed manifests), or remove it. Details: [`CHANGELOG.md`](CHANGELOG.md).
 >
-> Installed components keep running without a reinstall.
+> Built-in components keep running without a reinstall.
 
 ## Why `wasmcp`?
 
@@ -80,7 +80,7 @@ Follow the full end-to-end walkthrough—including all four core components and 
 | **ADRs** | [Architectural Decision Records](docs/adr/README.md) — index of all accepted ADRs (`0001`–`0018`) |
 | **Changelog** | [Changelog](CHANGELOG.md) — release history and breaking/behaviour changes |
 | **Components** | [Built-in & Reference Components](components/README.md) — catalog of all 13 components and authoring guide |
-| **Roadmap** | [Roadmap](docs/roadmap.md) — completed milestones (`v0.1.0`–`v0.7.0`) and `v1.0` scope |
+| **Roadmap** | [Roadmap](docs/roadmap.md) — completed milestones (`v0.1.0`–`v0.8.0`) and `v1.0` scope |
 | **Contributing** | [Contributing](CONTRIBUTING.md) — platforms, CI, workspace layout, quality gates, and SDD workflow |
 
 ## License

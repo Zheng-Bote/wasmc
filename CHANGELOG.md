@@ -6,9 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-20
+
+Component manifests refuse unknown keys in every table, also when an installed component is loaded, and manifest parse errors report only the line and key names, never values.
+
+**Breaking, please read before updating:** component manifests refuse unknown keys in every table at `install`, `validate`, `sign` and when an installed component is loaded; an installed component whose manifest has such a key stops `wasmcp serve`, `call`, `list`, `info`, and `doctor` until it is reinstalled with a corrected manifest or removed. Run `wasmcp doctor` after the update; it stops at the first broken component and names it. Fix the manifest and reinstall the component (if signed, sign it again with `wasmcp sign`), or remove it with `wasmcp remove <component-id>`. Details under *Changed*. The tool ABI `wasmcp:tool@0.4.0` and the WIT contracts are unchanged; built-in components keep running without a reinstall.
+
 ### Changed
 
 - **Breaking — Component manifests refuse unknown keys, also when loaded (`crates/wasmcp-runtime`, `crates/wasmcp-cli`, issue #150, ADR 0019):** every table of a component manifest (top level, `[permissions]` and all its sub-tables, `[limits]`, `[config]`, and `[tool_overrides.<tool>]`) now refuses unknown keys instead of silently ignoring them. `wasmcp install`, `validate`, and `sign` refuse such a manifest with an error naming the key; an already installed component whose stored manifest has such a key is refused when loaded, stopping `wasmcp serve`, `call`, `list`, `info`, and `doctor` with an error naming the component, the manifest file, and the key. Fix the manifest and reinstall the component (if signed, sign it again with `wasmcp sign`), or remove it with `wasmcp remove <component-id>` (which does not read the manifest and keeps working). See [`docs/how-to/upgrade.md`](docs/how-to/upgrade.md).
+- **Manifest parse errors report no values (`crates/wasmcp-runtime`, `crates/wasmcp-cli`, issue #150):** manifest parse errors report the line and key names only, never values, and `install`, `validate`, and `sign` name the manifest file.
 
 ## [0.7.0] - 2026-12-19
 
