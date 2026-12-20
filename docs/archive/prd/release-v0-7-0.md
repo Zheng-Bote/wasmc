@@ -1,6 +1,6 @@
 ---
 feature: release-v0-7-0
-status: active
+status: archived
 archive-after:
 touches:
   - Cargo.toml
@@ -10,6 +10,7 @@ touches:
   - docs/**
   - README.md
   - CHANGELOG.md
+release: v0.7.0
 ---
 
 # PRD — Release v0.7.0

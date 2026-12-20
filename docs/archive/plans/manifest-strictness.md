@@ -1,7 +1,8 @@
 ---
 feature: manifest-strictness
-status: active
+status: archived
 archive-after:
+release: v0.8.0
 ---
 
 # Plan — Component Manifests Refuse Unknown Keys
