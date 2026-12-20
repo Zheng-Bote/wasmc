@@ -76,7 +76,8 @@
           "adr/0015-process-group-termination",
           "adr/0016-mcp-2026-07-28-dual-era",
           "adr/0017-access-levels-of-other-servers",
-          "adr/0018-tool-list-pages-of-other-servers"
+          "adr/0018-tool-list-pages-of-other-servers",
+          "adr/0019-strict-component-manifests"
         ]
       }
     ]

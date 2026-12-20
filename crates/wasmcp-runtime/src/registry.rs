@@ -302,7 +302,12 @@ impl Registry {
                 manifest_path.display()
             ))
         })?;
-        let mut manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+        let mut manifest = ComponentManifest::parse_toml(&manifest_raw).map_err(|e| {
+            RuntimeError::Manifest(format!(
+                "invalid manifest file `{}`: {e}",
+                manifest_path.display()
+            ))
+        })?;
         manifest.validate_outbound()?;
         // Digest of the manifest exactly as the publisher shipped (and possibly signed) it,
         // before any host-side install override (ADR 0005 decision 4).
@@ -588,7 +593,18 @@ impl Registry {
                 )));
             }
         }
-        let manifest = ComponentManifest::parse_toml(&manifest_raw)?;
+        let manifest = match ComponentManifest::parse_toml(&manifest_raw) {
+            Ok(manifest) => manifest,
+            Err(RuntimeError::Manifest(message)) => {
+                return Err(RuntimeError::Manifest(format!(
+                    "invalid stored manifest of component `{}` (`{}`): {message}; reinstall the component with a corrected manifest or run `wasmcp remove {}`",
+                    locked.id,
+                    manifest_path.display(),
+                    locked.id
+                )));
+            }
+            Err(other) => return Err(other),
+        };
         Ok((manifest_raw, manifest))
     }
 
